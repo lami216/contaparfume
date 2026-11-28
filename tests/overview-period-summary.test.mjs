@@ -10,8 +10,10 @@ test("overview separates current position from period performance", async () => 
   assert.match(ui, /tr\("الوضع الحالي"\)/);
   assert.match(ui, /tr\("أداء الفترة"\)/);
   for (const key of ["currentAccountsBalance","currentInventoryValue","currentReceivable","currentPayable","sales","purchases","expenses","ownerAvailableProfit"]) assert.match(ui, new RegExp(`summary\.${key}`));
-  assert.match(reports, /const netOperatingResult=p\.profit-expenses/);
-  assert.match(reports, /ownerAvailableProfit:netOperatingResult-payroll\.reserveChange/);
+  assert.match(reports, /const netOperatingResult = profit\.profit - expenses - inventoryLoss \+ inventoryGain/);
+  assert.match(reports, /ownerAvailableProfit: netOperatingResult - reserveChange/);
+  assert.match(reports, /performance=overviewPeriodPerformance\(facts,commercial,inventoryLoss,inventoryGain,payroll\.reserveChange\)/);
+  assert.match(reports, /ownerAvailableProfit:performance\.ownerAvailableProfit/);
 });
 
 test("overview KPI details keep only calculation contributors in one signed money column",async()=>{

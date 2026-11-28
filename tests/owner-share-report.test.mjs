@@ -7,7 +7,7 @@ import { allocateOwnerProfit, buildOwnerAccountsReport } from '../lib/owner-shar
 import { buildReport, parseReportFilters } from '../lib/reports.ts';
 import { handleOwnerCommand } from '../lib/owners.ts';
 import { execute as expenseCommand } from '../app/api/command/core-route.ts';
-import { handlePayrollCommand } from '../lib/payroll.ts';
+import { accrueDueEmployees, handlePayrollCommand } from '../lib/payroll.ts';
 import { sqliteHarness } from './sqlite-harness.mjs';
 
 const clock = day => new Date(day + 'T15:00:00.000Z');
@@ -92,6 +92,10 @@ test('fast monthly basis equals the existing overview including recognized wages
   await f.db.transaction(session => expenseCommand(f.db, session, { type: 'expense.post', title: 'Synthetic shop expense', amount: 40, paymentMethod: 'cash', occurredAt: '2026-08-18' }));
   await f.db.collection('documents').updateOne({ title: 'Synthetic shop expense' }, { $set: { ownerId: null, ownerName: null } });
   const worker = await f.db.transaction(session => handlePayrollCommand(f.db, session, { type: 'employee.create', name: 'Synthetic basis worker', amount: 100, startDate: '2026-08-01', intervalMonths: 1, entitlement: 'beginning' }, clock('2026-08-01')));
+  assert.equal(await f.db.collection('documents').countDocuments({ kind: 'employee-accrual', employeeId: worker }), 0, 'Creating a worker card alone does not materialize salary');
+  await f.db.transaction(session => accrueDueEmployees(f.db, session, { asOf: '2026-08-20', now: clock('2026-08-20'), context: 'synthetic-owner-report-basis' }));
+  const accruals = await f.db.collection('documents').find({ kind: 'employee-accrual', employeeId: worker, status: 'posted' }).toArray();
+  assert.equal(accruals.reduce((sum, document) => sum + document.total, 0), 100, 'The fixture explicitly posts the actual August entitlement before withdrawing');
   await f.db.transaction(session => handlePayrollCommand(f.db, session, { type: 'employee-payment.post', employeeId: worker, direction: 'withdraw', amount: 20, occurredAt: '2026-08-20', paymentMethod: 'cash' }, clock('2026-08-20')));
   await f.db.collection('documents').insertMany([
     { id: 'synthetic-consumption', kind: 'adjustment', status: 'posted', occurredAt: '2026-08-21T12:00:00.000Z', perfumeStockOperationType: 'consumption', inventoryLoss: 25, lines: [] },
@@ -100,6 +104,7 @@ test('fast monthly basis equals the existing overview including recognized wages
   ]);
   const before = await f.state(), ordinary = await f.overview('2026-08-01', '2026-08-31'), fast = await f.overview('2026-08-01', '2026-08-31', true);
   for (const key of ['salesProfit', 'costKnown', 'unknownRevenue', 'expenses', 'inventoryLoss', 'inventoryGain', 'netOperatingResult', 'workersReserveChange', 'ownerAvailableProfit']) assert.equal(fast.summary[key], ordinary.summary[key], key);
+  assert.deepEqual([ordinary.summary.workersAccrued, ordinary.summary.workersExpense, ordinary.summary.workersReserveChange], [100, 20, 80], 'Recognized paid wage and unpaid reserve both contribute to the unchanged overview basis');
   const report = await f.report('2026-09-01'), august = report.months[0];
   assert.deepEqual([august.profitBeforeDraws, august.drawn, august.availableProfit], [345, 50, 295]);
   assert.deepEqual(august.shares.map(row => row.allocated), [172.5, 172.5]);
