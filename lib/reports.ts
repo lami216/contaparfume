@@ -150,6 +150,14 @@ function profitSummary(facts: ReportRow[]) {
   return { revenue, cost, profit, margin: revenue ? profit / revenue * 100 : 0, costKnown: facts.every(row => row.costKnown !== false), unknownRevenue: facts.reduce((sum, row) => sum + n(row.unknownRevenue), 0) };
 }
 
+/** One accounting basis for the ordinary overview and the read-only owner projection. */
+function overviewPeriodPerformance(facts: ReportRow[], commercial: Document[], inventoryLoss: number, inventoryGain: number, reserveChange: number) {
+  const profit = profitSummary(facts);
+  const expenses = commercial.filter(document => ["expense", "employee-payment", "employee-accrual"].includes(String(document.kind))).reduce((sum, document) => sum + n(document.total), 0);
+  const netOperatingResult = profit.profit - expenses - inventoryLoss + inventoryGain;
+  return { salesProfit: profit.profit, costKnown: profit.costKnown, unknownRevenue: profit.unknownRevenue, expenses, inventoryLoss, inventoryGain, netOperatingResult, workersReserveChange: reserveChange, ownerAvailableProfit: netOperatingResult - reserveChange };
+}
+
 /** Current expired stock is a non-cash inventory exposure: reporting never mutates stock or accounts. */
 async function expiredInventoryLoss(db: Db) {
   const today = new Date().toISOString().slice(0, 10);
@@ -207,14 +215,15 @@ async function directDocuments(db: Db, f: ReportFilters, kind: string | readonly
   return { rows, all, ordered, totalRows };
 }
 
-export async function buildReport(db: Db, f: ReportFilters): Promise<ReportResponse> {
+export async function buildReport(db: Db, f: ReportFilters, options: { overviewPerformanceOnly?: boolean } = {}): Promise<ReportResponse> {
+  const performanceOnly = f.type === "overview" && options.overviewPerformanceOnly === true;
   const payrollDocuments = ["overview", "expenses"].includes(f.type)
     ? await db.collection("documents").find({ kind: { $in: ["employee-opening", "employee-accrual", "employee-payment", "employee-closure"] } }).toArray()
     : [];
   const salaryExpenses = payrollExpenseDocuments(payrollDocuments, f);
   const categoryScope: ProductScope = f.categoryId ? new Set((await db.collection("products").find({ categoryId: f.categoryId }).project({ id: 1 }).toArray()).map(product => String(product.id))) : null;
   const constraint = productConstraint(f, categoryScope), hasProductFilter = Boolean(f.productId || f.categoryId);
-  const expiryLoss = ["stock", "profit", "overview"].includes(f.type) ? await expiredInventoryLoss(db) : 0;
+  const expiryLoss = !performanceOnly && ["stock", "profit", "overview"].includes(f.type) ? await expiredInventoryLoss(db) : 0;
   const inventoryEffects=["profit","overview"].includes(f.type)?await decantInventoryEffects(db,f,categoryScope):{loss:[],gain:[]};
   const inventoryLoss=inventoryEffects.loss.reduce((sum,row)=>sum+row.value,0),inventoryGain=inventoryEffects.gain.reduce((sum,row)=>sum+row.value,0);
   const commerceReport=["sales","purchases","profit","product-sales","overview"].includes(f.type);
@@ -343,6 +352,11 @@ export async function buildReport(db: Db, f: ReportFilters): Promise<ReportRespo
   // Read-only compatibility: legacy adjustments remain negative sale facts.
   const overviewCommercial=f.type==="overview"?[...await db.collection("documents").find({kind:{$in:[...SALE_KINDS,"return",...PURCHASE_KINDS,"expense"]},status:"posted",...matchDate(f)}).toArray(), ...salaryExpenses]:null;
   const documents=overviewCommercial?overviewCommercial.filter(document=>saleDocument(document)&&(!constraint||(document.lines??[]).some((line:Document)=>lineMatches(line,f,categoryScope)))):[...await db.collection("documents").find({kind:{$in:[...SALE_KINDS]},status:"posted",...matchDate(f),...(constraint?{"lines.productId":constraint}:{})}).toArray(),...legacyReturns.filter(saleDocument)],facts=await saleFacts(db,documents,f,categoryScope);
+  if (performanceOnly) {
+    const employees = await db.collection("employees").find().toArray();
+    const payroll = payrollSummary(employees, payrollDocuments, f.allTime ? {} : { from: f.from, to: f.to });
+    return { report: "overview", from: f.from ?? null, to: f.to ?? null, summary: overviewPeriodPerformance(facts, overviewCommercial ?? [], inventoryLoss, inventoryGain, payroll.reserveChange), rows: [], meta: pagination(0, f) };
+  }
   if(f.type==="product-sales"){
     const purchases=[...await db.collection("documents").find({kind:{$in:[...PURCHASE_KINDS]},status:"posted",...matchDate(f),...(constraint?{"lines.productId":constraint}:{})}).toArray(),...legacyReturns.filter(purchaseReturn)];
     const activeWarehouses=new Set((await db.collection("warehouses").find({isArchived:{$ne:true}}).project({_id:1}).toArray()).map(warehouse=>String(warehouse._id)));
@@ -390,7 +404,7 @@ export async function buildReport(db: Db, f: ReportFilters): Promise<ReportRespo
   const expenseDetails=commercial.filter(isExpense).map(d=>detailRow(d,n(d.total)));
   const salesProfitDetails=commercial.filter(saleDocument).map(d=>{const fact=factsByDocument.get(String(d.id))??{revenue:0,cost:0,profit:0,costKnown:false,unknownRevenue:0};return{...detailRow(d,n(fact.profit)),revenue:n(fact.revenue),cost:n(fact.cost),profit:n(fact.profit),costKnown:fact.costKnown,unknownRevenue:fact.unknownRevenue}});
   const payroll=payrollSummary(employees,payrollDocuments,f.allTime?{}:{from:f.from,to:f.to});
-  const netOperatingResult=p.profit-expenses-inventoryLoss+inventoryGain;
-  return{report:"overview",from:f.from!,to:f.to!,summary:{sales,salesCost:p.cost,salesProfit:p.profit,costKnown:p.costKnown,unknownRevenue:p.unknownRevenue,purchases:netPurchases,expenses,inventoryLoss,inventoryGain,netOperatingResult,currentWorkersOwed:payroll.currentOwed,currentWorkersUnpaidWages:payroll.currentUnpaidWages,currentWorkersReceivable:payroll.currentReceivable,workersPaid:payroll.paidPeriod,workersExpense:payroll.paidPeriod,workersAccrued:payroll.accrualPeriod,workersReserveChange:payroll.reserveChange,ownerAvailableProfit:netOperatingResult-payroll.reserveChange,profit:p.profit,currentReceivable,currentPayable,currentInventoryValue,currentAccountsBalance,customerReceivables:currentReceivable,supplierPayables:currentPayable,bankBalance:currentAccountsBalance,inventoryValue:currentInventoryValue,customerCount:typedParties.filter(p=>p.partyType==="customer").length,supplierCount:typedParties.filter(p=>p.partyType==="supplier").length,employeeCount:employeeRows.length},payroll,inventoryEffects,rows:[],invoices,parties:partyRows,bankAccounts,warehouseValues,overviewDetails:{sales:salesDetails,purchases:purchaseDetails,expenses:expenseDetails,salesProfit:salesProfitDetails},meta:pagination(invoices.length,f)};
+  const performance=overviewPeriodPerformance(facts,commercial,inventoryLoss,inventoryGain,payroll.reserveChange),netOperatingResult=performance.netOperatingResult;
+  return{report:"overview",from:f.from!,to:f.to!,summary:{sales,salesCost:p.cost,salesProfit:p.profit,costKnown:p.costKnown,unknownRevenue:p.unknownRevenue,purchases:netPurchases,expenses,inventoryLoss,inventoryGain,netOperatingResult,currentWorkersOwed:payroll.currentOwed,currentWorkersUnpaidWages:payroll.currentUnpaidWages,currentWorkersReceivable:payroll.currentReceivable,workersPaid:payroll.paidPeriod,workersExpense:payroll.paidPeriod,workersAccrued:payroll.accrualPeriod,workersReserveChange:payroll.reserveChange,ownerAvailableProfit:performance.ownerAvailableProfit,profit:p.profit,currentReceivable,currentPayable,currentInventoryValue,currentAccountsBalance,customerReceivables:currentReceivable,supplierPayables:currentPayable,bankBalance:currentAccountsBalance,inventoryValue:currentInventoryValue,customerCount:typedParties.filter(p=>p.partyType==="customer").length,supplierCount:typedParties.filter(p=>p.partyType==="supplier").length,employeeCount:employeeRows.length},payroll,inventoryEffects,rows:[],invoices,parties:partyRows,bankAccounts,warehouseValues,overviewDetails:{sales:salesDetails,purchases:purchaseDetails,expenses:expenseDetails,salesProfit:salesProfitDetails},meta:pagination(invoices.length,f)};
 
 }

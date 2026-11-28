@@ -49,7 +49,7 @@ export function canReadDocumentKind(kind: string, access: Pick<DocumentReadAcces
   if (kind === "purchase") return canAny(access.can, purchaseAccess) || canAny(access.can, supplierAccess);
   if (kind === "party-opening") return canAny(access.can, customerAccess) || canAny(access.can, supplierAccess) || access.can("party.opening.manage");
   if (kind === "employee-opening" || kind === "employee-accrual" || kind === "employee-payment" || kind === "employee-closure") return access.can("employees.view");
-  if (kind === "expense") return canAny(access.can, expenseAccess);
+  if (kind === "expense") return canAny(access.can, expenseAccess) || access.can("owners.view");
   if (kind === "transfer") return canAny(access.can, transferAccess);
   if (kind === "adjustment") return canAny(access.can, adjustmentAccess) || access.can("perfume.divisions.view") || access.can("perfume.divisions.manage");
   if (kind === "account-transfer") return canAny(access.can, accountTransferAccess);
@@ -72,7 +72,7 @@ export function canReadDocument(document: ReadModelDocument, access: DocumentRea
   if (kind === "purchase") return canAny(access.can, purchaseAccess) || (supplierParty && canAny(access.can, supplierAccess));
   if (kind === "party-opening") return access.can("party.opening.manage") || (customerParty && canAny(access.can, customerAccess)) || (supplierParty && canAny(access.can, supplierAccess));
   if (kind === "employee-opening" || kind === "employee-accrual" || kind === "employee-payment" || kind === "employee-closure") return access.can("employees.view");
-  if (kind === "expense") return canAny(access.can, expenseAccess);
+  if (kind === "expense") return canAny(access.can, expenseAccess) || (Boolean(document.ownerId) && access.can("owners.view"));
   if (kind === "transfer") return canAny(access.can, transferAccess);
   if (kind === "adjustment") return canAny(access.can, adjustmentAccess);
   if (kind === "account-transfer") return canAny(access.can, accountTransferAccess);

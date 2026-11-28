@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import Database from 'better-sqlite3';
+import { join } from 'node:path';
+import { SqliteDatabase, ensureDatabaseSchema } from '../lib/sqlite.ts';
+import { allocateOwnerProfit, buildOwnerAccountsReport } from '../lib/owner-share-report.ts';
+import { buildReport, parseReportFilters } from '../lib/reports.ts';
+import { handleOwnerCommand } from '../lib/owners.ts';
+import { execute as expenseCommand } from '../app/api/command/core-route.ts';
+import { handlePayrollCommand } from '../lib/payroll.ts';
+import { sqliteHarness } from './sqlite-harness.mjs';
+
+const clock = day => new Date(day + 'T15:00:00.000Z');
+const near = (actual, expected, message) => assert(Math.abs(actual - expected) < 1e-8, `${message}: ${actual} vs ${expected}`);
+async function fixture(t) {
+  const db = new SqliteDatabase(new Database(':memory:'));
+  ensureDatabaseSchema(db); await db.dropDatabase(); t.after(() => db.close());
+  await db.collection('paymentAccounts').insertOne({ id: 'cash', code: 'cash', name: 'Synthetic owner cash', balance: 10000, openingBalance: 10000, isActive: true });
+  await db.collection('warehouses').insertOne({ _id: 'w', name: 'Synthetic warehouse', isSalesDefault: true });
+  await db.collection('products').insertOne({ id: 'p', name: 'Synthetic source', pieceCost: 100, openingCost: 100, openingStock: 10, stocks: { w: 10 }, piecePrice: 200 });
+  const owner = (name, day = '2026-08-01') => db.transaction(session => handleOwnerCommand(db, session, { type: 'owner.create', name }, expenseCommand, { now: clock(day) }));
+  const action = (body, day = '2026-08-20') => db.transaction(session => handleOwnerCommand(db, session, body, expenseCommand, { now: clock(day) }));
+  const draw = (ownerId, amount = 50, day = '2026-08-20') => action({ type: 'owner-draw.post', ownerId, amount, occurredAt: day, paymentMethod: 'cash', note: 'شراء\nSynthetic literal drawing note' }, day);
+  const sale = async (id = 'sale-august', day = '2026-08-15', revenue = 1000, cost = 100) => db.collection('documents').insertOne({
+    id, number: id, kind: 'sale', status: 'posted', revision: 0, occurredAt: day + 'T13:00:00.000Z', businessDate: day,
+    partyId: null, partyName: 'Synthetic direct sale', paymentMethod: 'cash', warehouseId: 'w', total: revenue, paidTotal: revenue, dueTotal: 0,
+    lines: [{ id: id + '-line', productId: 'p', description: 'Synthetic source', quantity: 5, unitPrice: revenue / 5, lineTotal: revenue, ...(cost === null ? {} : { costAtSale: cost, grossProfit: revenue - cost * 5 }) }],
+  });
+  const state = () => Promise.all(['owners', 'documents', 'financialMovements', 'paymentAccounts', 'products', 'stockMovements', 'parties', 'employees', 'auditEvents', 'appSettings', 'commandReceipts'].map(name => db.collection(name).find().toArray()));
+  const report = day => buildOwnerAccountsReport(db, clock(day));
+  const overview = (from, to, fast = false) => buildReport(db, parseReportFilters(new URL(`http://local/?type=overview&from=${from}&to=${to}&unpaged=true`)), { overviewPerformanceOnly: fast });
+  return { db, owner, action, draw, sale, state, report, overview };
+}
+
+test('notional allocation uses stable IDs and0.001 remainder without changing actual stored money', () => {
+  assert.deepEqual([...allocateOwnerProfit(500, ['b', 'a'])], [['a', 250], ['b', 250]]);
+  assert.deepEqual([...allocateOwnerProfit(1, ['c', 'b', 'a'])], [['a', 0.334], ['b', 0.333], ['c', 0.333]]);
+  near([...allocateOwnerProfit(1.23456, ['a', 'b', 'c'])].reduce((sum, [, amount]) => sum + amount, 0), 1.235, 'Only allocation precision is rounded');
+  for (const value of [0, -100, NaN, Infinity]) assert.equal(allocateOwnerProfit(value, ['a']).size, 0);
+  assert.equal(allocateOwnerProfit(500, []).size, 0);
+});
+
+test('closed profit500 assigns250 each; actual drawing50 gives store450 and owner balances200/250 exactly once', async t => {
+  const f = await fixture(t), a = await f.owner('Synthetic A'), b = await f.owner('Synthetic B');
+  await f.sale(); const withdrawal = await f.draw(a), before = await f.state();
+  const report = await f.report('2026-09-10'), august = report.months.find(row => row.month === '2026-08');
+  assert.equal(report.today, '2026-09-10'); assert.equal(report.currentMonth, '2026-09');
+  assert.deepEqual([august.closed, august.costKnown, august.profitBeforeDraws, august.drawn, august.availableProfit], [true, true, 500, 50, 450]);
+  assert.deepEqual(report.owners.find(row => row.id === a), { id: a, name: 'Synthetic A', activeFromMonth: '2026-08', revision: 0, allocated: 250, drawn: 50, balance: 200 });
+  assert.equal(report.owners.find(row => row.id === b).balance, 250);
+  assert.equal(report.withdrawals.find(row => row.id === withdrawal).note, 'شراء\nSynthetic literal drawing note');
+  const repeated = await f.report('2026-09-10'); assert.deepEqual(repeated, report);
+  assert.deepEqual(await f.state(), before, 'Report creates no allocation document, accrual, audit marker, cash/debt/stock mutation or cache write');
+  const original = await f.db.collection('documents').findOne({ id: withdrawal });
+  await f.action({ type: 'owner-draw.update', documentId: withdrawal, expectedRevision: original.revision, amount: 70 });
+  const edited = await f.report('2026-09-10');
+  assert.equal(edited.owners.find(row => row.id === a).balance, 180); assert.equal(edited.months[0].availableProfit, 430); assert.equal(edited.months[0].profitBeforeDraws, 500);
+  const revised = await f.db.collection('documents').findOne({ id: withdrawal });
+  await f.action({ type: 'owner-draw.void', documentId: withdrawal, expectedRevision: revised.revision });
+  const canceled = await f.report('2026-09-10');
+  assert.equal(canceled.owners.find(row => row.id === a).balance, 250); assert.equal(canceled.months[0].drawn, 0); assert.equal(canceled.withdrawals.find(row => row.id === withdrawal).status, 'voided');
+  assert.equal((await f.db.collection('paymentAccounts').findOne({ id: 'cash' })).balance, 10000);
+});
+
+test('UTC month remains unallocated while open and closes only at the next UTC boundary', async t => {
+  const f = await fixture(t), a = await f.owner('Synthetic month A'), b = await f.owner('Synthetic month B');
+  await f.sale(); await f.draw(a);
+  const open = await buildOwnerAccountsReport(f.db, new Date('2026-08-31T23:59:59.999Z'));
+  assert.equal(open.months[0].closed, false); assert.equal(open.months[0].availableProfit, 450);
+  assert.deepEqual(open.owners.map(row => row.allocated), [0, 0]); assert.equal(open.owners.find(row => row.id === a).balance, -50);
+  const before = await f.state(), closed = await buildOwnerAccountsReport(f.db, new Date('2026-09-01T00:00:00.000Z'));
+  assert.equal(closed.months[0].closed, true); assert.equal(closed.owners.find(row => row.id === b).allocated, 250);
+  assert.deepEqual(await f.state(), before, 'Crossing a report cutoff never posts an actual allocation');
+});
+
+test('later enrollment does not dilute older months and renaming preserves original drawing names', async t => {
+  const f = await fixture(t), a = await f.owner('Synthetic original name'), b = await f.owner('Synthetic peer');
+  await f.sale(); await f.draw(a); const c = await f.owner('Synthetic later owner', '2026-09-10');
+  await f.sale('sale-september', '2026-09-15', 800, 100);
+  const renamed = await f.db.collection('owners').findOne({ id: a });
+  await f.action({ type: 'owner.update', id: a, expectedRevision: renamed.revision, name: 'Synthetic renamed owner' }, '2026-09-20');
+  const report = await f.report('2026-10-01');
+  assert.deepEqual(report.months.map(row => row.month), ['2026-08', '2026-09', '2026-10']);
+  assert.equal(report.months[0].shares.length, 2); assert.equal(report.months[1].shares.length, 3);
+  assert.equal(report.owners.find(row => row.id === a).balance, 300);
+  assert.equal(report.owners.find(row => row.id === b).balance, 350); assert.equal(report.owners.find(row => row.id === c).balance, 100);
+  assert.equal(report.withdrawals[0].ownerName, 'Synthetic original name'); assert.equal(report.owners.find(row => row.id === a).name, 'Synthetic renamed owner');
+});
+
+test('fast monthly basis equals the existing overview including recognized wages, reserve, ordinary expense and decant effects', async t => {
+  const f = await fixture(t), a = await f.owner('Synthetic basis A'); await f.owner('Synthetic basis B'); await f.sale(); await f.draw(a);
+  await f.db.transaction(session => expenseCommand(f.db, session, { type: 'expense.post', title: 'Synthetic shop expense', amount: 40, paymentMethod: 'cash', occurredAt: '2026-08-18' }));
+  await f.db.collection('documents').updateOne({ title: 'Synthetic shop expense' }, { $set: { ownerId: null, ownerName: null } });
+  const worker = await f.db.transaction(session => handlePayrollCommand(f.db, session, { type: 'employee.create', name: 'Synthetic basis worker', amount: 100, startDate: '2026-08-01', intervalMonths: 1, entitlement: 'beginning' }, clock('2026-08-01')));
+  await f.db.transaction(session => handlePayrollCommand(f.db, session, { type: 'employee-payment.post', employeeId: worker, direction: 'withdraw', amount: 20, occurredAt: '2026-08-20', paymentMethod: 'cash' }, clock('2026-08-20')));
+  await f.db.collection('documents').insertMany([
+    { id: 'synthetic-consumption', kind: 'adjustment', status: 'posted', occurredAt: '2026-08-21T12:00:00.000Z', perfumeStockOperationType: 'consumption', inventoryLoss: 25, lines: [] },
+    { id: 'synthetic-bottle-gain', kind: 'adjustment', status: 'posted', occurredAt: '2026-08-22T12:00:00.000Z', perfumeStockOperationType: 'bottle-reconciliation', inventoryGain: 10, lines: [] },
+    { id: 'synthetic-neutral-count', kind: 'adjustment', status: 'posted', occurredAt: '2026-08-23T12:00:00.000Z', perfumeStockOperationType: 'reconciliation', perfumeStockTreatment: 'quantity-correction', inventoryLoss: 9999, lines: [] },
+  ]);
+  const before = await f.state(), ordinary = await f.overview('2026-08-01', '2026-08-31'), fast = await f.overview('2026-08-01', '2026-08-31', true);
+  for (const key of ['salesProfit', 'costKnown', 'unknownRevenue', 'expenses', 'inventoryLoss', 'inventoryGain', 'netOperatingResult', 'workersReserveChange', 'ownerAvailableProfit']) assert.equal(fast.summary[key], ordinary.summary[key], key);
+  const report = await f.report('2026-09-01'), august = report.months[0];
+  assert.deepEqual([august.profitBeforeDraws, august.drawn, august.availableProfit], [345, 50, 295]);
+  assert.deepEqual(august.shares.map(row => row.allocated), [172.5, 172.5]);
+  assert.deepEqual(await f.state(), before, 'Monthly computation does not synchronize payroll or touch decant lots');
+});
+
+test('negative and unknown closed months do not invent shares; empty enrollment still exposes current store performance', async t => {
+  for (const cost of [100, null]) await t.test(cost === null ? 'unknown' : 'loss', async t => {
+    const f = await fixture(t), a = await f.owner('Synthetic loss owner'); await f.sale('sale-uncertain', '2026-08-15', 100, cost); await f.draw(a);
+    const before = await f.state(), report = await f.report('2026-09-01'), august = report.months[0];
+    assert.equal(report.owners[0].allocated, 0); assert.equal(report.owners[0].balance, -50);
+    assert.equal(august.costKnown, cost !== null); assert.equal(august.profitBeforeDraws, cost === null ? null : -400); assert.equal(august.availableProfit, cost === null ? null : -450);
+    assert.deepEqual(await f.state(), before);
+  });
+  const f = await fixture(t); await f.sale('current-unenrolled', '2026-08-15');
+  const empty = await f.report('2026-08-20'); assert.deepEqual(empty.owners, []); assert.equal(empty.months.length, 1); assert.equal(empty.months[0].availableProfit, 500); assert.deepEqual(empty.months[0].shares, []);
+});
+
+test('actual GET requires license and owners.view and performs no database writes for a viewer', async t => {
+  const keys = ['ALKARNA_USER_DATA', 'ALKARNA_DATABASE_PATH', 'ALKARNA_LICENSE_STATE_PATH', 'ALKARNA_LICENSE_DISABLE_REGISTRY', 'ALKARNA_TEST_LICENSE_BYPASS', 'ALKARNA_DESKTOP'];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]])), h = await sqliteHarness();
+  Object.assign(process.env, { ALKARNA_USER_DATA: h.directory, ALKARNA_LICENSE_STATE_PATH: join(h.directory, 'synthetic-license.json'), ALKARNA_LICENSE_DISABLE_REGISTRY: '1', ALKARNA_TEST_LICENSE_BYPASS: '1', ALKARNA_DESKTOP: '1' });
+  t.after(async () => { await h.close(); for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } });
+  await h.reset();
+  const { GET } = await import('../app/api/owners/route.ts'), auth = await import('../lib/auth.ts');
+  const request = token => new Request('http://127.0.0.1:3219/api/owners', { headers: token ? { Cookie: `conta_session=${token}` } : {} });
+  assert.equal((await GET(request())).status, 200, 'Standard zero-user local principal can read');
+  await h.db.collection('users').insertMany([
+    { id: 'viewer', name: 'Synthetic owner viewer', username: 'viewer', isActive: true, permissions: ['owners.view'] },
+    { id: 'reporter', name: 'Synthetic ordinary reporter', username: 'reporter', isActive: true, permissions: ['reports.view'] },
+  ]);
+  assert.equal((await GET(request())).status, 401);
+  assert.equal((await GET(request(auth.createSession({ principalType: 'user', userId: 'reporter' })))).status, 403);
+  const token = auth.createSession({ principalType: 'user', userId: 'viewer' });
+  const snapshot = () => Promise.all(['owners', 'employees', 'documents', 'auditEvents', 'appSettings', 'commandReceipts', 'paymentAccounts', 'products'].map(name => h.db.collection(name).find().toArray()));
+  const before = await snapshot(), response = await GET(request(token)); assert.equal(response.status, 200);
+  assert.equal((await response.json()).today, new Date().toISOString().slice(0, 10)); assert.deepEqual(await snapshot(), before);
+  process.env.ALKARNA_TEST_LICENSE_BYPASS = '0'; assert.equal((await GET(request(token))).status, 402);
+});

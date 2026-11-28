@@ -1,0 +1,85 @@
+.section-owners {
+  --section-color: var(--color-parties);
+  --section-soft: #e7f2f3;
+}
+
+.owners-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.owners-workspace .erp-fieldset {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  min-width: 0;
+}
+
+.owners-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 8px;
+}
+
+.owners-month-toolbar,
+.owners-account-actions,
+.owners-form-actions,
+.owners-row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.owners-month-toolbar label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.owners-month-toolbar small { color: var(--muted); }
+.owners-totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.owners-totals > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--grid-line);
+  border-radius: 5px;
+  font-weight: 700;
+}
+
+.owners-totals b { font-size: 1.05rem; }
+.owners-list .owner-new-button { justify-self: start; }
+.owners-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 5px 8px;
+}
+
+.owners-form label { display: grid; min-width: 0; gap: 2px; }
+.owners-form :is(input, select) { min-width: 0; width: 100%; }
+.owners-draw-form .owners-form-actions { grid-column: 1 / -1; }
+.owners-workspace .erp-table-wrap { max-height: 280px; overflow: auto; }
+.owners-withdrawals table { min-width: 610px; }
+.owners-withdrawals td { overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .owners-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 420px) {
+  .owners-totals,
+  .owners-form { grid-template-columns: minmax(0, 1fr); }
+}

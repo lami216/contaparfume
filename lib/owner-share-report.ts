@@ -1,0 +1,94 @@
+import type { OwnerAccountsResponse, OwnerWithdrawal } from "../app/owner-account-types.ts";
+import type { SqliteDatabase } from "./sqlite.ts";
+import { displayDocumentNumber } from "./document-sequences.ts";
+import { buildReport } from "./reports.ts";
+
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const SCALE = 1000;
+
+function validDay(value: unknown): string {
+  if (typeof value !== "string" || !DAY.test(value)) throw new Error("تاريخ تقرير الملاك غير صالح");
+  const date = new Date(value + "T00:00:00.000Z");
+  if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== value) throw new Error("تاريخ تقرير الملاك غير صالح");
+  return value;
+}
+
+function nextMonth(month: string): string {
+  const year = Number(month.slice(0, 4)), number = Number(month.slice(5));
+  return number === 12 ? String(year + 1).padStart(4, "0") + "-01" : month.slice(0, 5) + String(number + 1).padStart(2, "0");
+}
+
+function monthEnd(month: string): string {
+  const next = new Date(nextMonth(month) + "-01T00:00:00.000Z");
+  next.setUTCDate(next.getUTCDate() - 1);
+  return next.toISOString().slice(0, 10);
+}
+
+/** Notional shares use0.001 units; stable owner IDs receive the remainder, never display order. */
+export function allocateOwnerProfit(profit: number, ownerIds: readonly string[]): Map<string, number> {
+  if (!Number.isFinite(profit) || profit <= 0 || ownerIds.length === 0) return new Map();
+  const ids = [...new Set(ownerIds)].sort();
+  const units = Math.round(profit * SCALE);
+  if (!Number.isSafeInteger(units)) throw new Error("قيمة توزيع ربح الملاك غير صالحة");
+  const each = Math.floor(units / ids.length), remainder = units % ids.length;
+  return new Map(ids.map((id, index) => [id, (each + (index < remainder ? 1 : 0)) / SCALE]));
+}
+
+/** No accrual, allocation document, balance update or cache write belongs in this projection. */
+export async function buildOwnerAccountsReport(db: SqliteDatabase, now = new Date()): Promise<OwnerAccountsResponse> {
+  if (!Number.isFinite(now.valueOf())) throw new Error("تاريخ تقرير الملاك غير صالح");
+  const today = validDay(now.toISOString().slice(0, 10)), currentMonth = today.slice(0, 7);
+  const storedOwners = await db.collection("owners").find().toArray();
+  const seen = new Set<string>();
+  const owners = storedOwners.map(owner => {
+    const id = typeof owner.id === "string" ? owner.id.trim() : "", name = typeof owner.name === "string" ? owner.name.trim() : "";
+    const activeFromMonth = typeof owner.activeFromMonth === "string" ? owner.activeFromMonth : "";
+    if (!id || seen.has(id) || !name || !MONTH.test(activeFromMonth)) throw new Error("بيانات سجل الملاك غير صالحة");
+    seen.add(id);
+    return { id, name, activeFromMonth, revision: Number(owner.revision ?? 0), allocated: 0, drawn: 0, balance: 0 };
+  }).sort((left, right) => left.id.localeCompare(right.id, "en"));
+  const byId = new Map(owners.map(owner => [owner.id, owner]));
+  const documents = await db.collection("documents").find({ kind: "expense", ownerId: { $exists: true, $ne: null }, status: { $in: ["posted", "voided"] } }).toArray();
+  const withdrawals: OwnerWithdrawal[] = documents.map(document => {
+    const ownerId = typeof document.ownerId === "string" ? document.ownerId : "", owner = byId.get(ownerId);
+    const occurredAt = String(document.occurredAt ?? ""), businessDate = validDay(document.businessDate ?? occurredAt.slice(0, 10));
+    if (!owner || businessDate < owner.activeFromMonth + "-01" || occurredAt.slice(0, 10) !== businessDate || typeof document.total !== "number" || !Number.isFinite(document.total) || document.total <= 0) throw new Error("بيانات سند سحب المالك غير صالحة");
+    return {
+      id: String(document.id), number: String(displayDocumentNumber(document)),
+      ...(Number.isSafeInteger(document.sequence) && document.sequence > 0 ? { sequence: Number(document.sequence) } : {}),
+      ownerId, ownerName: String(document.ownerName ?? owner.name), note: typeof document.note === "string" ? document.note : null,
+      total: document.total, occurredAt, businessDate, paymentMethod: String(document.paymentMethod ?? ""),
+      status: document.status as "posted" | "voided", revision: Number(document.revision ?? 0),
+    };
+  }).sort((left, right) => right.occurredAt.localeCompare(left.occurredAt) || right.id.localeCompare(left.id));
+  const drawnByMonth = new Map<string, Map<string, number>>();
+  for (const withdrawal of withdrawals) {
+    if (withdrawal.status !== "posted" || withdrawal.businessDate > today) continue;
+    const month = withdrawal.businessDate.slice(0, 7), amounts = drawnByMonth.get(month) ?? new Map<string, number>();
+    amounts.set(withdrawal.ownerId, (amounts.get(withdrawal.ownerId) ?? 0) + withdrawal.total);
+    drawnByMonth.set(month, amounts);
+  }
+  const firstMonth = owners.reduce((first, owner) => owner.activeFromMonth < first ? owner.activeFromMonth : first, currentMonth);
+  const months: OwnerAccountsResponse["months"] = [];
+  for (let month = firstMonth; month <= currentMonth; month = nextMonth(month)) {
+    const closed = month < currentMonth, eligible = owners.filter(owner => owner.activeFromMonth <= month);
+    const monthDrawn = drawnByMonth.get(month) ?? new Map<string, number>();
+    const drawn = [...monthDrawn.values()].reduce((sum, amount) => sum + amount, 0);
+    const performance = await buildReport(db, { type: "overview", from: month + "-01", to: closed ? monthEnd(month) : today, page: 1, pageSize: 1 }, { overviewPerformanceOnly: true });
+    const storedAvailable = performance.summary.ownerAvailableProfit;
+    const costKnown = performance.summary.costKnown === true && typeof storedAvailable === "number" && Number.isFinite(storedAvailable);
+    const availableProfit = costKnown ? storedAvailable as number : null;
+    const profitBeforeDraws = availableProfit === null ? null : availableProfit + drawn;
+    const allocations = closed && profitBeforeDraws !== null ? allocateOwnerProfit(profitBeforeDraws, eligible.map(owner => owner.id)) : new Map<string, number>();
+    const shares = eligible.map(owner => {
+      const allocated = allocations.get(owner.id) ?? 0, ownerDrawn = monthDrawn.get(owner.id) ?? 0;
+      owner.allocated = Math.round((owner.allocated + allocated) * SCALE) / SCALE;
+      owner.drawn += ownerDrawn;
+      owner.balance = owner.allocated - owner.drawn;
+      return { ownerId: owner.id, allocated, drawn: ownerDrawn };
+    });
+    months.push({ month, closed, costKnown, profitBeforeDraws, drawn, availableProfit, shares });
+  }
+  return { today, currentMonth, owners, months, withdrawals };
+}

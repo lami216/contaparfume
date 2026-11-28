@@ -14,6 +14,8 @@ export type PermissionName = string;
  * prerequisite for edit/delete.
  */
 const prerequisites: Readonly<Record<PermissionName, readonly PermissionName[]>> = {
+  "owners.manage": ["owners.view"],
+  "owners.draw": ["owners.view"],
   "employees.manage": ["employees.view"],
   "employees.pay": ["employees.view"],
   "pos.edit": ["pos.view"],

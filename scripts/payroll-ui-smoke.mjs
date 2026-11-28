@@ -94,6 +94,7 @@ async function main() {
   const { GET } = await import("../app/api/bootstrap/route.ts");
   const { GET: historyGET } = await import("../app/api/history/route.ts");
   const { GET: reportsGET } = await import("../app/api/reports/route.ts");
+  const { GET: ownersGET } = await import("../app/api/owners/route.ts");
   const bootstrapCheck = await GET(new Request("http://127.0.0.1:3219/api/bootstrap"));
   assert.equal(bootstrapCheck.status, 200, await bootstrapCheck.text());
   const date = new Date().toISOString().slice(0, 10);
@@ -106,6 +107,7 @@ async function main() {
     import React,{useCallback,useEffect,useRef,useState} from "react";
     import{createRoot}from"react-dom/client";
     import EmployeesPage from "./app/employees-page";
+    import OwnersPage from "./app/owners-page";
     import DecantInvoicesPage from "./app/decant-invoices-page";
     import{Parties,PartyPage,Reports,Expenses,Pos,Purchases,Adjustment,Records,Banks,DocumentDetail}from"./app/conta-app";
     import{LocaleProvider,useI18n}from"./app/i18n/provider";
@@ -145,6 +147,7 @@ async function main() {
       if(statementDocument)return <DocumentDetail document={statementDocument} data={data} close={()=>setStatementPreviewId(null)}/>;
       if(view==="bank-adjustment"||view==="bank-movements")return <Banks data={data} run={run} openDoc={id=>{window.__openedPayrollDocument=id;setStatementPreviewId(id)}} openSource={target=>{window.__openedReportSource=target}} tab={view==="bank-adjustment"?"adjustment":"movements"} sourceRequest={null} clearSourceRequest={()=>{}} registerEditorGuard={register} prepareEditorReplacement={prepare}/>;
       if(view==="financial-report")return <Reports data={data} openDoc={openDoc} openSource={target=>{window.__openedReportSource=target}} type="financial" sourceRequest={null} clearSourceRequest={()=>{}}/>;
+      if(view==="owners")return <OwnersPage data={data} run={run} openDoc={openDoc} sourceId={null} clearSource={()=>{}} registerEditorGuard={register}/>;
       if(view==="records")return <Records data={data} openDoc={openDoc}/>;
       if(view==="stock-report")return <Reports data={data} openDoc={openDoc} openSource={target=>{window.__openedReportSource=target}} type="stock" sourceRequest={null} clearSourceRequest={()=>{}}/>;
       if(view==="adjustments")return <Adjustment data={data} run={run} openDoc={openDoc} openSource={id=>{window.__openedStockSource=id}} openOpeningSource={id=>{window.__openedOpeningProduct=id}} openProductMovements={id=>{window.__openedProductMovements=id}} registerEditorGuard={register} prepareEditorReplacement={prepare}/>;
@@ -194,6 +197,7 @@ async function main() {
       const value = request.url === "/api/bootstrap" ? await GET(webRequest) :
         request.url.startsWith("/api/history?") ? await historyGET(webRequest) :
         request.url.startsWith("/api/reports?") ? await reportsGET(webRequest) :
+        request.url === "/api/owners" ? await ownersGET(webRequest) :
         request.url === "/api/command" ? await POST(webRequest) : new Response("Not found", { status: 404 });
       response.writeHead(value.status, Object.fromEntries(value.headers));
       response.end(Buffer.from(await value.arrayBuffer()));
@@ -399,6 +403,9 @@ async function main() {
   const {runPartyOpeningNotesScenarios}=await import("./party-opening-notes-ui-scenarios.mjs");
   result.partyOpeningNotes=await runPartyOpeningNotesScenarios({cdp,command,database,screenshot});
   result.checkpoints.push(...result.partyOpeningNotes.checkpoints);
+  const { runOwnerAccountsScenarios } = await import("./owner-accounts-ui-scenarios.mjs");
+  result.ownerAccounts = await runOwnerAccountsScenarios({ cdp, origin: base, command, database, screenshot });
+  result.checkpoints.push(...result.ownerAccounts.checkpoints);
   assert.deepEqual(cdp.errors, []);
   result.status = "passed";
 }

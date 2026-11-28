@@ -26,6 +26,8 @@ export const permissionRows: Array<{
   { name: "المصاريف", actions: { view: "expenses.view", create: "expenses.create", edit: "expenses.edit", delete: "expenses.delete" } },
   { name: "العمال", actions: { view: "employees.view", create: "employees.manage", edit: "employees.manage", delete: "employees.manage" } },
   { name: "حركات حساب العمال", actions: { create: "employees.pay", edit: "employees.pay", delete: "employees.pay" } },
+  { name: "owners.title", actions: { view: "owners.view", create: "owners.manage", edit: "owners.manage" } },
+  { name: "owners.withdrawals", actions: { create: "owners.draw", edit: "owners.draw", delete: "owners.draw" } },
   { name: "رصيد بداية الديون", actions: { edit: "party.opening.manage" } },
   { name: "التقارير", actions: { view: "reports.view" } },
   { name: "التقسيمات والعطور", actions: { view: "perfume.divisions.view", create: "perfume.divisions.manage", edit: "perfume.divisions.manage", delete: "perfume.divisions.manage" } },

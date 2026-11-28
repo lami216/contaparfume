@@ -8,6 +8,7 @@ export { hashPassword, verifyPasswordHash } from "./password.ts";
 export const SESSION_COOKIE = "conta_session";
 const MAX_AGE = 60 * 60 * 12;
 export const CAPABILITIES = [
+  "owners.view","owners.manage","owners.draw",
   "employees.view","employees.manage","employees.pay","party.opening.manage",
   "pos.view","pos.create","pos.edit","pos.delete","purchases.view","purchases.create","purchases.edit","purchases.delete","records.view",
   "products.view","products.create","products.edit","products.delete","customers.view","customers.create","customers.edit","customers.delete","customers.collect","customers.collect.edit","customers.collect.delete","suppliers.view","suppliers.create","suppliers.edit","suppliers.delete","suppliers.pay","suppliers.pay.edit","suppliers.pay.delete",

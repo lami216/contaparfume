@@ -9,9 +9,10 @@ import { backupBuildInfo, type BackupApplication, type BackupBuild } from "./bui
 import { ensurePerfumeSystemCategories } from "./perfume-system-categories.ts";
 import { repairLegacyPayrollResume, validatePayrollSnapshot, type PayrollEmployee } from "./payroll.ts";
 import { invoiceAmountNumber, resolveInvoiceLineTotal, sumInvoiceLineTotals } from "../app/invoice-line-amount.ts";
+import { validateOwnerSnapshot } from "./owners.ts";
 
 export const BACKUP_SCHEMA_VERSION = 1;
-export const BACKUP_COLLECTIONS = ["employees", "parties", "warehouses", "products", "productCategories", "expenseCategories", "documents", "stockMovements", "financialMovements", "paymentAccounts", "recurringExpenses", "accountTransfers", "counters", "auditEvents", "appSettings", "users", "importMappings"] as const;
+export const BACKUP_COLLECTIONS = ["owners", "employees", "parties", "warehouses", "products", "productCategories", "expenseCategories", "documents", "stockMovements", "financialMovements", "paymentAccounts", "recurringExpenses", "accountTransfers", "counters", "auditEvents", "appSettings", "users", "importMappings"] as const;
 // Backups are local, user-selected files. Do not impose an artificial size or record-count cap;
 // validation below still enforces the accounting and reference invariants before restore.
 type BackupCollection = typeof BACKUP_COLLECTIONS[number];
@@ -37,9 +38,11 @@ export function parseAndValidateBackup(input: string): ContaBackup {
   if (!Array.isArray(b.collections.importMappings)) b.collections.importMappings = [];
   if (b.collections.expenseCategories === undefined) b.collections.expenseCategories = [];
   if (b.collections.employees === undefined) b.collections.employees = [];
+  if (b.collections.owners === undefined) b.collections.owners = [];
   const keys = Object.keys(b.collections);
   if (keys.some(k => !BACKUP_COLLECTIONS.includes(k as BackupCollection))) throw new Error("تحتوي النسخة على collection غير مسموح");
   for (const name of BACKUP_COLLECTIONS) if (!Array.isArray(b.collections[name])) throw new Error(`collection مفقود: ${name}`);
+  b.counts = Object.fromEntries(BACKUP_COLLECTIONS.map(name => [name, b.collections![name].length])) as ContaBackup["counts"];
   const backup = b as ContaBackup;
   validateInvariants(repairBackupPayroll(backup)); return backup;
 }
@@ -54,6 +57,7 @@ function repairBackupPayroll(backup: ContaBackup): ContaBackup {
 const nonempty = (v: unknown) => typeof v === "string" && v.length > 0;
 function unique(rows: Document[], field: string, label: string, optional = false) { const seen = new Set<string>(); for (const row of rows) { const v = row[field]; if (optional && !nonempty(v)) continue; if (!nonempty(v) || seen.has(v)) throw new Error(`${label} مكرر أو غير صالح`); seen.add(v); } return seen; }
 export function validateInvariants(b: ContaBackup) {
+  validateOwnerSnapshot(b.collections.owners??[], b.collections.documents, b.collections.financialMovements, b.collections.stockMovements);
   validatePayrollSnapshot(b.collections.employees??[], b.collections.documents, b.collections.financialMovements, b.collections.auditEvents);
   const products=unique(b.collections.products,"id","معرف المنتج"),categories=unique(b.collections.productCategories??[],"id","معرف الفئة"),warehouses=new Set(b.collections.warehouses.map(w=>String(w._id??w.id))),accounts=unique(b.collections.paymentAccounts,"id","معرف الحساب");
   const expenseCategories=unique(b.collections.expenseCategories??[],"id","معرف فئة المصروف");

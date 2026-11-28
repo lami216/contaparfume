@@ -137,6 +137,8 @@ export interface DocumentLine {
   balanceAfter?: number;
 }
 export interface DocumentRecord {
+  ownerId?: string;
+  ownerName?: string;
   perfumeSaleMode?: "remainder";
   perfumeSaleSource?: "perfume-remainder";
   remainderQuantityMl?: number;

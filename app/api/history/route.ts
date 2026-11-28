@@ -15,7 +15,7 @@ const bounded = (value:string|null, fallback:number, max:number) => {
 };
 
 const documentCapabilities: Capability[] = [
-  "employees.view", "party.opening.manage", "records.view", "pos.view", "purchases.view", "expenses.view", "perfume.divisions.view", "perfume.divisions.manage",
+  "employees.view", "owners.view", "party.opening.manage", "records.view", "pos.view", "purchases.view", "expenses.view", "perfume.divisions.view", "perfume.divisions.manage",
   "customers.view", "suppliers.view", "warehouses.transfer", "warehouses.adjust",
   "banks.view", "banks.movements.view",
 ];

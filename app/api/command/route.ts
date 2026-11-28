@@ -15,6 +15,7 @@ import { assertPerfumeCategoryCanBeDeleted, ensurePerfumeSystemCategories, perfu
 
 import { postPartyOpening, updatePartyOpening, voidPartyOpening } from "../../../lib/party-opening.ts";
 import { handlePayrollCommand } from "../../../lib/payroll.ts";
+import { handleOwnerCommand } from "../../../lib/owners.ts";
 type Input = Record<string, unknown>;
 class CommandError extends Error { status: number; constructor(message: string, status = 400) { super(message); this.status = status; } }
 const id = (prefix: string) => `${prefix}-${crypto.randomUUID()}`;
@@ -28,6 +29,14 @@ async function executePerfumeCommand(db: Db, session: ClientSession, body: Input
 
 export async function execute(db: Db, session: ClientSession, body: Input) {
   const type = text(body.type);
+  if(type.startsWith("owner.")||type.startsWith("owner-draw."))return handleOwnerCommand(db,session,body,executeCoreCommand);
+  if(["expense.post","expense.update","expense.void"].includes(type)){
+    if(Object.hasOwn(body,"ownerId")||Object.hasOwn(body,"ownerName"))throw new CommandError("استخدم أوامر سحب الملاك لهذا السند",409);
+    if(type!=="expense.post"){
+      const original=await db.collection("documents").findOne({id:text(body.documentId),kind:"expense"},{session});
+      if(original&&(original.ownerId!=null||original.ownerName!=null))throw new CommandError("عدّل أو ألغِ السحب من حساب المالك",409);
+    }
+  }
   if(type.startsWith("employee.")||type.startsWith("employee-payment.")||type.startsWith("employee-accrual.")||type.startsWith("employee-opening."))return handlePayrollCommand(db,session,body);
   if(type==="party-opening.post")return postPartyOpening(db,session,body);
   if(type==="party-opening.update")return updatePartyOpening(db,session,body);
@@ -110,6 +119,7 @@ async function executeAdmittedPost(request: Request, admission: CommandAdmission
     const body = await admission.readJson() as Input;
     type = text(body.type);
     const map: Record<string, Capability> = {
+      "owner.create":"owners.manage","owner.update":"owners.manage","owner-draw.post":"owners.draw","owner-draw.update":"owners.draw","owner-draw.void":"owners.draw",
       "party-opening.post":"party.opening.manage","party-opening.update":"party.opening.manage","party-opening.void":"party.opening.manage",
       "employee.create":"employees.manage","employee.update":"employees.manage","employee.archive":"employees.manage","employee.restore":"employees.manage","employee.delete":"employees.manage","employee-opening.post":"employees.manage","employee-opening.update":"employees.manage","employee-opening.void":"employees.manage","employee-accrual.sync":"employees.manage","employee-accrual.update":"employees.manage","employee-accrual.void":"employees.manage",
       "employee-payment.post":"employees.pay","employee-payment.update":"employees.pay","employee-payment.void":"employees.pay",
