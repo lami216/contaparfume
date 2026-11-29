@@ -2591,6 +2591,17 @@ textarea:focus { outline:3px solid rgba(11,109,103,.17); outline-offset:1px; bor
 .sales-report-toolbar:lang(fr) {
   --sales-payment-width: 208px;
 }
+.sales-report-toolbar:lang(fr) > .compact-date-range {
+  max-width: 100%;
+}
+.sales-report-toolbar:lang(fr) > .compact-date-range label {
+  width: 140px;
+  min-width: 140px;
+}
+.sales-report-toolbar:lang(fr) > .compact-date-range label span {
+  width: 46px;
+  min-width: 46px;
+}
 .sales-report-toolbar > .report-category-filter {
   flex: 0 1 122px;
   min-width: 104px;
