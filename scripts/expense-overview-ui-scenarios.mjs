@@ -177,7 +177,7 @@ export async function runExpenseOverviewScenarios({cdp,origin,command,database,s
   await screenshot("overview-grouped-accounts-760",760);
   // Every group shares ERP table styling. Opening a group changes presentation only.
   const groupSelector=".overview-account-table .report-group-toggle";
-  await until(()=>evaluate('document.querySelectorAll('+JSON.stringify(groupSelector)+').length===3'),"three compact account group rows");
+  await until(()=>evaluate('document.querySelectorAll('+JSON.stringify(groupSelector)+').length===4'),"four compact account group rows");
   assert.equal(await evaluate('[...document.querySelectorAll('+JSON.stringify(groupSelector)+')].every(button=>button.getAttribute("aria-expanded")==="false")'),true);
   assert.equal(await evaluate('[...document.querySelectorAll(".overview-account-table tbody[hidden]")].every(body=>getComputedStyle(body).display==="none")'),true,"Collapsed accounts are actually hidden");
   assert.equal(await evaluate('[...document.querySelectorAll(".overview-account-table .invoice-group-row")].every(row=>row.getBoundingClientRect().height<=40)'),true,"Group headings keep the compact invoice section style");
@@ -193,7 +193,7 @@ export async function runExpenseOverviewScenarios({cdp,origin,command,database,s
   await click(groupSelector);
   assert.deepEqual(await moneySnapshot(),beforeMetadata,"Folding and reading reports leave accounting untouched");
   await evaluate('(()=>{const button=[...document.querySelectorAll(".overview-current-status button")].find(button=>button.textContent.includes("إجمالي المستحق علينا"));if(!button)throw Error("Missing payable summary");button.click()})()');
-  await until(()=>evaluate('document.querySelectorAll(".summary-breakdown-modal .report-group-toggle").length===3'),"compact payable groups");
+  await until(()=>evaluate('document.querySelectorAll(".summary-breakdown-modal .report-group-toggle").length===4'),"compact payable groups");
   await screenshot("overview-payable-groups-1280",1280);
   assert.equal(await evaluate('[...document.querySelectorAll(".summary-breakdown-modal .report-group-toggle")].every(button=>button.getAttribute("aria-expanded")==="false")'),true);
   await click(".summary-breakdown-modal .report-group-action");
@@ -210,7 +210,26 @@ export async function runExpenseOverviewScenarios({cdp,origin,command,database,s
   assert.equal(await evaluate('document.querySelectorAll(".summary-breakdown-modal tbody tr").length'),3,"The150 ordinary expense detail excludes worker wages");
   await screenshot("overview-ordinary-expense-sources-1280",1280);
   await click('.summary-breakdown-modal button[aria-label="إغلاق"]');
-  checkpoints.push("Overview accounts use three compact collapsed ERP headers and opening/closing them leaves all balances unchanged; current wages no longer sit in period performance");
+  await evaluate('(()=>{const button=[...document.querySelectorAll(".overview-period-performance button")].find(button=>button.textContent.includes("الربح المتاح بعد حقوق العمال"));if(!button)throw Error("Missing available profit summary");button.click()})()');
+  await until(()=>evaluate('document.querySelector(".summary-breakdown-modal h2")?.textContent==="الربح المتاح بعد حقوق العمال"'),"period profit contributors");
+  const profitRows=await evaluate('[...document.querySelectorAll(".summary-breakdown-modal tbody tr")].map(row=>({label:row.children[0].querySelector("strong").textContent.trim(),amount:row.children[1].textContent.trim()}))');
+  const amount=value=>Number(String(value).replace(/\u2212/g,"-").replace(/[^0-9.+-]/g,""))||0;
+  assert.equal(profitRows.length,6,"Profit retains sales/cost/ordinary expense, one wage impact and both decant inventory effects");
+  const wageProfitRows=profitRows.filter(row=>row.label==="أجور العمال المستحقة في الفترة");
+  assert.equal(wageProfitRows.length,1);
+  assert.equal(amount(wageProfitRows[0].amount),-overview.summary.workersProfitExpense);
+  assert.equal(profitRows.some(row=>row.label.includes("تغير حقوق العمال")),false,"Reserve clearing is not a separate positive profit contributor");
+  assert.equal(amount(profitRows.find(row=>row.label==="خسائر مخزون التقسيمات").amount),-overview.summary.inventoryLoss);
+  assert.equal(amount(profitRows.find(row=>row.label==="زيادة جرد التقسيمات").amount),overview.summary.inventoryGain);
+  assert.equal(profitRows.reduce((total,row)=>total+amount(row.amount),0),overview.summary.ownerAvailableProfit);
+  await screenshot("overview-earned-wage-profit-1280",1280);
+  await evaluate('(()=>{const row=[...document.querySelectorAll(".summary-breakdown-modal tbody tr")].find(row=>row.children[0].querySelector("strong").textContent.trim()==="أجور العمال المستحقة في الفترة");row.querySelector("button").click()})()');
+  await until(()=>evaluate('document.querySelector(".summary-breakdown-modal h2")?.textContent==="أجور العمال المستحقة في الفترة"'),"earned wage sources");
+  assert.equal(await evaluate('document.querySelectorAll(".summary-breakdown-modal tbody tr").length'),overview.overviewDetails.workersAccrued.length);
+  assert.equal(amount(await evaluate('document.querySelector(".summary-breakdown-modal tfoot").textContent')),-overview.summary.workersProfitExpense);
+  await click('.summary-breakdown-modal button[aria-label="إغلاق"]');
+  checkpoints.push("Profit has one earned-wage deduction with actual accrual sources and unchanged decant loss/gain; prior wage payment/refund/closure cannot add a false positive contribution");
+  checkpoints.push("Overview accounts use four compact collapsed ERP headers and opening/closing them leaves all balances unchanged; current wages no longer sit in period performance");
   await fill('.overview-toolbar input[type="date"]:first-of-type',"2000-01-01");
   // Each date is in its own label, so select the second field by its position in the toolbar.
   await evaluate(`(()=>{const fields=document.querySelectorAll('.overview-toolbar input[type="date"]');for(const field of fields){Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,"2000-01-01");field.dispatchEvent(new Event("input",{bubbles:true}));field.dispatchEvent(new Event("change",{bubbles:true}))}})()`);

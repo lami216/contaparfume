@@ -1595,7 +1595,7 @@ body { overflow-x: hidden; background: #eef1f5; color: var(--text); }
 .section-expenses { --section-color: var(--color-expenses); --section-soft: #fbecef; }
 .section-warehouses, .section-transfers, .section-adjustments { --section-color: var(--color-warehouses); --section-soft: #efedfb; }
 .section-products { --section-color: var(--color-products); --section-soft: #fff0e4; }
-.section-parties, .section-customers, .section-suppliers { --section-color: var(--color-parties); --section-soft: #e5f5f6; }
+.section-parties, .section-customers, .section-suppliers, .section-traders { --section-color: var(--color-parties); --section-soft: #e5f5f6; }
 .section-reports { --section-color: var(--color-reports); --section-soft: #e9edf5; }
 .section-settings { --section-color: var(--color-settings); --section-soft: #fff7df; }
 .app-shell .page-bar { border-bottom: 3px solid var(--section-color); }
@@ -2002,6 +2002,22 @@ input, select, .combobox-trigger { border-color: #9faab8; }
 .report-toolbar .report-filters{display:flex;align-items:end;gap:6px;padding:0;border:0;min-width:0;background:transparent}
 .report-summary-area{order:3}
 @media(max-width:1100px){.report-toolbar{flex-wrap:wrap}.report-toolbar .report-filters{flex-wrap:wrap}}
+.sales-view-toggle {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+.sales-view-toggle .selection-option {
+  min-height: 34px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: .875rem;
+  white-space: nowrap;
+}
+.report-table-sales-products { min-width: 0; }
+.report-table-sales-products tbody tr:has(td):hover { cursor: default; }
+.report-table-sales-products th:first-child { width: 50%; }
+.report-table-sales-products td[data-column="product"] { overflow-wrap: anywhere; }
 
 /* Content option selections share one strong language; scanner remains an indicator switch. */
 .pos-invoice-top{display:grid;gap:2px;min-height:0}
@@ -2409,7 +2425,7 @@ input, select, .combobox-trigger { border-color: #9faab8; }
 .login-actions{display:grid;grid-template-columns:1fr 1fr;gap:11px;margin-top:5px}.login-actions button{height:40px;min-height:40px;border-radius:6px;font-size:11px;font-weight:800}.login-submit{border:1px solid #145b47;background:#145b47;color:#fff}.login-submit:hover{background:#0f4939}.login-exit{border:1px solid #cbd5d1;background:#fff;color:#344054}.login-exit:hover{background:#f6f7f7}
 .login-error{margin:0;padding:7px 9px;border:1px solid #fecaca;border-radius:6px;background:#fff5f5;color:#991b1b;font-size:10px;font-weight:700;text-align:center}
 .party-cash-direction{display:flex;gap:4px;min-width:0;height:34px;margin:0!important}.party-cash-direction>*{flex:1;min-width:0}.party-cash-direction button{padding-inline:6px;font-size:10.5px;white-space:nowrap;overflow:visible}.party-balance-preview{display:flex;flex-direction:column;gap:.2rem;min-width:10rem}.party-balance.receivable strong{color:#15803d}.party-balance.payable strong{color:#b91c1c}
-.report-filters>.party-ledger-filter{max-width:none;flex:0 0 auto}.party-ledger-filter{display:grid;grid-template-columns:180px minmax(280px,340px);align-items:center;gap:6px;min-width:466px}.party-type-toggle{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:180px}.party-type-toggle .selection-option{height:34px;min-width:0;min-height:34px;border-radius:0;padding:4px 10px;white-space:nowrap}.party-type-toggle .selection-option:first-child{border-radius:0 5px 5px 0}.party-type-toggle .selection-option:last-child{border-radius:5px 0 0 5px;border-inline-start:0}.party-ledger-filter .combobox{width:100%;min-width:280px}.report-table-party-ledger{min-width:820px}
+.party-type-toggle{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:180px}.party-type-toggle .selection-option{height:34px;min-width:0;min-height:34px;border-radius:0;padding:4px 10px;white-space:nowrap}.party-type-toggle .selection-option:first-child{border-radius:0 5px 5px 0}.party-type-toggle .selection-option:last-child{border-radius:5px 0 0 5px;border-inline-start:0}.report-table-party-ledger{min-width:820px}
 .warehouse-admin{display:grid;grid-template-rows:auto minmax(0,1fr);gap:8px;height:100%;min-height:0}.warehouse-admin-create{display:flex;gap:6px;max-width:560px}.warehouse-admin-create input{height:35px;flex:1}.warehouse-admin .erp-table input{width:100%;height:25px;border:0}.warehouse-admin .action-cell{display:flex;justify-content:center;gap:4px}.warehouse-head{display:flex!important;align-items:center;justify-content:space-between;gap:8px}.warehouse-head>label{display:flex;align-items:center;gap:6px}.warehouse-head .combobox{min-width:210px}.inventory-overview{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.inventory-toolbar{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.inventory-overview-metrics{display:flex;gap:5px}.inventory-overview-metrics>span{min-width:100px;padding:4px 8px;border:1px solid #273238;border-radius:5px;background:#fff}.inventory-browser{display:block!important}.inventory-list-panel{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr);border:0!important;border-radius:0!important}.product-movement-modal{width:min(1180px,94vw);height:min(680px,90vh);padding:8px}.product-movement-modal .product-movement-panel{height:100%;display:grid;grid-template-rows:auto auto auto minmax(0,1fr)}
 .page-title-back{padding:0;border:0;background:transparent;color:inherit;cursor:pointer}.page-title-back h1{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px}.parties-workspace{grid-template-rows:auto auto minmax(0,1fr)}.parties-controls{padding:5px 7px!important}.party-trade-metrics>span{display:grid;grid-template-rows:auto auto;align-content:center;gap:2px;height:40px;padding:3px 8px;border:1px solid #273238;border-radius:5px;background:#fff}.party-trade-metrics small{color:var(--ink);font-size:10.5px;font-weight:900;line-height:1.1}.party-trade-metrics b{color:var(--ink);font-size:16px;font-weight:900;line-height:1.05;text-align:end;font-variant-numeric:tabular-nums}.metric-neutral,.metric-neutral b{color:var(--ink)!important}.metric-positive,.metric-positive b{color:#15803d!important}.metric-negative,.metric-negative b{color:#b91c1c!important}.parties-list{padding:5px 6px 6px!important}.party-detail{grid-template-rows:auto auto minmax(0,1fr)!important;gap:6px}.party-detail-top{grid-template-columns:minmax(340px,.85fr) minmax(0,1.65fr)}.party-detail-top>.erp-fieldset{min-height:0;padding:5px 7px 6px}.party-account-summary{grid-template-rows:auto auto}.party-identity{display:flex;align-items:center;justify-content:space-between;gap:8px}.party-identity-field{display:grid;grid-template-columns:auto auto;align-items:center;gap:1px 7px}.party-identity-field small{font-size:8px}.party-identity-field strong{font-size:11px}.party-trade-metrics{display:flex;justify-content:flex-end;width:100%;gap:4px}.party-trade-metrics>span{min-width:145px;height:40px}.party-balance{min-height:29px!important}.party-balance.neutral strong{color:#475467}.party-payment-panel{align-content:center}.party-payment-row{grid-template-columns:280px 130px 105px minmax(150px,1fr) auto!important;gap:5px}.party-payment-row label{font-size:9px;font-weight:800}.party-history{padding:5px 6px 6px!important}.party-history-toolbar .compact-date-range{width:auto}
 .bank-scope-controls{display:flex;align-items:center;gap:5px}.bank-operation,.bank-history{min-width:0;min-height:0;margin:0;padding:6px 8px!important}.bank-filter-stack{display:grid;gap:2px}.bank-filters{display:flex!important;align-items:center;gap:5px;flex-wrap:nowrap}.bank-filters select{width:auto;min-width:135px;height:34px;min-height:34px}.bank-scope-note{color:#b42318;font-size:9px;font-weight:800}.bank-tab-movements{grid-template-rows:auto minmax(0,1fr)!important}.bank-panel-centered-legend>legend{margin-inline:auto;padding-inline:10px;text-align:center}.bank-tab-transfers,.bank-tab-adjustment{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr)!important;grid-template-areas:"operation history";gap:8px;direction:inherit}.bank-tab-transfers>.bank-operation,.bank-tab-adjustment>.bank-operation{grid-area:operation}.bank-tab-transfers>.bank-history,.bank-tab-adjustment>.bank-history{grid-area:history}.bank-operation{overflow:hidden}.bank-history{display:grid;grid-template-rows:auto minmax(0,1fr);gap:5px;overflow:hidden}.bank-operation-form{display:grid;align-content:start;gap:7px;padding:0;border:0}.bank-operation-row{display:grid;align-items:end;gap:6px;min-width:0}.bank-operation-row label{display:grid;gap:3px;min-width:0;margin:0;font-size:10px;font-weight:800}.bank-operation-row :is(input,select,button),.bank-adjustment-direction{height:34px;min-height:34px}.transfer-account-row,.adjustment-account-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.transfer-detail-row,.adjustment-detail-row{grid-template-columns:110px minmax(0,1fr)}.transfer-detail-row>.party-row-actions,.adjustment-detail-row>.party-row-actions{grid-column:1/-1;justify-content:flex-end;flex-wrap:wrap;white-space:normal}.transfer-detail-row>.party-row-actions button,.adjustment-detail-row>.party-row-actions button{min-width:112px}.bank-adjustment-direction{display:flex;gap:4px}.bank-adjustment-direction button{flex:1;min-width:0;white-space:nowrap}.bank-adjustment-direction .deposit-option[aria-pressed="true"]{border-color:#15803d;color:#166534;background:#dcfce7}.bank-adjustment-direction .withdrawal-option[aria-pressed="true"]{border-color:#b91c1c;color:#991b1b;background:#fee2e2}.bank-history-filter-stack{display:grid;gap:5px;min-width:0}.bank-history-date-row{display:flex;min-width:0}.bank-history-select-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:5px}.bank-history-select-row select{width:100%;height:34px;min-height:34px;min-width:0}.banks-workspace :is(.transfer-list,.adjustment-list,.ledger-list){min-height:0;height:100%;overflow:auto}.bank-transfer-table{width:100%;table-layout:fixed}.bank-amount-positive{color:#15803d!important;font-weight:900}.bank-amount-negative{color:#b91c1c!important;font-weight:900}.bank-amount-neutral{color:var(--ink)!important;font-weight:900}.adjustment-list{min-height:0;height:100%;overflow:auto}.bank-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;gap:6px;min-width:0;min-height:0;padding:6px!important;overflow:hidden}.bank-summary>div{display:grid;align-content:center;gap:6px;min-width:0;min-height:76px;padding:7px 9px;border:1px solid #273238;border-radius:5px;background:#fff}.bank-summary small{color:var(--ink);font-size:10.5px;font-weight:900;line-height:1.2}.bank-summary b{direction:ltr;color:var(--ink);font-size:19px;font-weight:900;line-height:1.1;text-align:end;font-variant-numeric:tabular-nums}.financial-operation-detail{width:min(520px,92vw)}.financial-operation-detail dl{display:grid;grid-template-columns:120px 1fr;margin:0 0 8px;border:1px solid var(--grid-line)}.financial-operation-detail dt,.financial-operation-detail dd{margin:0;padding:5px 7px;border-bottom:1px solid var(--grid-line)}.financial-operation-detail dt{font-weight:900;background:#f5f7f7}.financial-operation-detail dd{font-variant-numeric:tabular-nums}.ledger-list tbody tr,.transfer-list tbody tr,.adjustment-list tbody tr{cursor:pointer}
@@ -2425,8 +2441,8 @@ input[type="date"]{height:34px;min-height:34px;font-size:10px}.expense-form inpu
 @media(max-width:1050px){.bank-filters{flex-wrap:wrap}.bank-tab-transfers,.bank-tab-adjustment{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(240px,60vh)!important;grid-template-areas:"operation" "history"}.party-payment-row{grid-template-columns:1fr 1fr}.workspace-discovery{overflow:visible}}
 .party-trade-metrics>span{flex:1 1 0;min-width:0}.party-trade-metrics{flex-wrap:nowrap}.party-aggregate-metrics{width:100%}
 
-@media(max-width:700px){.report-filters>.party-ledger-filter{flex-basis:100%}.party-ledger-filter{grid-template-columns:180px minmax(0,1fr);width:100%;min-width:0}.party-ledger-filter .combobox{min-width:0}.report-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.report-kpi:nth-child(3){border-inline-start:0;border-block-start:1px solid var(--grid-line)}.report-kpi:nth-child(4){border-block-start:1px solid var(--grid-line)}}
-@media(max-width:420px){.party-ledger-filter{grid-template-columns:1fr}.party-type-toggle{width:180px}.report-kpis{grid-template-columns:1fr}.report-kpi+.report-kpi{border-inline-start:0;border-block-start:1px solid var(--grid-line)}}
+@media(max-width:700px){.report-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.report-kpi:nth-child(3){border-inline-start:0;border-block-start:1px solid var(--grid-line)}.report-kpi:nth-child(4){border-block-start:1px solid var(--grid-line)}}
+@media(max-width:420px){.party-type-toggle{width:180px}.report-kpis{grid-template-columns:1fr}.report-kpi+.report-kpi{border-inline-start:0;border-block-start:1px solid var(--grid-line)}}
 
 /* Content-driven Settings workspaces; the users matrix intentionally remains full width. */
 .general-settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"business branding" "currency document" "print print" "actions actions" "feedback feedback";align-items:start;gap:14px;width:min(100%,980px);margin-inline:auto}
@@ -2566,6 +2582,73 @@ textarea:focus { outline:3px solid rgba(11,109,103,.17); outline-offset:1px; bor
 .overview-summary-group .report-kpi{min-width:0}
 @media(max-width:1050px){.product-category-create{grid-template-columns:1fr}.report-category-filter{flex:1 1 190px;max-width:none}.overview-summary-groups{grid-template-columns:1fr}.overview-summary-group .report-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:620px){.overview-summary-group .report-kpis{grid-template-columns:1fr}}
+
+.report-toolbar.sales-report-toolbar {
+  --sales-payment-width: 186px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.sales-report-toolbar:lang(fr) {
+  --sales-payment-width: 208px;
+}
+.sales-report-toolbar > .report-category-filter {
+  flex: 0 1 122px;
+  min-width: 104px;
+}
+.report-toolbar.sales-report-toolbar .report-filters {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.sales-report-toolbar .report-filters > .combobox {
+  flex: 0 1 150px;
+  width: 150px;
+  min-width: 128px;
+}
+.sales-report-toolbar .combobox-trigger {
+  height: 34px;
+  min-height: 34px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: 14px;
+}
+.sales-report-toolbar .combobox-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sales-report-toolbar .combobox-trigger svg {
+  flex: 0 0 14px;
+}
+.sales-report-toolbar .report-filters > .payment-account-select {
+  flex: 0 0 var(--sales-payment-width);
+  width: var(--sales-payment-width);
+  min-width: var(--sales-payment-width);
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+@media (min-width: 1260px) {
+  .report-toolbar.sales-report-toolbar:not(:lang(fr)),
+  .report-toolbar.sales-report-toolbar .report-filters {
+    flex-wrap: nowrap;
+  }
+}
+.report-table-party-ledger {
+  min-width: 940px;
+}
+.report-table-party-ledger .serial {
+  width: 4%;
+}
+.report-table-party-ledger th:nth-child(2),
+.report-table-party-ledger th:nth-child(3),
+.report-table-party-ledger th:nth-child(6) {
+  width: 13%;
+}
+.report-table-party-ledger th:nth-child(n+7):nth-child(-n+9) {
+  width: 9%;
+}
+.report-table-party-ledger .report-sort-header {
+  white-space: normal;
+}
 
 
 /* Product modal scroll ownership and floating option lists. */

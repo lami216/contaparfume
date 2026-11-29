@@ -171,7 +171,7 @@ export async function runPartiesReportScenarios({ cdp, command, database, screen
 
   await setView("party-ledger");
   const roles = await evaluate('[...document.querySelector(".party-ledger-role-select").options].map(option=>option.value)');
-  assert.deepEqual([...roles].sort(), ["customer", "employee", "supplier"]);
+  assert.deepEqual([...roles].sort(), ["customer", "employee", "supplier", "trader"]);
   await click(".party-ledger-filter .combobox-trigger");
   await until(() => evaluate('Boolean(document.querySelector(".party-ledger-filter input"))'), "ledger name search");
   await fill('.party-ledger-filter input', "stale customer search");
@@ -189,8 +189,9 @@ export async function runPartiesReportScenarios({ cdp, command, database, screen
     { role: "employee", name: worker.name, id: worker.id, absent: [customerName, supplierName], width: 1280 },
   ];
   for (const context of contexts) {
+    const previousIdentity = await evaluate('document.querySelector(".report-ledger-identity strong")?.textContent??""');
     await fill(".party-ledger-role-select", context.role);
-    await until(() => evaluate('document.querySelector(".report-ledger-identity")===null'), "stale ledger cleared for " + context.role);
+    await until(() => evaluate(`!${JSON.stringify(previousIdentity)}||document.querySelector('.report-ledger-identity strong')?.textContent!==${JSON.stringify(previousIdentity)}`), "stale individual ledger replaced by the selected role's all-accounts view");
     await click(".party-ledger-filter .combobox-trigger");
     await until(() => evaluate('Boolean(document.querySelector(".party-ledger-filter [role=listbox]"))'), "contextual names");
     const options = await evaluate('[...document.querySelectorAll(".party-ledger-filter [role=option]")].map(option=>option.textContent)');

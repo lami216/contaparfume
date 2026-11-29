@@ -6,6 +6,7 @@ import { log } from "../../../lib/log.ts";
 import { getPrincipalFromRequest, hasCapability, requireCapability, validSameOrigin, type Capability } from "../../../lib/auth.ts";
 import { serializeBusinessError } from "../../../lib/business-error.ts";
 import { resolvePartyType } from "../../domain.ts";
+import { partyCapabilities } from "../../party-access.ts";
 import { handlePerfumeManagementCommand } from "../../perfume-management-commands.ts";
 import { execute as executeBaseCommand } from "./base-route.ts";
 import { execute as executeCoreCommand } from "./core-route.ts";
@@ -41,7 +42,7 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
   if(type==="party-opening.post")return postPartyOpening(db,session,body);
   if(type==="party-opening.update")return updatePartyOpening(db,session,body);
   if(type==="party-opening.void")return voidPartyOpening(db,session,body);
-  if(type==="party.create"&&body.opening!==undefined){
+  if((type==="party.create"||type==="trader.create")&&body.opening!==undefined){
     if(!body.opening||typeof body.opening!=="object"||Array.isArray(body.opening))throw new CommandError("رصيد البداية غير صالح");
     const partyId=await executeCoreCommand(db,session,body);
     await postPartyOpening(db,session,{...(body.opening as Input),partyId});return partyId;
@@ -143,45 +144,42 @@ async function executeAdmittedPost(request: Request, admission: CommandAdmission
       "account-opening-balance-correction.post":"banks.balance_correct","account-opening-balance-correction.update":"banks.balance_correct.edit","account-opening-balance-correction.void":"banks.balance_correct.delete",
       "party.create":body.partyType==="customer"?"customers.create":"suppliers.create","party.update":"customers.edit","party.delete":"customers.delete","party.restore":"customers.edit",
     };
-    let capability = map[type];
-    if (["party-cash.post","party.update","party.delete","party.restore"].includes(type)) {
-      const party = await getDatabase().collection("parties").findOne({ id: text(body.partyId ?? body.id) });
-      if (party) {
-        const supplier = resolvePartyType(party) === "supplier";
-        capability = type === "party-cash.post" ? (supplier ? "suppliers.pay" : "customers.collect")
-          : type === "party.delete" ? (supplier ? "suppliers.delete" : "customers.delete")
-          : (supplier ? "suppliers.edit" : "customers.edit");
+    let capability=map[type], requiredCapabilities: Capability[] | undefined;
+    if(type==="trader.create")requiredCapabilities=partyCapabilities("trader","create");
+    if(["party-cash.post","party.update","party.delete","party.restore"].includes(type)){
+      const party=await getDatabase().collection("parties").findOne({id:text(type==="party-cash.post"?body.partyId:body.id)});
+      if(party){const supplier=resolvePartyType(party)==="supplier";capability=type==="party-cash.post"?(supplier?"suppliers.pay":"customers.collect"):type==="party.delete"?(supplier?"suppliers.delete":"customers.delete"):(supplier?"suppliers.edit":"customers.edit");
+        if(resolvePartyType(party)==="trader")requiredCapabilities=partyCapabilities("trader",type==="party-cash.post"?"cash-post":type==="party.delete"?"delete":type==="party.restore"?"restore":"edit");}
+    }
+    if(["party-cash.update","party-cash.void"].includes(type)){
+      const database=await getDatabase(),document=await database.collection("documents").findOne({id:text(body.documentId),kind:"payment"});
+      const party=document?.partyId?await database.collection("parties").findOne({id:String(document.partyId)}):null;
+      if(party){const supplier=resolvePartyType(party)==="supplier",editing=type==="party-cash.update";capability=supplier?(editing?"suppliers.pay.edit":"suppliers.pay.delete"):(editing?"customers.collect.edit":"customers.collect.delete");
+        if(resolvePartyType(party)==="trader")requiredCapabilities=partyCapabilities("trader",editing?"cash-edit":"cash-delete");}
+    }
+    if(type==="legacy-party-document.void"){
+      const database=await getDatabase(),document=await database.collection("documents").findOne({id:text(body.documentId),kind:{$in:["payment","settlement","offset"]}});
+      const party=document?.partyId?await database.collection("parties").findOne({id:String(document.partyId)}):null;
+      const historical=!party&&document?.partyId?await database.collection("documents").findOne({partyId:String(document.partyId),kind:{$in:["purchase","sale","decant-purchase","decant-sale"]}}):null;
+      if(party){capability=resolvePartyType(party)==="supplier"?"suppliers.pay.delete":"customers.collect.delete";
+        if(resolvePartyType(party)==="trader")requiredCapabilities=partyCapabilities("trader","cash-delete");}
+      else if(historical)capability=["purchase","decant-purchase"].includes(String(historical.kind))?"suppliers.pay.delete":"customers.collect.delete";
+      else{
+        const principal=await getPrincipalFromRequest(request);
+        capability=hasCapability(principal,"suppliers.pay.delete")?"suppliers.pay.delete":"customers.collect.delete";
       }
     }
-    if (["party-cash.update","party-cash.void"].includes(type)) {
-      const database = await getDatabase();
-      const document = await database.collection("documents").findOne({ id: text(body.documentId), kind: "payment" });
-      const party = document?.partyId ? await database.collection("parties").findOne({ id: String(document.partyId) }) : null;
-      if (party) {
-        const supplier = resolvePartyType(party) === "supplier", editing = type === "party-cash.update";
-        capability = supplier ? (editing ? "suppliers.pay.edit" : "suppliers.pay.delete") : (editing ? "customers.collect.edit" : "customers.collect.delete");
-      }
+    if(["party-opening.post","party-opening.update","party-opening.void"].includes(type)){
+      const database=await getDatabase(),document=type==="party-opening.post"?null:await database.collection("documents").findOne({id:text(body.documentId),kind:"party-opening"});
+      const partyId=type==="party-opening.post"?text(body.partyId):text(document?.partyId);
+      const party=partyId?await database.collection("parties").findOne({id:partyId}):null;
+      if(party&&resolvePartyType(party)==="trader")requiredCapabilities=partyCapabilities("trader","opening");
     }
-    if (type === "legacy-party-document.void") {
-      const database = await getDatabase();
-      const document = await database.collection("documents").findOne({ id: text(body.documentId), kind: { $in: ["payment", "settlement", "offset"] } });
-      const party = document?.partyId ? await database.collection("parties").findOne({ id: String(document.partyId) }) : null;
-      const historical = !party && document?.partyId ? await database.collection("documents").findOne({ partyId: String(document.partyId), kind: { $in: ["purchase", "sale"] } }) : null;
-      if (party) capability = resolvePartyType(party) === "supplier" ? "suppliers.pay.delete" : "customers.collect.delete";
-      else if (historical) capability = historical.kind === "purchase" ? "suppliers.pay.delete" : "customers.collect.delete";
-      else {
-        const principal = await getPrincipalFromRequest(request);
-        capability = hasCapability(principal, "suppliers.pay.delete") ? "suppliers.pay.delete" : "customers.collect.delete";
-      }
-    }
-    if (!capability) return Response.json({ error: "العملية غير مدعومة" }, { status: 400 });
-    const denied = await requireCapability(request, capability);
-    if (denied) return denied;
-    if ((type === "product.update" && body.replaceOpeningStock === true) || (type === "product.create" && Number(body.openingStock ?? 0) > 0)) {
-      const stockDenied = await requireCapability(request, "warehouses.adjust");
-      if (stockDenied) return stockDenied;
-    }
-    if(type==="party.create"&&body.opening!==undefined){const openingDenied=await requireCapability(request,"party.opening.manage");if(openingDenied)return openingDenied;}
+    const capabilities=requiredCapabilities??(capability?[capability]:[]);
+    if(!capabilities.length)return Response.json({error:"العملية غير مدعومة"},{status:400});
+    for(const required of capabilities){const denied=await requireCapability(request,required);if(denied)return denied;}
+    if((type==="party.create"||type==="trader.create")&&body.opening!==undefined){const openingDenied=await requireCapability(request,"party.opening.manage");if(openingDenied)return openingDenied;}
+    if((type==="product.update"&&body.replaceOpeningStock===true)||(type==="product.create"&&Number(body.openingStock??0)>0)){const stockDenied=await requireCapability(request,"warehouses.adjust");if(stockDenied)return stockDenied;}
     if (!validSameOrigin(request)) return Response.json({ error: "طلب غير صالح" }, { status: 403 });
     const idempotencyKey = text(request.headers.get("Idempotency-Key"));
     if (!idempotencyKey || idempotencyKey.length > 200) return Response.json({ error: "مفتاح العملية مطلوب" }, { status: 400 });

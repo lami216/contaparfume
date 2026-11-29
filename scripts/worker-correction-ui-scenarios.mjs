@@ -122,7 +122,7 @@ export async function runWorkerCorrectionScenarios({ cdp, database, command, scr
   const closure = (await documents(correctedId)).filter(document => document.kind === 'employee-closure' && document.status === 'posted');
   assert.equal(closure.length, 1); assert.equal(closure[0].total, 60);
   const overviewAfter = (await read('/api/reports?type=overview&allTime=true')).summary;
-  for (const key of ['sales', 'salesCost', 'salesProfit', 'expenses', 'inventoryLoss', 'inventoryGain', 'netOperatingResult', 'currentAccountsBalance']) assert.equal(overviewAfter[key], overviewBefore[key], 'Deletion preserves ' + key);
+  for (const key of ['sales', 'salesCost', 'salesProfit', 'expenses', 'inventoryLoss', 'inventoryGain', 'netOperatingResult', 'ownerAvailableProfit', 'workersProfitExpense', 'currentAccountsBalance']) assert.equal(overviewAfter[key], overviewBefore[key], 'Deletion preserves ' + key);
   assert.equal(overviewBefore.currentWorkersUnpaidWages - overviewAfter.currentWorkersUnpaidWages, 60, 'Only the unpaid worker reserve is released');
   assert.equal(overviewAfter.currentWorkersReceivable, overviewBefore.currentWorkersReceivable);
   checkpoints.push('After an actual paid withdrawal, correcting start date and deleting the archived positive-balance worker retains the paid document/cash/recognized expense and closes only the unpaid60');

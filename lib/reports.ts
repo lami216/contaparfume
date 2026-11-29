@@ -2,6 +2,7 @@ import { payrollExpenseEntries, payrollSummary } from "./payroll.ts";
 import { expenseCategoryKind } from "./expense-categories.ts";
 import { movementStatement, statementNote } from "./movement-statement.ts";
 import { buildEmployeeLedger, employeeAccountRow } from "./employee-ledger.ts";
+import { buildPartyLedger, combinePartyLedgers } from "./party-ledger.ts";
 import { productsWithCurrentCosts } from "./product-cost.ts";
 import { latestReportCost, reportCostNumber, reportNetLines, type HistoricalReportCost } from "./report-commerce.ts";
 import { presentVolumeMovement, lineLiquidMl } from "../app/perfume-volume.ts";
@@ -9,6 +10,7 @@ import { presentVolumeMovement, lineLiquidMl } from "../app/perfume-volume.ts";
 import type { SqliteDatabase as Db, DbDocument as Document } from "./sqlite.ts";
 type FindCursor<T> = ReturnType<Db["collection"]>["find"] extends (...args:any[])=>infer R ? R : never;
 import type { ReportFilters, ReportResponse, ReportRow, ReportType } from "../app/report-types.ts";
+import type { SalesByProductReportRow } from "../app/report-types.ts";
 import { inventoryUnitCost, isProductExpired, resolvePartyType } from "../app/domain.ts";
 import { displayDocumentNumber, displayStockMovementDocumentNumber } from "./document-sequences.ts";
 import { classifyStockMovementType, collapseLegacyStockEditMovements, stockMovementMatchesFilter } from "../app/stock-movement.ts";
@@ -26,7 +28,7 @@ const REPORT_SORT_KEYS: Record<ReportType, Set<string>> = {
   stock:new Set(["occurredAt","product","warehouse","unit","movementType","before","change","after","documentNumber"]),
   profit:new Set(["number","occurredAt","product","quantity","revenue","cost","profit","margin","invoiceCount"]),
   debts:new Set(["name","accountType","phone","balance","lastMovement"]),
-  "party-ledger":new Set(["occurredAt","movementType","documentNumber","description","debit","credit","runningBalance","paymentMethod"]),
+  "party-ledger":new Set(["occurredAt","party","movementType","documentNumber","description","debit","credit","runningBalance","balanceBefore","balanceChange","balanceAfter","paymentMethod"]),
   financial:new Set(["occurredAt","paymentMethod","movementType","description","incoming","outgoing","party","documentNumber"]),
   expenses:new Set(["occurredAt","title","expenseCategory","expenseCategoryKind","paymentMethod","total","number"]),
 };
@@ -49,7 +51,7 @@ export function parseReportFilters(url: URL): ReportFilters {
   const pick = <T extends string>(key: string, allowed: T[], fallback?: T) => { const value = text(url.searchParams.get(key)); if (!value) return fallback; if (!allowed.includes(value as T)) throw new Error(`الفلتر ${key} غير صالح`); return value as T; };
   const sortKey=text(url.searchParams.get("sortKey"))||undefined;
   if(sortKey&&!REPORT_SORT_KEYS[type].has(sortKey))throw new Error("حقل ترتيب التقرير غير صالح");
-  return { type, from: from || undefined, to: to || undefined, allTime, unpaged, partyId: text(url.searchParams.get("partyId")) || undefined, partyType: pick("partyType", ["employee", "customer", "supplier"]), productId: text(url.searchParams.get("productId")) || undefined, categoryId: text(url.searchParams.get("categoryId")) || undefined, paymentAccountId: text(url.searchParams.get("paymentAccountId")) || undefined, movementType: text(url.searchParams.get("movementType")) || undefined, direction: pick("direction", ["in", "out"]), groupBy: pick("groupBy", ["invoice", "product"], "invoice"), sortBy: pick("sortBy", ["quantity", "sales", "name", "profit"], "quantity"), sortKey, sortDirection:sortKey?pick("sortDirection",["asc","desc"],"asc"):undefined, debtSide: pick("debtSide", ["receivable", "payable", "clear"]), expenseCategoryId:type==="expenses"?(text(url.searchParams.get("expenseCategoryId"))||undefined):undefined, expenseCategoryKind:type==="expenses"?pick("expenseCategoryKind",["recurring","nonrecurring"]):undefined, search: text(url.searchParams.get("search")) || undefined, page, pageSize };
+  return { type, from: from || undefined, to: to || undefined, allTime, unpaged, partyId: text(url.searchParams.get("partyId")) || undefined, partyType: pick("partyType", ["employee", "customer", "supplier", "trader"]), productId: text(url.searchParams.get("productId")) || undefined, categoryId: text(url.searchParams.get("categoryId")) || undefined, paymentAccountId: text(url.searchParams.get("paymentAccountId")) || undefined, movementType: text(url.searchParams.get("movementType")) || undefined, direction: pick("direction", ["in", "out"]), groupBy: pick("groupBy", ["invoice", "product"], "invoice"), sortBy: pick("sortBy", ["quantity", "sales", "name", "profit"], "quantity"), sortKey, sortDirection:sortKey?pick("sortDirection",["asc","desc"],"asc"):undefined, debtSide: pick("debtSide", ["receivable", "payable", "clear"]), expenseCategoryId:type==="expenses"?(text(url.searchParams.get("expenseCategoryId"))||undefined):undefined, expenseCategoryKind:type==="expenses"?pick("expenseCategoryKind",["recurring","nonrecurring"]):undefined, search: text(url.searchParams.get("search")) || undefined, page, pageSize };
 }
 
 /** Stored timestamps are canonical ISO strings, so lexical boundaries are exact and
@@ -64,7 +66,7 @@ const pageCursor = (cursor: FindCursor<Document>, f: ReportFilters) => f.unpaged
 const compareReportValue=(a:unknown,b:unknown)=>{if(a==null&&b==null)return 0;if(a==null)return 1;if(b==null)return-1;if(typeof a==="number"&&typeof b==="number")return a-b;const x=String(a),y=String(b);return x.localeCompare(y,undefined,{numeric:true,sensitivity:"base"})};
 const sortReportRows=<T extends ReportRow>(rows:T[],f:ReportFilters)=>{if(!f.sortKey)return rows;const direction=f.sortDirection==="desc"?-1:1,key=f.sortKey;return [...rows].sort((a,b)=>compareReportValue(a[key],b[key])*direction)};
 const pageReportRows=<T>(rows:T[],f:ReportFilters)=>f.unpaged?rows:rows.slice((f.page-1)*f.pageSize,f.page*f.pageSize);
-const accountRoleRank: Record<string, number> = { employee: 0, customer: 1, supplier: 2 };
+const accountRoleRank: Record<string, number> = { employee: 0, customer: 1, supplier: 2, trader: 3 };
 const groupAccountRows = (rows: ReportRow[]) => rows.sort((left, right) =>
   (accountRoleRank[String(left.partyType)] ?? 3) - (accountRoleRank[String(right.partyType)] ?? 3) ||
   compareReportValue(left.name, right.name));
@@ -151,11 +153,15 @@ function profitSummary(facts: ReportRow[]) {
 }
 
 /** One accounting basis for the ordinary overview and the read-only owner projection. */
-function overviewPeriodPerformance(facts: ReportRow[], commercial: Document[], inventoryLoss: number, inventoryGain: number, reserveChange: number) {
+function overviewPeriodPerformance(facts: ReportRow[], commercial: Document[], inventoryLoss: number, inventoryGain: number, payroll: { reserveChange: number; accrualPeriod: number }) {
   const profit = profitSummary(facts);
   const expenses = commercial.filter(document => ["expense", "employee-payment", "employee-accrual"].includes(String(document.kind))).reduce((sum, document) => sum + n(document.total), 0);
   const netOperatingResult = profit.profit - expenses - inventoryLoss + inventoryGain;
-  return { salesProfit: profit.profit, costKnown: profit.costKnown, unknownRevenue: profit.unknownRevenue, expenses, inventoryLoss, inventoryGain, netOperatingResult, workersReserveChange: reserveChange, ownerAvailableProfit: netOperatingResult - reserveChange };
+  // Wages affect profit when earned. Cash drawings/refunds remain in expenses;
+  // closing an old worker liability cannot create operating profit or owner shares.
+  const ordinaryExpenses = commercial.filter(document => document.kind === "expense").reduce((sum, document) => sum + n(document.total), 0);
+  const workersProfitExpense = payroll.accrualPeriod;
+  return { salesProfit: profit.profit, costKnown: profit.costKnown, unknownRevenue: profit.unknownRevenue, expenses, ordinaryExpenses, inventoryLoss, inventoryGain, netOperatingResult, workersReserveChange: payroll.reserveChange, workersProfitExpense, ownerAvailableProfit: profit.profit - ordinaryExpenses - inventoryLoss + inventoryGain - workersProfitExpense };
 }
 
 /** Current expired stock is a non-cash inventory exposure: reporting never mutates stock or accounts. */
@@ -237,9 +243,24 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
   if (f.type === "sales") {
     const sales=await directDocuments(db,f,SALE_KINDS,categoryScope);
     const summaryFacts=await saleFacts(db,[...sales.all,...legacyReturns.filter(saleDocument)],f,categoryScope),totals=profitSummary(summaryFacts);
+    const summary={count:sales.totalRows,grossSales:sales.all.reduce((sum,document)=>sum+netValue(document),0),netSales:totals.revenue,cost:totals.cost,profit:totals.profit,margin:totals.margin,costKnown:totals.costKnown,unknownRevenue:totals.unknownRevenue,paid:sales.all.reduce((sum,document)=>sum+n(document.paidTotal),0),due:sales.all.reduce((sum,document)=>sum+n(document.dueTotal),0)};
+    if (f.groupBy === "product") {
+      const grouped = new Map<string, SalesByProductReportRow>();
+      for (const fact of summaryFacts) {
+        const productId = String(fact.productId), liquid = typeof fact.liquidQuantityMl === "number" && Number.isFinite(fact.liquidQuantityMl);
+        const row = grouped.get(productId) ?? { id: productId, productId, product: String(fact.product), sku: String(fact.sku ?? "—"), productMissing: fact.productMissing === true, quantity: 0, quantityUnit: liquid ? "ml" : "piece", revenue: 0 };
+        row.quantity += n(liquid ? fact.liquidQuantityMl : fact.quantity);
+        row.revenue += n(fact.revenue);
+        grouped.set(productId, row);
+      }
+      const allRows = [...grouped.values()], ordered = sortReportRows(allRows, f.sortKey ? f : { ...f, sortKey: "product", sortDirection: "asc" });
+      const hasVolumeUnits = allRows.some(row => row.quantityUnit === "ml"), hasPieceUnits = allRows.some(row => row.quantityUnit === "piece");
+      const soldMl = allRows.filter(row => row.quantityUnit === "ml").reduce((sum, row) => sum + row.quantity, 0), soldPieces = allRows.filter(row => row.quantityUnit === "piece").reduce((sum, row) => sum + row.quantity, 0);
+      return { report: f.type, from: f.from!, to: f.to!, summary: { ...summary, soldProducts: allRows.length, hasVolumeUnits, hasPieceUnits, soldMl, soldPieces, soldQuantity: hasVolumeUnits && hasPieceUnits ? 0 : hasVolumeUnits ? soldMl : soldPieces }, rows: pageReportRows(ordered, f), meta: pagination(allRows.length, f) };
+    }
     const factsByDocument=new Map<string,ReportRow[]>();for(const fact of summaryFacts){const key=String(fact.documentId),rows=factsByDocument.get(key)??[];rows.push(fact);factsByDocument.set(key,rows)}
     const allRows:ReportRow[]=hasProductFilter?sales.ordered.flatMap(document=>factsByDocument.get(String(document.id))??[]):sales.ordered.map(document=>{const p=profitSummary(factsByDocument.get(String(document.id))??[]);return{id:String(document.id),documentId:String(document.id),number:displayDocumentNumber(document),occurredAt:String(document.occurredAt),party:String(document.partyName??"بيع مباشر"),partyId:String(document.partyId??""),paymentMethod:String(document.paymentMethod??""),total:p.revenue,cost:p.cost,profit:p.profit,margin:p.margin,costKnown:p.costKnown,unknownRevenue:p.unknownRevenue,paid:n(document.paidTotal),due:n(document.dueTotal)}});
-    return{report:f.type,from:f.from!,to:f.to!,summary:{count:sales.totalRows,grossSales:sales.all.reduce((sum,document)=>sum+netValue(document),0),netSales:totals.revenue,cost:totals.cost,profit:totals.profit,margin:totals.margin,costKnown:totals.costKnown,unknownRevenue:totals.unknownRevenue,paid:sales.all.reduce((sum,document)=>sum+n(document.paidTotal),0),due:sales.all.reduce((sum,document)=>sum+n(document.dueTotal),0)},rows:pageReportRows(sortReportRows(allRows,f),f),meta:pagination(allRows.length,f)};
+    return{report:f.type,from:f.from!,to:f.to!,summary,rows:pageReportRows(sortReportRows(allRows,f),f),meta:pagination(allRows.length,f)};
   }
   if (f.type === "expenses") {
     const [original, categories] = await Promise.all([
@@ -319,7 +340,7 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
     const partyRows: ReportRow[] = parties.map(party => {
       const partyType = resolvePartyType(party), net = n(party.receivable) - n(party.payable);
       return { id:String(party.id), partyId:String(party.id), name:String(party.name), phone:String(party.phone??""),
-        partyType, accountType:partyType==="customer"?"عميل":"مورد", balance:Math.abs(net),
+        partyType, accountType:partyType==="trader"?"تاجر":partyType==="customer"?"عميل":"مورد", balance:Math.abs(net),
         receivable:Math.max(net,0), payable:Math.max(-net,0), lastMovement:String(party.lastMovementAt??"") };
     });
     const employeeRows = employees.filter(employee => employee.isDeleted !== true && (employee.isArchived !== true || n(employee.balance) !== 0)).map(employeeAccountRow).filter(account =>
@@ -331,23 +352,52 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
     return{report:f.type,from:null,to:null,summary:{receivable:allRows.reduce((sum,account)=>sum+n(account.receivable),0),payable:allRows.reduce((sum,account)=>sum+n(account.payable),0),net:allRows.reduce((sum,account)=>sum+n(account.receivable)-n(account.payable),0),count:total},rows,meta:pagination(total,f)};
   }
   if (f.type === "party-ledger") {
+    if (!f.partyId && !f.partyType) throw new Error("يجب اختيار الطرف");
+    const period = f.allTime ? {} : { from: f.from, to: f.to };
+    const documentsByOwner = (documents: Document[], key: string) => {
+      const grouped = new Map<string, Document[]>();
+      for (const document of documents) {
+        const owner = String(document[key]), rows = grouped.get(owner) ?? [];
+        rows.push(document); grouped.set(owner, rows);
+      }
+      return grouped;
+    };
+    let partyType: string, ledgers: Array<{ rows: ReportRow[]; summary: Record<string, string | number | boolean> }>;
     if (f.partyType === "employee") {
-      if (!f.partyId) throw new Error("يجب اختيار الطرف");
-      const employee = await db.collection("employees").findOne({ id: f.partyId });
-      if (!employee) throw new Error("العامل غير موجود");
-      const documents = await db.collection("documents").find({ employeeId: f.partyId, kind: { $in: ["employee-opening", "employee-accrual", "employee-payment", "employee-closure"] } }).toArray();
-      const ledger = buildEmployeeLedger(employee, documents, f.allTime ? {} : { from: f.from, to: f.to });
-      return { report: f.type, from: f.from ?? null, to: f.to ?? null, summary: ledger.summary,
-        rows: pageReportRows(sortReportRows(ledger.rows, f), f), meta: pagination(ledger.rows.length, f) };
+      const employees = await db.collection("employees").find(f.partyId ? { id: f.partyId } : {}).toArray();
+      if (f.partyId && !employees.length) throw new Error("العامل غير موجود");
+      const employeeIds = employees.map(employee => String(employee.id));
+      const documents = employeeIds.length ? await db.collection("documents").find({ employeeId: { $in: employeeIds },
+        kind: { $in: ["employee-opening", "employee-accrual", "employee-payment", "employee-closure"] } }).toArray() : [];
+      const byEmployee = documentsByOwner(documents, "employeeId");
+      partyType = "employee";
+      ledgers = employees.filter(employee => f.partyId || employee.isDeleted !== true || (byEmployee.get(String(employee.id))?.length ?? 0) > 0)
+        .map(employee => buildEmployeeLedger(employee, byEmployee.get(String(employee.id)) ?? [], period));
+    } else {
+      const found = await db.collection("parties").find(f.partyId ? { id: f.partyId } : {}).toArray();
+      if (f.partyId && !found.length) throw new Error("الطرف غير موجود");
+      if (f.partyId && f.partyType && resolvePartyType(found[0]) !== f.partyType) throw new Error("نوع الطرف غير مطابق للحساب المختار");
+      partyType = f.partyType ?? resolvePartyType(found[0]);
+      const parties = found.filter(party => resolvePartyType(party) === partyType), partyIds = parties.map(party => String(party.id));
+      const documents = partyIds.length ? await db.collection("documents").find({ partyId: { $in: partyIds }, status: "posted",
+        kind: { $in: [...SALE_KINDS, ...PURCHASE_KINDS, "return", "payment", "offset", "settlement", "party-opening"] } }).toArray() : [];
+      const parentIds = [...new Set(documents.filter(document => document.kind === "return" && document.parentDocumentId).map(document => String(document.parentDocumentId)))];
+      const paymentIds = documents.filter(document => document.kind === "payment").map(document => String(document.id));
+      const [parents, movements] = await Promise.all([
+        parentIds.length ? db.collection("documents").find({ id: { $in: parentIds } }).project({ id: 1, kind: 1 }).toArray() : Promise.resolve([]),
+        paymentIds.length ? db.collection("financialMovements").find({ documentId: { $in: paymentIds }, type: { $in: ["party-receipt", "party-payment"] },
+          status: { $ne: "reversed" }, isReversal: { $ne: true } }).toArray() : Promise.resolve([]),
+      ]);
+      const parentKinds = new Map<string, string>(parents.map(document => [String(document.id), String(document.kind)]));
+      const byParty = documentsByOwner(documents, "partyId"), byDocument = documentsByOwner(movements, "documentId");
+      ledgers = parties.map(party => buildPartyLedger(party, byParty.get(String(party.id)) ?? [], parentKinds, byDocument, period));
     }
-    if(!f.partyId)throw new Error("يجب اختيار الطرف");const party=await db.collection("parties").findOne({id:f.partyId});if(!party)throw new Error("الطرف غير موجود");
-    if (f.partyType && resolvePartyType(party) !== f.partyType) throw new Error("نوع الطرف غير مطابق للحساب المختار");
-    const partyType=resolvePartyType(party),query={partyId:f.partyId,status:"posted",kind:{$in:[...SALE_KINDS,...PURCHASE_KINDS,"return","payment","offset","settlement","party-opening"]},...matchDate(f)},all=await db.collection("documents").find(query).toArray(),parentIds=all.filter(document=>document.kind==="return"&&document.parentDocumentId).map(document=>document.parentDocumentId),parentKinds=new Map((await db.collection("documents").find({id:{$in:parentIds}}).project({id:1,kind:1}).toArray()).map(document=>[String(document.id),String(document.kind)]));
-    const effect=(document:Document)=>{if(Number.isFinite(Number(document.partyBalanceDelta)))return n(document.partyBalanceDelta);if(isSaleKind(document.kind))return n(document.dueTotal);if(isPurchaseKind(document.kind))return-n(document.dueTotal);if(document.kind==="return")return(isPurchaseKind(parentKinds.get(String(document.parentDocumentId)))?1:-1)*Math.max(0,n(document.total)-n(document.paidTotal));if(document.kind==="offset")return 0;if(document.kind==="payment"&&document.partyCashDirection)return document.partyCashDirection==="receive"?-n(document.total):n(document.total);if(document.kind==="payment"||document.kind==="settlement")return String(document.title).includes("دفع لنا")?-n(document.total):n(document.total);return 0};
-    const role=partyType==="customer"?"العميل":"المورد",movementCode=(document:Document)=>document.kind==="party-opening"?"party-opening":document.kind==="decant-sale"?"decant-sale":document.kind==="decant-purchase"?"decant-purchase":document.kind==="sale"?"sale":document.kind==="purchase"?"purchase":document.kind==="return"?"return":document.kind==="offset"?"offset":document.kind==="settlement"?"settlement":document.partyCashDirection==="receive"?"party-receipt":document.partyCashDirection==="pay"?"party-payment":"payment",movementLabel=(document:Document)=>document.kind==="party-opening"?"رصيد بداية الديون":document.kind==="decant-sale"?"فاتورة التقسيمات":document.kind==="decant-purchase"?"فاتورة شراء زجاج التقسيمات":document.kind==="sale"?"فاتورة بيع":document.kind==="purchase"?"فاتورة شراء":document.kind==="return"?"حركة تاريخية":document.kind==="offset"?"مقاصة":document.kind==="settlement"?"تسوية":document.partyCashDirection==="receive"?`استلام من ${role}`:document.partyCashDirection==="pay"?(partyType==="customer"?"دفع للعميل":"دفع للمورد"):"دفعة";
-    const allRows:ReportRow[]=[...all].sort((a,b)=>String(b.occurredAt).localeCompare(String(a.occurredAt))).map(document=>{const delta=effect(document);return{id:String(document.id),documentId:String(document.id),occurredAt:String(document.occurredAt),movementType:movementLabel(document),movementCode:movementCode(document),documentNumber:displayDocumentNumber(document),note:statementNote(document),description:movementStatement(document,String(document.title??document.partyName??"")),descriptionCode:document.kind==="payment"&&document.partyCashDirection?(document.partyCashDirection==="receive"?"party-receipt":"party-payment"):"",debit:Math.max(delta,0),credit:Math.max(-delta,0),paymentMethod:String(document.paymentMethod??"")}}),rows=pageReportRows(sortReportRows(allRows,f),f),total=allRows.length;
-    const tradeTotal=partyType==="customer"?all.reduce((sum,document)=>sum+(isSaleKind(document.kind)?n(document.total):document.kind==="return"&&!isPurchaseKind(parentKinds.get(String(document.parentDocumentId)))?-n(document.total):0),0):all.reduce((sum,document)=>sum+(isPurchaseKind(document.kind)?n(document.total):document.kind==="return"&&isPurchaseKind(parentKinds.get(String(document.parentDocumentId)))?-n(document.total):0),0),net=n(party.receivable)-n(party.payable),debitTotal=all.reduce((sum,document)=>sum+Math.max(effect(document),0),0),creditTotal=all.reduce((sum,document)=>sum+Math.max(-effect(document),0),0);
-    return{report:f.type,from:f.from??null,to:f.to??null,summary:{name:String(party.name),partyType,tradeTotal,debitTotal,creditTotal,receivable:Math.max(net,0),payable:Math.max(-net,0),net,transactionCount:total},rows,meta:pagination(total,f)};
+    const allRows = ledgers.flatMap(ledger => ledger.rows);
+    if (!f.partyId) allRows.sort((left, right) => String(right.occurredAt).localeCompare(String(left.occurredAt)) ||
+      compareReportValue(left.party, right.party) || compareReportValue(left.partyId, right.partyId));
+    return { report: f.type, from: f.from ?? null, to: f.to ?? null,
+      summary: combinePartyLedgers(ledgers, partyType, Boolean(f.partyId)),
+      rows: pageReportRows(sortReportRows(allRows, f), f), meta: pagination(allRows.length, f) };
   }
   // Read-only compatibility: legacy adjustments remain negative sale facts.
   const overviewCommercial=f.type==="overview"?[...await db.collection("documents").find({kind:{$in:[...SALE_KINDS,"return",...PURCHASE_KINDS,"expense"]},status:"posted",...matchDate(f)}).toArray(), ...salaryExpenses]:null;
@@ -355,7 +405,7 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
   if (performanceOnly) {
     const employees = await db.collection("employees").find().toArray();
     const payroll = payrollSummary(employees, payrollDocuments, f.allTime ? {} : { from: f.from, to: f.to });
-    return { report: "overview", from: f.from ?? null, to: f.to ?? null, summary: overviewPeriodPerformance(facts, overviewCommercial ?? [], inventoryLoss, inventoryGain, payroll.reserveChange), rows: [], meta: pagination(0, f) };
+    return { report: "overview", from: f.from ?? null, to: f.to ?? null, summary: overviewPeriodPerformance(facts, overviewCommercial ?? [], inventoryLoss, inventoryGain, payroll), rows: [], meta: pagination(0, f) };
   }
   if(f.type==="product-sales"){
     const purchases=[...await db.collection("documents").find({kind:{$in:[...PURCHASE_KINDS]},status:"posted",...matchDate(f),...(constraint?{"lines.productId":constraint}:{})}).toArray(),...legacyReturns.filter(purchaseReturn)];
@@ -383,7 +433,7 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
   const factsByDocument=new Map<string,{revenue:number;cost:number;profit:number;costKnown:boolean;unknownRevenue:number}>();for(const fact of facts){const key=String(fact.documentId),current=factsByDocument.get(key)??{revenue:0,cost:0,profit:0,costKnown:true,unknownRevenue:0};current.revenue+=n(fact.revenue);current.cost+=n(fact.cost);current.profit+=n(fact.profit);current.costKnown=current.costKnown&&fact.costKnown!==false;current.unknownRevenue+=n(fact.unknownRevenue);factsByDocument.set(key,current)}
   const kindRank:Record<string,number>={sale:0,"decant-sale":1,purchase:2,"decant-purchase":3,expense:4,"employee-payment":5,"employee-accrual":6};
   const invoices=commercial.filter(d=>d.kind!=="return").map(d=>{const kind=String(d.kind) as "sale"|"decant-sale"|"purchase"|"decant-purchase"|"expense"|"employee-payment"|"employee-accrual",value=netValue(d),saleFact=factsByDocument.get(String(d.id)),saleLike=isSaleKind(kind);return{id:String(d.id),documentId:String(d.id),employeeId:d.employeeId?String(d.employeeId):undefined,kind,type:kind==="decant-sale"?"فاتورة التقسيمات":kind==="decant-purchase"?"فاتورة شراء زجاج التقسيمات":kind==="sale"?"فاتورة بيع":kind==="purchase"?"فاتورة شراء":kind==="employee-payment"?value<0?"استرداد مصروف عامل":"مصروف عامل":kind==="employee-accrual"?"استحقاق عامل":"فاتورة مصروفات",number:displayDocumentNumber(d),sequence:Number.isSafeInteger(Number(d.sequence))&&n(d.sequence)>0?n(d.sequence):null,occurredAt:String(d.occurredAt),invoiceValue:value,cost:saleLike?(saleFact?.cost??0):value,profit:saleLike?(saleFact?.profit??value):null,costKnown:saleLike?(saleFact?.costKnown??false):true,unknownRevenue:saleLike?(saleFact?.unknownRevenue??Math.abs(value)):0}}).sort((a,b)=>kindRank[a.kind]-kindRank[b.kind]||((a.sequence??Number.MAX_SAFE_INTEGER)-(b.sequence??Number.MAX_SAFE_INTEGER))||a.occurredAt.localeCompare(b.occurredAt)||a.id.localeCompare(b.id));
-  const typedParties=parties.map(p=>({...p,partyType:resolvePartyType(p)} as Document & {partyType:"customer"|"supplier"}));
+  const typedParties=parties.map(p=>({...p,partyType:resolvePartyType(p)} as Document & {partyType:"customer"|"supplier"|"trader"}));
   const employeeRows = employees.filter(employee => employee.isDeleted !== true && (employee.isArchived !== true || n(employee.balance) !== 0)).map(employeeAccountRow);
   const partyRows=groupAccountRows([...employeeRows,...typedParties.map(p=>({id:String(p.id),partyId:String(p.id),name:String(p.name),partyType:p.partyType,receivable:Math.max(n(p.receivable)-n(p.payable),0),payable:Math.max(n(p.payable)-n(p.receivable),0)}))]);
   const bankAccounts=accounts.map(a=>({id:String(a.id??a._id),name:String(a.name),balance:n(a.balance)}));
@@ -404,7 +454,10 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
   const expenseDetails=commercial.filter(isExpense).map(d=>detailRow(d,n(d.total)));
   const salesProfitDetails=commercial.filter(saleDocument).map(d=>{const fact=factsByDocument.get(String(d.id))??{revenue:0,cost:0,profit:0,costKnown:false,unknownRevenue:0};return{...detailRow(d,n(fact.profit)),revenue:n(fact.revenue),cost:n(fact.cost),profit:n(fact.profit),costKnown:fact.costKnown,unknownRevenue:fact.unknownRevenue}});
   const payroll=payrollSummary(employees,payrollDocuments,f.allTime?{}:{from:f.from,to:f.to});
-  const performance=overviewPeriodPerformance(facts,commercial,inventoryLoss,inventoryGain,payroll.reserveChange),netOperatingResult=performance.netOperatingResult;
-  return{report:"overview",from:f.from!,to:f.to!,summary:{sales,salesCost:p.cost,salesProfit:p.profit,costKnown:p.costKnown,unknownRevenue:p.unknownRevenue,purchases:netPurchases,expenses,inventoryLoss,inventoryGain,netOperatingResult,currentWorkersOwed:payroll.currentOwed,currentWorkersUnpaidWages:payroll.currentUnpaidWages,currentWorkersReceivable:payroll.currentReceivable,workersPaid:payroll.paidPeriod,workersExpense:payroll.paidPeriod,workersAccrued:payroll.accrualPeriod,workersReserveChange:payroll.reserveChange,ownerAvailableProfit:performance.ownerAvailableProfit,profit:p.profit,currentReceivable,currentPayable,currentInventoryValue,currentAccountsBalance,customerReceivables:currentReceivable,supplierPayables:currentPayable,bankBalance:currentAccountsBalance,inventoryValue:currentInventoryValue,customerCount:typedParties.filter(p=>p.partyType==="customer").length,supplierCount:typedParties.filter(p=>p.partyType==="supplier").length,employeeCount:employeeRows.length},payroll,inventoryEffects,rows:[],invoices,parties:partyRows,bankAccounts,warehouseValues,overviewDetails:{sales:salesDetails,purchases:purchaseDetails,expenses:expenseDetails,salesProfit:salesProfitDetails},meta:pagination(invoices.length,f)};
+  const performance=overviewPeriodPerformance(facts,commercial,inventoryLoss,inventoryGain,payroll),netOperatingResult=performance.netOperatingResult;
+  const employeeIds=new Set(employees.map(employee=>String(employee.id)));
+  const workersAccruedDetails=payrollDocuments.filter(document=>document.kind==="employee-accrual"&&document.status==="posted"&&employeeIds.has(String(document.employeeId))&&
+    (f.allTime||(String(document.businessDate)>=f.from!&&String(document.businessDate)<=f.to!))).map(document=>detailRow(document,n(document.total)));
+  return{report:"overview",from:f.from!,to:f.to!,summary:{sales,salesCost:p.cost,salesProfit:p.profit,costKnown:p.costKnown,unknownRevenue:p.unknownRevenue,purchases:netPurchases,expenses,ordinaryExpenses:performance.ordinaryExpenses,inventoryLoss,inventoryGain,netOperatingResult,currentWorkersOwed:payroll.currentOwed,currentWorkersUnpaidWages:payroll.currentUnpaidWages,currentWorkersReceivable:payroll.currentReceivable,workersPaid:payroll.paidPeriod,workersExpense:payroll.paidPeriod,workersAccrued:payroll.accrualPeriod,workersProfitExpense:performance.workersProfitExpense,workersReserveChange:payroll.reserveChange,ownerAvailableProfit:performance.ownerAvailableProfit,profit:p.profit,currentReceivable,currentPayable,currentInventoryValue,currentAccountsBalance,customerReceivables:currentReceivable,supplierPayables:currentPayable,bankBalance:currentAccountsBalance,inventoryValue:currentInventoryValue,customerCount:typedParties.filter(p=>p.partyType==="customer").length,supplierCount:typedParties.filter(p=>p.partyType==="supplier").length,traderCount:typedParties.filter(p=>p.partyType==="trader").length,employeeCount:employeeRows.length},payroll,inventoryEffects,rows:[],invoices,parties:partyRows,bankAccounts,warehouseValues,overviewDetails:{sales:salesDetails,purchases:purchaseDetails,expenses:expenseDetails,salesProfit:salesProfitDetails,workersAccrued:workersAccruedDetails},meta:pagination(invoices.length,f)};
 
 }

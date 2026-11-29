@@ -2,13 +2,23 @@ import {reportCostUnknown} from "./report-cost-status.ts";
 import { reportNumber, type ReportResponse, type ReportType, type SummaryTone } from "./report-types.ts";
 
 export type ReportFooterMetric = { key: string; label: string; value: number; tone: SummaryTone; format?: "number" | "percent"; note?: string; uncertain?: boolean };
-type FooterContext = { type: ReportType; result: ReportResponse; productFiltered?: boolean; partyType?: "employee" | "customer" | "supplier"; translate?: (label: string) => string };
+type FooterContext = { type: ReportType; result: ReportResponse; productFiltered?: boolean; salesByProduct?: boolean; partyType?: "employee" | "customer" | "supplier" | "trader"; translate?: (label: string) => string };
 const signed = (value: number): SummaryTone => value > 0 ? "positive" : value < 0 ? "negative" : "neutral";
 const metric = (summary: ReportResponse["summary"], key: string, label: string, tone: SummaryTone, format?: "number" | "percent", note?: string): ReportFooterMetric => ({ key, label, value: reportNumber(summary[key]), tone, format, note, ...(reportCostUnknown(key,summary)?{uncertain:true}:{}) });
 
 /** Explicit accounting conclusions for each ordinary report; overview owns its summary strip. */
-export function buildReportFooterMetrics({ type, result, productFiltered = false, partyType, translate = value => value }: FooterContext): ReportFooterMetric[] {
+export function buildReportFooterMetrics({ type, result, productFiltered = false, salesByProduct = false, partyType, translate = value => value }: FooterContext): ReportFooterMetric[] {
   const s = result.summary, t = translate;
+  if (type === "sales" && salesByProduct) return [
+    metric(s, "soldProducts", t("عدد المنتجات المباعة"), "neutral", "number"),
+    ...(s.hasVolumeUnits
+      ? [
+        ...(s.hasPieceUnits ? [metric(s, "soldPieces", t("المباع بالعدد"), "neutral", "number")] : []),
+        metric(s, "soldMl", t("المباع بالمل"), "neutral", "number"),
+      ]
+      : [metric(s, "soldQuantity", t("إجمالي الكمية المباعة"), "neutral", "number")]),
+    metric(s, "netSales", t("صافي المبيعات"), "positive"),
+  ];
   if (type === "sales") return [metric(s,"netSales",t("صافي المبيعات"),"positive"),metric(s,"cost",t("تكلفة البضاعة المباعة"),"negative"),metric(s,"profit",t("ربح المبيعات"),signed(reportNumber(s.profit))),metric(s,"margin",t("هامش ربح المبيعات %"),signed(reportNumber(s.margin)),"percent")];
   if (type === "purchases" && productFiltered) { const total=reportNumber(s.total),quantity=reportNumber(s.quantity); return [metric(s,"total",t("إجمالي شراء المنتج"),"neutral"),metric(s,"quantity",t("الكمية المشتراة"),"neutral"),{key:"averagePurchasePrice",label:t("متوسط سعر شراء الوحدة"),value:quantity?total/quantity:0,tone:"neutral"},metric(s,"count",t("عدد الفواتير التي تحتوي المنتج"),"neutral")]; }
   if (type === "purchases") return [metric(s,"total",t("إجمالي المشتريات"),"neutral"),metric(s,"paid",t("المدفوع عند تسجيل الفواتير"),"neutral"),metric(s,"due",t("الآجل عند تسجيل الفواتير"),"negative"),metric(s,"count",t("عدد فواتير الشراء"),"neutral")];
@@ -17,16 +27,29 @@ export function buildReportFooterMetrics({ type, result, productFiltered = false
   if (type === "stock") return [metric(s,"incoming",t("إجمالي الوحدات الداخلة"),"neutral"),metric(s,"outgoing",t("إجمالي الوحدات الخارجة"),"neutral"),metric(s,"netChange",t("صافي تغير الكمية"),"neutral"),metric(s,"movements",t("عدد الحركات"),"neutral")];
   if (type === "debts") return [metric(s,"receivable",t("إجمالي المستحق لنا"),"positive"),metric(s,"payable",t("إجمالي المستحق علينا"),"negative"),metric(s,"net",t("صافي الذمم"),signed(reportNumber(s.net)),undefined,reportNumber(s.net)===0?t("متوازن"):undefined),metric(s,"count",t("عدد الحسابات المطابقة"),"neutral")];
   if (type === "party-ledger") {
-    const current = reportNumber(s.net), role = partyType ?? (s.partyType === "employee" ? "employee" : s.partyType === "supplier" ? "supplier" : "customer");
-    if (role === "employee") return [
-      metric(s, "openingBalance", t("رصيد بداية الفترة"), signed(reportNumber(s.openingBalance))),
-      metric(s, "workersAccrued", t("استحقاقات العمال خلال الفترة"), "negative"),
-      metric(s, "workersPaid", t("المسحوب خلال الفترة"), "neutral"),
-      ...(reportNumber(s.workersDeposited) ? [metric(s, "workersDeposited", t("المودع خلال الفترة"), "neutral")] : []),
-      metric(s, "closingBalance", t("رصيد نهاية الفترة"), signed(reportNumber(s.closingBalance))),
-      metric(s, "currentBalance", t("الرصيد الحالي الآن"), signed(current), undefined, current === 0 ? t("متوازن") : current > 0 ? t("مستحق لنا") : t("مستحق علينا")),
+    const role = partyType ?? (s.partyType === "employee" ? "employee" : s.partyType === "supplier" ? "supplier" : s.partyType === "trader" ? "trader" : "customer");
+    const closing = [
+      metric(s, "closingReceivable", t("لنا بنهاية الفترة"), "positive"),
+      metric(s, "closingPayable", t("علينا بنهاية الفترة"), "negative"),
     ];
-    return [metric(s,"tradeTotal",t(role==="customer"?"مبيعات العميل في الفترة":"مشترياتنا من المورد في الفترة"),role==="customer"?"positive":"neutral"),metric(s,"debitTotal",t("إجمالي المدين في الفترة"),"neutral"),metric(s,"creditTotal",t("إجمالي الدائن في الفترة"),"neutral"),metric(s,"net",t("الرصيد الحالي الآن"),signed(current),undefined,current===0?t("متوازن"):current>0?t("مستحق لنا"):t("مستحق علينا"))];
+    if (role === "trader") return [
+      metric(s, "salesTotal", t("صافي المبيعات"), "positive"),
+      metric(s, "purchasesTotal", t("صافي المشتريات"), "neutral"),
+      metric(s, "receivedTotal", t("تحصيلات الحساب"), "positive"),
+      metric(s, "paidTotal", t("دفعات الحساب"), "negative"),
+      ...closing,
+    ];
+    if (role === "employee") return [
+      metric(s, "workersAccrued", t("الاستحقاقات"), "negative"),
+      metric(s, "workersPaid", t("المسحوبات"), "neutral"),
+      metric(s, "workersDeposited", t("الإيداعات"), "neutral"),
+      ...closing,
+    ];
+    return [
+      metric(s, "tradeTotal", t(role === "customer" ? "صافي المبيعات" : "صافي المشتريات"), role === "customer" ? "positive" : "neutral"),
+      metric(s, role === "customer" ? "receivedTotal" : "paidTotal", t(role === "customer" ? "تحصيلات الحساب" : "دفعات الحساب"), role === "customer" ? "positive" : "negative"),
+      ...closing,
+    ];
   }
   if (type === "financial") return [metric(s,"businessIncoming",t("المقبوضات التشغيلية"),"positive"),metric(s,"businessOutgoing",t("المدفوعات التشغيلية"),"negative"),metric(s,"businessNet",t("صافي التدفق التشغيلي"),signed(reportNumber(s.businessNet))),metric(s,"balanceNet",t("صافي تغير الأرصدة خلال الفترة"),signed(reportNumber(s.balanceNet)))];
   if (type === "expenses") return [metric(s,"recurringTotal",t("إجمالي المصاريف المتكررة"),"negative"),metric(s,"nonrecurringTotal",t("إجمالي المصاريف غير المتكررة"),"negative")];

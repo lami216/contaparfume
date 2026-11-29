@@ -87,7 +87,7 @@ test('later enrollment does not dilute older months and renaming preserves origi
   assert.equal(report.withdrawals[0].ownerName, 'Synthetic original name'); assert.equal(report.owners.find(row => row.id === a).name, 'Synthetic renamed owner');
 });
 
-test('fast monthly basis equals the existing overview including recognized wages, reserve, ordinary expense and decant effects', async t => {
+test('fast monthly basis equals the full overview with earned wages once, ordinary expense and unchanged decant effects', async t => {
   const f = await fixture(t), a = await f.owner('Synthetic basis A'); await f.owner('Synthetic basis B'); await f.sale(); await f.draw(a);
   await f.db.transaction(session => expenseCommand(f.db, session, { type: 'expense.post', title: 'Synthetic shop expense', amount: 40, paymentMethod: 'cash', occurredAt: '2026-08-18' }));
   await f.db.collection('documents').updateOne({ title: 'Synthetic shop expense' }, { $set: { ownerId: null, ownerName: null } });
@@ -103,12 +103,50 @@ test('fast monthly basis equals the existing overview including recognized wages
     { id: 'synthetic-neutral-count', kind: 'adjustment', status: 'posted', occurredAt: '2026-08-23T12:00:00.000Z', perfumeStockOperationType: 'reconciliation', perfumeStockTreatment: 'quantity-correction', inventoryLoss: 9999, lines: [] },
   ]);
   const before = await f.state(), ordinary = await f.overview('2026-08-01', '2026-08-31'), fast = await f.overview('2026-08-01', '2026-08-31', true);
-  for (const key of ['salesProfit', 'costKnown', 'unknownRevenue', 'expenses', 'inventoryLoss', 'inventoryGain', 'netOperatingResult', 'workersReserveChange', 'ownerAvailableProfit']) assert.equal(fast.summary[key], ordinary.summary[key], key);
-  assert.deepEqual([ordinary.summary.workersAccrued, ordinary.summary.workersExpense, ordinary.summary.workersReserveChange], [100, 20, 80], 'Recognized paid wage and unpaid reserve both contribute to the unchanged overview basis');
+  for (const key of ['salesProfit', 'costKnown', 'unknownRevenue', 'expenses', 'ordinaryExpenses', 'inventoryLoss', 'inventoryGain', 'netOperatingResult', 'workersReserveChange', 'workersProfitExpense', 'ownerAvailableProfit']) assert.equal(fast.summary[key], ordinary.summary[key], key);
+  assert.deepEqual([ordinary.summary.workersAccrued, ordinary.summary.workersExpense, ordinary.summary.workersReserveChange, ordinary.summary.workersProfitExpense], [100, 20, 80, 100], 'Cash wage expense and reserve remain visible, but the earned wage is charged once');
+  assert.deepEqual([ordinary.summary.ordinaryExpenses, ordinary.summary.inventoryLoss, ordinary.summary.inventoryGain], [90, 25, 10], 'Owner drawing50 and ordinary expense40 retain the same independent decant loss/gain basis');
   const report = await f.report('2026-09-01'), august = report.months[0];
   assert.deepEqual([august.profitBeforeDraws, august.drawn, august.availableProfit], [345, 50, 295]);
   assert.deepEqual(august.shares.map(row => row.allocated), [172.5, 172.5]);
   assert.deepEqual(await f.state(), before, 'Monthly computation does not synchronize payroll or touch decant lots');
+});
+
+test('paying and closing an older worker wage cannot create a later owner share or dilute existing shares', async t => {
+  const f = await fixture(t), a = await f.owner('Synthetic wage owner A'); await f.owner('Synthetic wage owner B');
+  await f.sale(); await f.draw(a);
+  const payroll = (body, at) => f.db.transaction(session => handlePayrollCommand(f.db, session, body, clock(at)));
+  const employee = id => f.db.collection('employees').findOne({ id });
+  const worker = await payroll({ type: 'employee.create', name: 'Synthetic old-wage worker', amount: 100, startDate: '2026-08-01', intervalMonths: 1, entitlement: 'beginning' }, '2026-08-01');
+  await f.db.transaction(session => accrueDueEmployees(f.db, session, { asOf: '2026-08-20', now: clock('2026-08-20') }));
+  await payroll({ type: 'employee-payment.post', employeeId: worker, direction: 'withdraw', amount: 20, paymentMethod: 'cash', occurredAt: '2026-08-20' }, '2026-08-20');
+  await payroll({ type: 'employee.archive', employeeId: worker, expectedRevision: (await employee(worker)).revision, reason: 'Synthetic August departure' }, '2026-08-21');
+  const before = await f.report('2026-10-01');
+  const augustBefore = before.months.find(row => row.month === '2026-08');
+  assert.deepEqual([augustBefore.profitBeforeDraws, augustBefore.drawn, augustBefore.availableProfit], [400, 50, 350]);
+  assert.deepEqual(before.owners.map(row => row.allocated), [200, 200]);
+  await payroll({ type: 'employee-payment.post', employeeId: worker, direction: 'withdraw', amount: 30, paymentMethod: 'cash', occurredAt: '2026-09-02' }, '2026-09-02');
+  const septemberPaid = await f.overview('2026-09-01', '2026-09-30');
+  assert.deepEqual([septemberPaid.summary.expenses, septemberPaid.summary.workersReserveChange, septemberPaid.summary.workersProfitExpense, septemberPaid.summary.ownerAvailableProfit], [30, -30, 0, 0]);
+  assert.deepEqual((await f.report('2026-10-01')).owners, before.owners, 'An old wage cash payment creates no new allocation or second wage charge');
+  const moneyBefore = await f.db.collection('paymentAccounts').find().toArray();
+  const financeBefore = await f.db.collection('financialMovements').find().toArray();
+  const documentsBefore = await f.db.collection('documents').find().toArray();
+  await payroll({ type: 'employee.delete', employeeId: worker, expectedRevision: (await employee(worker)).revision, reason: 'Synthetic September closure' }, '2026-09-03');
+  const closure = await f.db.collection('documents').findOne({ employeeId: worker, kind: 'employee-closure' });
+  assert.deepEqual([closure.total, closure.salaryReserveReleased], [50, 50]);
+  const ordinary = await f.overview('2026-09-01', '2026-09-30'), fast = await f.overview('2026-09-01', '2026-09-30', true);
+  for (const key of ['ordinaryExpenses', 'workersProfitExpense', 'workersReserveChange', 'ownerAvailableProfit']) assert.equal(fast.summary[key], ordinary.summary[key], key);
+  assert.deepEqual([ordinary.summary.expenses, ordinary.summary.workersReserveChange, ordinary.summary.workersProfitExpense, ordinary.summary.ownerAvailableProfit], [30, -80, 0, 0]);
+  const after = await f.report('2026-10-01'), september = after.months.find(row => row.month === '2026-09');
+  assert.deepEqual([september.profitBeforeDraws, september.availableProfit], [0, 0]);
+  assert.deepEqual(september.shares.map(row => row.allocated), [0, 0]);
+  assert.deepEqual(after.owners, before.owners);
+  assert.deepEqual(after.months.find(row => row.month === '2026-08'), augustBefore);
+  for (const document of documentsBefore) assert.deepEqual(await f.db.collection('documents').findOne({ id: document.id }), document);
+  assert.deepEqual(await f.db.collection('paymentAccounts').find().toArray(), moneyBefore);
+  assert.deepEqual(await f.db.collection('financialMovements').find().toArray(), financeBefore);
+  const saved = await f.state(); await f.report('2026-10-01'); assert.deepEqual(await f.state(), saved, 'Repeating owner projection never writes an allocation or cash movement');
 });
 
 test('negative and unknown closed months do not invent shares; empty enrollment still exposes current store performance', async t => {

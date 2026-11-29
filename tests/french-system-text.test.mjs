@@ -33,11 +33,13 @@ test("missing historical products use an explicit system flag", () => {
   assert.equal(translate("fr", "منتج غير متاح"), "Produit non disponible");
 });
 
-test("party-ledger labels carry stable semantic codes including perfume commercial kinds", () => {
-  assert.match(reports, /movementCode=\(document:Document\)=>/);
-  assert.match(reports, /document\.kind==="decant-sale"\?"decant-sale"/);
-  assert.match(reports, /descriptionCode:document\.kind==="payment"/);
+test("party-ledger labels carry stable semantic codes for localized presentation", () => {
   assert.match(app, /code==="decant-sale"\)return tr\("فاتورة التقسيمات"\)/);
+  assert.match(app, /code==="decant-purchase"\)return tr\("فاتورة شراء زجاج التقسيمات"\)/);
+  const ledger = readFileSync(new URL("../lib/party-ledger.ts", import.meta.url), "utf8");
+  assert.match(reports, /buildPartyLedger\(party,/);
+  assert.match(ledger, /movementCode:\s*code/);
+  assert.match(ledger, /descriptionCode:\s*document\.kind === "payment"/);
   assert.match(app, /code==="party-receipt"/);
   assert.match(app, /row\?\.descriptionCode==="party-receipt"/);
 });
@@ -83,12 +85,12 @@ test("French import progress uses semantic phase and group keys", () => {
 
 test("common bank, party and history UI messages follow the selected language", () => {
   assert.match(app, /movementScope\.period&&`\$\{tr\("من"\)\}/);
-  assert.match(app, /<FramedSection title=\{customer\?tr\("إدارة العملاء"\):tr\("إدارة الموردين"\)\}/);
-  assert.match(app, /customer\?tr\("تمت إضافة العميل"\):tr\("تمت إضافة المورد"\)/);
-  assert.match(app, /placeholder=\{customer\?tr\("اسم العميل"\):tr\("اسم المورد"\)\}/);
+  assert.match(app, /<FramedSection title=\{tr\(presentation\.management\)\}/);
+  assert.match(app, /tr\(presentation\.created\)/);
+  assert.match(app, /placeholder=\{tr\(presentation\.name\)\}/);
   assert.match(app, /if \(credit\) return `\$\{customer\} · \$\{tr\("ملاحظة"\)\}`/);
   assert.match(app, /setFailure\(error instanceof Error\?translateApiError\(locale,error\.message\):tr\("تعذر تحميل السجلات"\)\)/);
-  for (const label of ["إدارة العملاء", "إدارة الموردين", "تمت إضافة العميل", "تمت إضافة المورد", "اسم العميل", "اسم المورد", "ملاحظة", "من", "إلى"]) {
+  for (const label of ["إدارة العملاء", "إدارة الموردين", "إدارة التجار", "تمت إضافة العميل", "تمت إضافة المورد", "تمت إضافة التاجر", "اسم العميل", "اسم المورد", "اسم التاجر", "ملاحظة", "من", "إلى"]) {
     assert.doesNotMatch(translate("fr", label), /[\u0600-\u06FF]/, label);
   }
 });

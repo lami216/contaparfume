@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { Archive, ArchiveRestore, List, PencilLine, Search, SlidersHorizontal, X, type LucideIcon } from "lucide-react";
-import { activePaymentAccounts, activeProducts, activeWarehouses, formatDateTime, inventoryUnitCost, money, quantity, stockInWarehouse, type BootstrapData, type DocumentRecord } from "./domain";
+import { activePaymentAccounts, activeProducts, activeWarehouses, formatDateTime, inventoryUnitCost, money, quantity, stockInWarehouse, supportsPartyRole, type BootstrapData, type DocumentRecord } from "./domain";
 import { divisionLiquidCost, lotRemainingTotal } from "./perfume-logic";
 import { groupPerfumeBatches, perfumeBatchStatus, perfumeBatchQuantity } from "./perfume-batch-status";
 import { bottleStockReasonLabels, documentUsesPerfumeLot, isBottleStockReason, managementInputFor, managementKind, managementLabel, managementPostType, managementPreviewLot, managementTabForKind, conversionSourceProducts, type PerfumeManagementTab, type ManagementKind } from "./perfume-management";
@@ -108,7 +108,7 @@ export default function PerfumeDivisions({ data, run, openDoc, onSource, editReq
   const physicalBottleLoss=["breakage","damage"].includes(text("bottleStockReason"));
   const bottleLoss=physicalBottleLoss&&text("actualQuantity").trim()!==""?Math.max(0,bottleBefore-n("actualQuantity"))*bottleCost:0;
   const remainderMode=kind==="recombine"&&(!editing||isRemainderSale(editing));
-  const accounts=data.paymentAccounts.filter(account=>activePaymentAccounts([account]).length>0||isRemainderSale(editing)&&(account.id===editing?.paymentMethod||account.code===editing?.paymentMethod)),customers=data.parties.filter(p=>p.partyType==="customer"&&(!p.isArchived||p.id===text("partyId")));
+  const accounts=data.paymentAccounts.filter(account=>activePaymentAccounts([account]).length>0||isRemainderSale(editing)&&(account.id===editing?.paymentMethod||account.code===editing?.paymentMethod)),customers=data.parties.filter(p=>supportsPartyRole(p,"customer")&&(!p.isArchived||p.id===text("partyId")));
   const formTitle=remainderMode?tr("بيع المتبقي"):tr(managementLabel[kind]);
   const selectableBatches=remainderMode?remainderSaleBatches(batches,warehouseId,editing):batches;
   const visibleBatchGroups=useMemo(()=>groupPerfumeBatches((remainderMode?selectableBatches:batches).filter(b=>[b.lot.sourceProductName,b.lot.id].join(" ").toLocaleLowerCase().includes(needle)),remainderMode?false:showClosed),[batches,selectableBatches,remainderMode,needle,showClosed]);

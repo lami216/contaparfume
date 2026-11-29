@@ -51,7 +51,8 @@ export async function GET(request:Request){
    const customerPartyIds=new Set(parties.filter(party=>resolvePartyType(party)==="customer").map(party=>String(party.id??party._id??"")));
    const supplierPartyIds=new Set(parties.filter(party=>resolvePartyType(party)==="supplier").map(party=>String(party.id??party._id??"")));
    const currentPartyNames=new Map(parties.map(party=>[String(party.id??party._id??""),String(party.name??"")] as const));
-   const access={...coarseAccess,customerPartyIds,supplierPartyIds};
+   const traderPartyIds=new Set(parties.filter(party=>resolvePartyType(party)==="trader").map(party=>String(party.id??party._id??"")));
+   const access={...coarseAccess,customerPartyIds,supplierPartyIds,traderPartyIds};
    let authorized=candidates.filter(document=>reportDocumentLookup||canReadDocument(document,access)).filter(document=>document.kind!=="employee-opening"||hasCapability(principal,"employees.view")).map(document=>resolveCurrentPartyName(document,currentPartyNames));
    if(!id&&url.searchParams.get("includeCatalog")!=="true")authorized=authorized.filter(d=>!isPerfumeCatalogDocument(d));
    // Product-aware scope includes warehouse transfers and sales of returned partials.

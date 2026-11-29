@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { partyCapabilities } from "../app/party-access.ts";
 
 const source = await readFile(new URL("../app/conta-app.tsx", import.meta.url), "utf8");
 const openingHistory = await readFile(new URL("../app/opening-stock-history.tsx", import.meta.url), "utf8");
@@ -20,10 +21,6 @@ const expectedCommands = [
 ];
 
 const expectedPermissions = [
-  "customers.collect.edit",
-  "customers.collect.delete",
-  "suppliers.pay.edit",
-  "suppliers.pay.delete",
   "warehouses.transfer.edit",
   "warehouses.transfer.delete",
   "warehouses.adjust.edit",
@@ -40,6 +37,16 @@ test("every new transaction lifecycle command is reachable from the application 
 
 test("transaction lifecycle buttons respect the matching edit and delete permissions", () => {
   for (const permission of expectedPermissions) assert.ok(source.includes(`"${permission}"`), `missing UI permission ${permission}`);
+  assert.match(source, /canManage = \(action:[^\n]+\) =>\s*partyCapabilities\(partyType, action\)\.every\(capability => canUseCapability\(data\.principal, capability\)\)/);
+  assert.match(source, /canEditPayment = !archived && canManage\("cash-edit"\)/);
+  assert.match(source, /canDeleteLegacy = canManage\("cash-delete"\)/);
+  assert.match(source, /canDeletePayment = !archived && canDeleteLegacy/);
+  assert.deepEqual(partyCapabilities("customer", "cash-edit"), ["customers.collect.edit"]);
+  assert.deepEqual(partyCapabilities("customer", "cash-delete"), ["customers.collect.delete"]);
+  assert.deepEqual(partyCapabilities("supplier", "cash-edit"), ["suppliers.pay.edit"]);
+  assert.deepEqual(partyCapabilities("supplier", "cash-delete"), ["suppliers.pay.delete"]);
+  assert.deepEqual(partyCapabilities("trader", "cash-edit"), ["customers.collect.edit", "suppliers.pay.edit"]);
+  assert.deepEqual(partyCapabilities("trader", "cash-delete"), ["customers.collect.delete", "suppliers.pay.delete"]);
 });
 
 test("lifecycle row actions reuse the current visual system and shared confirmation flow", () => {
@@ -108,13 +115,16 @@ test("native legacy party records expose a safe delete lifecycle without re-enab
   assert.match(source, /document\.kind === "payment" && !document\.partyCashDirection/);
   const party = source.slice(source.indexOf("function PartyPage"), source.indexOf("export const ALL_WAREHOUSES"));
   assert.match(party, /const kinds=\["return","payment","settlement","offset","party-opening"\]/);
-  assert.match(party, /commercialDocumentFamily\(d\.kind\)===\(customer\?"sale":"purchase"\)\|\|kinds\.includes\(d\.kind\)/);
+  assert.match(party, /d\.partyId===party\.id&&\(kinds\.includes\(d\.kind\) \|\| \(commercialDocumentFamily\(d\.kind\) === "sale" && \(customer \|\| trader\)\) \|\| \(commercialDocumentFamily\(d\.kind\) === "purchase" && \(!customer \|\| trader\)\)\)/);
   assert.match(source, /legacy-party-document\.void/);
   assert.match(source, /legacyParty\.deleteOldTransaction/);
   assert.match(source, /onVoid=\{canVoidLegacyPartyDocument\(doc\)/);
 });
 
 test("party payment buttons use complete translated labels instead of concatenating fragments", () => {
-  assert.match(source,/customer\?tr\("دفع للعميل"\):tr\("دفع للمورد"\)/);
+  assert.match(source, /customer: \{ [^\n]*pay: "دفع للعميل"/);
+  assert.match(source, /supplier: \{ [^\n]*pay: "دفع للمورد"/);
+  assert.match(source, /trader: \{ [^\n]*pay: "دفع للتاجر"/);
+  assert.match(source, /tr\(presentation\.pay\)/);
   assert.doesNotMatch(source,/tr\("دفع لل"\)\}\{customer\?tr\("عميل"\):tr\("مورد"\)/);
 });

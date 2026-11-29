@@ -34,7 +34,7 @@ async function fixture(t) {
   return { db, run, employee, create, archive, remove, report, cash, snapshot };
 }
 
-test('deleting an archived owed worker releases only the unpaid reserve and preserves recognized wages, cash and past-period reports', async t => {
+test('deleting an archived owed worker closes unpaid debt without erasing earned wage profit expense or changing cash and past-period reports', async t => {
   const f = await fixture(t), employeeId = await f.create();
   await accrueDueEmployees(f.db, {}, { asOf: '2026-11-01', now: clock('2026-11-01') });
   await f.run({ type: 'employee-payment.post', employeeId, amount: 400, direction: 'withdraw', paymentMethod: 'cash', occurredAt: '2026-11-02' }, '2026-11-02');
@@ -55,7 +55,9 @@ test('deleting an archived owed worker releases only the unpaid reserve and pres
 
   const overview = await f.report('overview');
   assert.deepEqual([overview.summary.currentPayable, overview.summary.currentReceivable, overview.summary.currentWorkersUnpaidWages, overview.summary.employeeCount], [0, 0, 0, 0]);
-  assert.deepEqual([overview.summary.expenses, overview.summary.workersPaid, overview.summary.workersAccrued, overview.summary.workersReserveChange, overview.summary.netOperatingResult, overview.summary.ownerAvailableProfit], [400, 400, 1000, 0, -400, -400]);
+  // Closing600 of debt does not cancel the1000 wages earned in this period.
+  assert.deepEqual([overview.summary.expenses, overview.summary.workersPaid, overview.summary.workersAccrued, overview.summary.workersReserveChange, overview.summary.netOperatingResult, overview.summary.ownerAvailableProfit], [400, 400, 1000, 0, -400, -1000]);
+  assert.equal(overview.summary.workersProfitExpense, 1000);
   assert.equal(overview.parties.some(row => row.employeeId === employeeId), false);
   assert.equal(overview.invoices.some(row => row.documentId === closure.id), false);
   assert.equal(overview.overviewDetails.expenses.some(row => row.documentId === closure.id), false);
@@ -67,7 +69,9 @@ test('deleting an archived owed worker releases only the unpaid reserve and pres
   const historicalAfter = await f.report('overview', pastPeriod);
   for (const key of ['expenses', 'workersPaid', 'workersAccrued', 'workersReserveChange', 'netOperatingResult', 'ownerAvailableProfit']) assert.equal(historicalAfter.summary[key], historical.summary[key], key);
   const closureDay = await f.report('overview', { allTime: false, from: '2026-11-04', to: '2026-11-04' });
-  assert.deepEqual([closureDay.summary.expenses, closureDay.summary.sales, closureDay.summary.workersAccrued, closureDay.summary.workersPaid, closureDay.summary.workersReserveChange, closureDay.summary.ownerAvailableProfit], [0, 0, 0, 0, -600, 600]);
+  // A prior earned reserve disappears from dues without becoming later profit.
+  assert.deepEqual([closureDay.summary.expenses, closureDay.summary.sales, closureDay.summary.workersAccrued, closureDay.summary.workersPaid, closureDay.summary.workersReserveChange, closureDay.summary.ownerAvailableProfit], [0, 0, 0, 0, -600, 0]);
+  assert.equal(closureDay.summary.workersProfitExpense, 0);
 
   const ledger = await f.report('party-ledger', { partyType: 'employee', partyId: employeeId });
   assert.deepEqual([ledger.summary.currentBalance, ledger.summary.closingBalance, ledger.summary.reconciliationDifference, ledger.summary.workersAccrued, ledger.summary.workersPaid, ledger.summary.workersReserveReleased], [0, 0, 0, 1000, 400, 600]);

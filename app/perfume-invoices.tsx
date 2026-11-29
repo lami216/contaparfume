@@ -11,8 +11,10 @@ import {
   displayDocumentNumber,
   money,
   stockInWarehouse,
+  supportsPartyRole,
   type BootstrapData,
   type DocumentRecord,
+  type PartyType,
   type Product,
 } from "./domain";
 import { tr } from "./i18n/messages";
@@ -103,7 +105,8 @@ export function PaymentModeButtons({ note, onDirect, onNote, purchase = false }:
   </div>;
 }
 
-type PartyOption = { id: string; name: string; phone?: string };
+type PartyOption = { id: string; name: string; phone?: string; partyType?: PartyType };
+const invoicePartyLabel = (party: PartyOption) => party.partyType === "trader" ? `${party.name} (${tr("تاجر")})` : party.name;
 
 function QuickInvoiceParty({ kind, run, anchor, onDone, close }: {
   kind: "customer" | "supplier"; run: RunCommand;
@@ -176,7 +179,7 @@ export function InvoicePartyPicker({ partyId, onChange, parties, isCustomer, not
     };
   }, [open, positionPopover]);
   const selected = parties.find(party => party.id === partyId);
-  const display = selected?.name ?? (note ? (isCustomer ? tr("اختر العميل") : tr("اختر المورد")) :
+  const display = selected ? invoicePartyLabel(selected) : (note ? (isCustomer ? tr("اختر العميل") : tr("اختر المورد")) :
     (isCustomer ? tr("بيع تقسيمات مباشر") : tr("شراء زجاج مباشر")));
   const visible = parties.filter(party => (party.name + " " + (party.phone ?? "")).toLocaleLowerCase().includes(search.toLocaleLowerCase()));
   return <>
@@ -189,7 +192,7 @@ export function InvoicePartyPicker({ partyId, onChange, parties, isCustomer, not
         <div className="combobox-results" role="listbox">{!note && <button type="button" onPointerDown={event => { event.preventDefault(); onChange(""); setOpen(false); setSearch(""); }}>
           {isCustomer ? tr("بيع تقسيمات مباشر") : tr("شراء زجاج مباشر")}</button>}
         {visible.map(party => <button type="button" key={party.id} onPointerDown={event => { event.preventDefault(); onChange(party.id); setOpen(false); setSearch(""); }}>
-          {party.name}{party.phone ? <small dir="ltr">{party.phone}</small> : null}</button>)}
+          {invoicePartyLabel(party)}{party.phone ? <small dir="ltr">{party.phone}</small> : null}</button>)}
         {!visible.length && <div className="combobox-empty">{tr("لا توجد نتائج")}</div>}
         </div></div>, document.body)}
     </div></div>
@@ -251,7 +254,7 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
   const editingDocument = editingDocumentId ? data.documents.find(document => document.id === editingDocumentId && document.kind === "decant-sale" && document.perfumeSaleMode!=="remainder" && document.status === "posted") ?? null : null;
   const warehouseId = editingDocument?.warehouseId ?? defaultWarehouse?.id ?? "";
   const accounts = data.paymentAccounts.filter(account=>activePaymentAccounts([account]).length>0||editingDocument?.paymentMethod===account.id||editingDocument?.paymentMethod===account.code);
-  const customers = data.parties.filter(party => party.partyType === "customer" && (!party.isArchived||party.id===editingDocument?.partyId));
+  const customers = data.parties.filter(party => supportsPartyRole(party, "customer") && (!party.isArchived||party.id===editingDocument?.partyId));
   const decants = data.products.filter(product => product.perfumeForm === "decant"&&(!product.isArchived||editingDocument?.lines.some(line=>line.productId===product.id)));
   const bottles = data.products.filter(product => product.perfumeForm === "bottle"&&(!product.isArchived||editingDocument?.lines.some(line=>line.productId===product.id||line.bottleProductId===product.id)));
   const saleProducts = [...decants,...bottles];
@@ -448,7 +451,7 @@ export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, 
   const confirmAction = useAppConfirm();
   const defaultWarehouse = preferredWarehouse(data.warehouses) ?? null;
   const accounts = activePaymentAccounts(data.paymentAccounts);
-  const suppliers = data.parties.filter(party => party.partyType === "supplier" && party.isArchived !== true);
+  const suppliers = data.parties.filter(party => supportsPartyRole(party, "supplier") && party.isArchived !== true);
   const bottles = useMemo(() => activeProducts(data.products).filter(product => product.perfumeForm === "bottle"), [data.products]);
   const recent = useMemo(() => data.documents.filter(document => document.kind === "decant-purchase"), [data.documents]);
   const [editingDocumentId, setEditingDocumentId] = useDecantSessionDraft<string | null>("purchase-editing", null);

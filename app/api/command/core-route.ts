@@ -6,7 +6,7 @@ import type { SqliteSession as ClientSession, SqliteDatabase as Db } from "../..
 import { getDatabase } from "../../../lib/sqlite.ts";
 import { log } from "../../../lib/log.ts";
 import { getPrincipalFromRequest, hasCapability, requireCapability, validSameOrigin, type Capability } from "../../../lib/auth.ts";
-import { isProductExpired, resolvePartyType } from "../../domain.ts";
+import { isProductExpired, supportsPartyRole, resolvePartyType } from "../../domain.ts";
 import { normalizePartyNet, partyNet } from "../../party-balance.ts";
 import { nextDocumentSequence, nextStockSettlementSequence, displayStockMovementDocumentNumber, type SequencedDocumentKind } from "../../../lib/document-sequences.ts";
 import { deriveOpeningStockState, planOpeningStockCorrection } from "../../../lib/opening-stock.ts";
@@ -612,9 +612,9 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
     );
     return documentId;
   }
-  if (type === "party.create") {
-    const name = text(body.name), phone = text(body.phone), partyType = text(body.partyType); if (!name) throw new CommandError("اسم الحساب مطلوب");
-    if (!["customer", "supplier"].includes(partyType)) throw new CommandError("نوع الحساب غير صالح");
+  if (type === "party.create" || type === "trader.create") {
+    const name = text(body.name), phone = text(body.phone), partyType = type === "trader.create" ? "trader" : text(body.partyType); if (!name) throw new CommandError("اسم الحساب مطلوب");
+    if (type === "trader.create" ? Object.hasOwn(body, "partyType") && body.partyType !== "trader" : !["customer", "supplier"].includes(partyType)) throw new CommandError("نوع الحساب غير صالح");
     if (phone) { const existing = await db.collection("parties").findOne({ phone, partyType }, { session }); if (existing) throw new CommandError("رقم الهاتف مستخدم لحساب آخر من النوع نفسه", 409); }
     const party = { id: id("party"), name, phone, partyType, receivable: 0, payable: 0, net: 0, createdAt: new Date() };
     await db.collection("parties").insertOne(party, { session }); return party.id;
@@ -767,7 +767,7 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
     const updateBody={...body,warehouseId:isSale?original.warehouseId:body.warehouseId};
     const { warehouse, party, warehouseId, partyId } = await invoiceUpdateRefs(db, session, updateBody, original, paymentMethod === "note");
     const preserveOriginalPartyArchive=Boolean(party&&partyId===String(original.partyId??"")&&party.isArchived===true),originalPartyArchivedAt=party?.archivedAt;
-    if (party && party.partyType !== (isSale ? "customer" : "supplier")) throw new CommandError(isSale ? "يجب اختيار عميل صالح" : "يجب اختيار مورد صالح");
+    if (party && !supportsPartyRole(party, isSale ? "customer" : "supplier")) throw new CommandError(isSale ? "يجب اختيار عميل صالح" : "يجب اختيار مورد صالح");
     const historicalPayment = paymentMethod !== "note" ? await paymentAccountForHistoricalEdit(db, session, paymentMethod, original.paymentMethod) : null;
     const oldLines = original.lines as Line[],oldProductIds=new Set(oldLines.map(line=>String(line.productId))),newProducts=await productsForUpdate(db,session,input,oldProductIds), oldByProduct = new Map(oldLines.map(line => [line.productId, line]));
     if (isSale && input.some(line => isProductExpired(newProducts.get(line.productId)!, String(original.businessDate ?? String(original.occurredAt).slice(0, 10))))) throw new CommandError("انتهت صلاحية هذا المنتج ولا يمكن بيعه.");
@@ -841,7 +841,7 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
   if (type === "sale.post" || type === "purchase.post") {
     const input = lines(body), isSale = type === "sale.post", { warehouse, party, warehouseId, partyId } = await refs(db, session, body, text(body.paymentMethod) === "note"), map = await products(db, session, input), paymentMethod = text(body.paymentMethod);
     if(partyId&&!party)throw new CommandError(isSale?"يجب اختيار عميل صالح":"يجب اختيار مورد صالح",404);
-    if (party && party.partyType !== (isSale ? "customer" : "supplier")) throw new CommandError(isSale ? "يجب اختيار عميل صالح" : "يجب اختيار مورد صالح");
+    if (party && !supportsPartyRole(party, isSale ? "customer" : "supplier")) throw new CommandError(isSale ? "يجب اختيار عميل صالح" : "يجب اختيار مورد صالح");
     if (isSale && input.some(line => isProductExpired(map.get(line.productId)!, new Date().toISOString().slice(0, 10)))) throw new CommandError("انتهت صلاحية هذا المنتج ولا يمكن بيعه.");
     if (paymentMethod !== "note") await paymentAccount(db, session, paymentMethod);
     const costs = isSale ? new Map(await Promise.all(input.map(async line => [line.productId, await authoritativeCost(db, session, map.get(line.productId)!, warehouseId)] as const))) : new Map<string, number | null>();

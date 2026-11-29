@@ -4,7 +4,7 @@ import type { SqliteSession as ClientSession, SqliteDatabase as Db } from "../..
 import { getDatabase } from "../../../lib/sqlite.ts";
 import { log } from "../../../lib/log.ts";
 import { requireCapability, validSameOrigin, type Capability } from "../../../lib/auth.ts";
-import { isProductExpired } from "../../domain.ts";
+import { isProductExpired, supportsPartyRole } from "../../domain.ts";
 import { divisionLiquidCost, type PerfumeAllocation, type PerfumeLot } from "../../perfume-logic.ts";
 import { consumePerfumeLot, correctPerfumeLotYield, createOpeningPerfumeLot, perfumeLotEquals } from "../../perfume-stock-reconciliation.ts";
 import { handlePerfumeInvoiceCommand, PerfumeInvoiceCommandError } from "../../perfume-invoice-commands.ts";
@@ -482,9 +482,9 @@ async function executeLegacy(db: Db, session: ClientSession, body: Input): Promi
     const result=await db.collection("products").updateOne({id:productId,isArchived:true},{$set:{isArchived:false,archivedAt:null,archiveStockClearanceGroupId:null,updatedAt:new Date()}},{session});
     if(!result.matchedCount)throw new CommandError("تغير المنتج أثناء الاستعادة، أعد المحاولة",409);return productId;
   }
-  if (type === "party.create") {
-    const name = text(body.name), phone = text(body.phone), partyType = text(body.partyType); if (!name) throw new CommandError("اسم الحساب مطلوب");
-    if (!["customer", "supplier"].includes(partyType)) throw new CommandError("نوع الحساب غير صالح");
+  if (type === "party.create" || type === "trader.create") {
+    const name = text(body.name), phone = text(body.phone), partyType = type === "trader.create" ? "trader" : text(body.partyType); if (!name) throw new CommandError("اسم الحساب مطلوب");
+    if (type === "trader.create" ? Object.hasOwn(body, "partyType") && body.partyType !== "trader" : !["customer", "supplier"].includes(partyType)) throw new CommandError("نوع الحساب غير صالح");
     if (phone) { const existing = await db.collection("parties").findOne({ phone, partyType }, { session }); if (existing) return String(existing.id); }
     const party = { id: id("party"), name, phone, partyType, receivable: 0, payable: 0, net: 0, createdAt: new Date() };
     await db.collection("parties").insertOne(party, { session }); return party.id;
@@ -558,7 +558,7 @@ async function executeLegacy(db: Db, session: ClientSession, body: Input): Promi
     if (isSale && await db.collection("documents").findOne({ kind: "return", status: "posted", parentDocumentId: documentId }, { session })) throw new CommandError("لا يمكن تعديل هذه الفاتورة القديمة لوجود حركة تاريخية مرتبطة بها.", 409);
     const input = lines(body), paymentMethod = text(body.paymentMethod);
     const { warehouse, party, warehouseId, partyId } = await refs(db, session, { ...body, warehouseId: isSale ? original.warehouseId : body.warehouseId }, paymentMethod === "note");
-    if (party && party.partyType !== (isSale ? "customer" : "supplier")) throw new CommandError(isSale ? "يجب اختيار عميل صالح" : "يجب اختيار مورد صالح");
+    if (party && !supportsPartyRole(party, isSale ? "customer" : "supplier")) throw new CommandError(isSale ? "يجب اختيار عميل صالح" : "يجب اختيار مورد صالح");
     if (paymentMethod !== "note") await paymentAccount(db, session, paymentMethod);
     const newProducts = await products(db, session, input), oldLines = original.lines as Line[], oldByProduct = new Map(oldLines.map(line => [line.productId, line]));
     if(isSale&&input.some(line=>["decant","bottle"].includes(String(newProducts.get(line.productId)?.perfumeForm??""))))throw new CommandError("عطر التقسيمات وزجاجه يُباعان من فاتورة التقسيمات فقط",409);
@@ -621,7 +621,7 @@ async function executeLegacy(db: Db, session: ClientSession, body: Input): Promi
   }
   if (type === "sale.post" || type === "purchase.post") {
     const input = lines(body), isSale = type === "sale.post", { warehouse, party, warehouseId, partyId } = await refs(db, session, body, text(body.paymentMethod) === "note"), map = await products(db, session, input), paymentMethod = text(body.paymentMethod);
-    if (party && party.partyType !== (isSale ? "customer" : "supplier")) throw new CommandError(isSale ? "يجب اختيار عميل صالح" : "يجب اختيار مورد صالح");
+    if (party && !supportsPartyRole(party, isSale ? "customer" : "supplier")) throw new CommandError(isSale ? "يجب اختيار عميل صالح" : "يجب اختيار مورد صالح");
     if (isSale && input.some(line => isProductExpired(map.get(line.productId)!, new Date().toISOString().slice(0, 10)))) throw new CommandError("انتهت صلاحية هذا المنتج ولا يمكن بيعه.");
     if (paymentMethod !== "note") await paymentAccount(db, session, paymentMethod);
     if(isSale&&input.some(line=>["decant","bottle"].includes(String(map.get(line.productId)?.perfumeForm??""))))throw new CommandError("عطر التقسيمات وزجاجه يُباعان من فاتورة التقسيمات فقط",409);

@@ -1,6 +1,6 @@
 export type ReportType = "overview" | "sales" | "purchases" | "product-sales" | "stock" | "profit" | "debts" | "party-ledger" | "financial" | "expenses";
 export type ReportGroup = "invoice" | "product";
-export type ReportAccountRole = "employee" | "customer" | "supplier";
+export type ReportAccountRole = "employee" | "customer" | "supplier" | "trader";
 export interface ReportFilters { type: ReportType; from?: string; to?: string; allTime?: boolean; unpaged?: boolean; partyId?: string; partyType?: ReportAccountRole; productId?: string; categoryId?: string; warehouseId?: string; paymentAccountId?: string; movementType?: string; direction?: "in" | "out"; groupBy?: ReportGroup; sortBy?: "quantity" | "sales" | "name" | "profit"; sortKey?: string; sortDirection?: "asc" | "desc"; debtSide?: "receivable" | "payable" | "clear"; search?: string; expenseCategoryId?: string; expenseCategoryKind?: "recurring" | "nonrecurring"; page: number; pageSize: number }
 export interface ReportMeta { page: number; pageSize: number; totalRows: number; totalPages: number; accountTotals?: Array<{ account: string; incoming: number; outgoing: number; net: number }> }
 export interface OverviewInvoiceRow extends ReportRow { id: string; documentId: string; kind: "sale" | "decant-sale" | "purchase" | "decant-purchase" | "expense" | "employee-payment" | "employee-accrual"; type: string; number: string; sequence: number | null; occurredAt: string; invoiceValue: number; cost: number; profit: number | null }
@@ -8,11 +8,13 @@ export interface OverviewBankAccount { id: string; name: string; balance: number
 export interface OverviewWarehouseValue { id: string; name: string; value: number; archived?: boolean }
 export interface OverviewBreakdownRow { id:string; documentId:string; number:string; occurredAt:string; kind:"sale"|"decant-sale"|"return"|"purchase"|"decant-purchase"|"expense"|"employee-payment"|"employee-accrual"; value:number }
 export interface OverviewProfitBreakdownRow extends OverviewBreakdownRow { revenue:number; cost:number; profit:number; costKnown?:boolean; unknownRevenue?:number }
-export interface OverviewDetails { sales:OverviewBreakdownRow[]; purchases:OverviewBreakdownRow[]; expenses:OverviewBreakdownRow[]; salesProfit:OverviewProfitBreakdownRow[] }
+export interface OverviewDetails { sales:OverviewBreakdownRow[]; purchases:OverviewBreakdownRow[]; expenses:OverviewBreakdownRow[]; salesProfit:OverviewProfitBreakdownRow[]; workersAccrued?:OverviewBreakdownRow[] }
 export interface InventoryEffectRow {documentId:string;number:string;occurredAt:string;operation:string;product:string;warehouse:string;reason:string;value:number}
 export interface ReportResponse<Row = ReportRow> { report: ReportType; from: string | null; to: string | null; summary: Record<string, number | string | boolean>; rows: Row[]; meta: ReportMeta; invoices?: OverviewInvoiceRow[]; parties?: ReportRow[]; bankAccounts?: OverviewBankAccount[]; warehouseValues?: OverviewWarehouseValue[]; overviewDetails?: OverviewDetails; payroll?: {rows:Array<{employeeId:string;name:string;currentOwed:number;currentUnpaidWages?:number;closingBalance:number;accrualPeriod:number;paidPeriod:number;reserveChange?:number}>}; inventoryEffects?:{loss:InventoryEffectRow[];gain:InventoryEffectRow[]} }
 export interface ReportRow { id?: string; documentId?: string; partyId?: string; [key: string]: string | number | boolean | null | undefined }
 export type SalesReportRow = ReportRow & { documentId: string; number: string; occurredAt: string; party: string; paymentMethod: string; total: number; cost: number; profit: number; margin: number; paid: number; due: number };
+export type SalesByProductReportRow = ReportRow & { productId: string; product: string; sku: string; productMissing: boolean; quantity: number; quantityUnit: "piece" | "ml"; revenue: number };
+export type PartyLedgerReportRow = ReportRow & { partyId: string; party: string; partyType: ReportAccountRole; documentId: string; occurredAt: string; balanceBefore: number; balanceChange: number; balanceAfter: number };
 export type ProductSalesReportRow = ReportRow & { productId: string; sku: string; product: string; soldQuantity: number; netSales: number; averagePrice: number };
 export type StockMovementReportRow = ReportRow & { occurredAt: string; sku: string; product: string; warehouse: string; movementType: string; before: number; change: number; after: number; documentNumber: string };
 

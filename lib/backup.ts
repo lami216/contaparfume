@@ -69,6 +69,17 @@ export function validateInvariants(b: ContaBackup) {
   }
   const accountKeys=new Set([...accounts,...b.collections.paymentAccounts.map(account=>String(account.code??"")).filter(Boolean)]);
   const parties=new Set(b.collections.parties.map(party=>String(party.id??party._id??"")).filter(Boolean));
+  // The new canonical role is opt-in; older missing/legacy role metadata keeps
+  // its existing compatibility path rather than being rewritten during parse.
+  const partyIdentityCounts=new Map<string,number>();
+  for(const party of b.collections.parties){const id=String(party.id??party._id??"");partyIdentityCounts.set(id,(partyIdentityCounts.get(id)??0)+1);}
+  for(const party of b.collections.parties.filter(party=>party.partyType==="trader")){
+    if(!nonempty(party.id)||typeof party.name!=="string"||!party.name.trim()||
+      partyIdentityCounts.get(party.id)!==1||
+      ![party.receivable,party.payable].every(value=>typeof value==="number"&&Number.isFinite(value)&&value>=0)||
+      (party.receivable>0&&party.payable>0)||
+      (party.isArchived!==undefined&&typeof party.isArchived!=="boolean"))throw new Error("بيانات حساب التاجر غير صالحة");
+  }
   if(b.collections.warehouses.filter(w=>w.isSalesDefault===true).length!==1)throw new Error("يجب أن تحتوي النسخة على مخزن بيع افتراضي واحد");
   unique(b.collections.products,"sku","رمز المنتج");unique(b.collections.products,"barcode","باركود المنتج",true);unique(b.collections.documents,"id","معرف الفاتورة");unique(b.collections.documents,"number","رقم الفاتورة");
   for(const p of b.collections.products){if(p.categoryId&&!categories.has(String(p.categoryId)))throw new Error("منتج يشير إلى فئة غير موجودة");for(const key of Object.keys((p.stocks??{}) as object))if(!warehouses.has(key))throw new Error("مخزون يشير إلى مخزن غير موجود")}

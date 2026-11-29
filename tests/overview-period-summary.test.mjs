@@ -11,8 +11,9 @@ test("overview separates current position from period performance", async () => 
   assert.match(ui, /tr\("أداء الفترة"\)/);
   for (const key of ["currentAccountsBalance","currentInventoryValue","currentReceivable","currentPayable","sales","purchases","expenses","ownerAvailableProfit"]) assert.match(ui, new RegExp(`summary\.${key}`));
   assert.match(reports, /const netOperatingResult = profit\.profit - expenses - inventoryLoss \+ inventoryGain/);
-  assert.match(reports, /ownerAvailableProfit: netOperatingResult - reserveChange/);
-  assert.match(reports, /performance=overviewPeriodPerformance\(facts,commercial,inventoryLoss,inventoryGain,payroll\.reserveChange\)/);
+  assert.match(reports, /const workersProfitExpense = payroll\.accrualPeriod/);
+  assert.match(reports, /ownerAvailableProfit: profit\.profit - ordinaryExpenses - inventoryLoss \+ inventoryGain - workersProfitExpense/);
+  assert.match(reports, /performance=overviewPeriodPerformance\(facts,commercial,inventoryLoss,inventoryGain,payroll\)/);
   assert.match(reports, /ownerAvailableProfit:performance\.ownerAvailableProfit/);
 });
 
@@ -22,9 +23,11 @@ test("overview KPI details keep only calculation contributors in one signed mone
   const start=ui.indexOf('const openOverviewSummary='),details=ui.slice(start,ui.indexOf('if(type==="overview")',start));
   assert.match(details,/label:tr\("صافي المبيعات"\),value:reportNumber\(result\.summary\.sales\)/);
   assert.match(details,/label:tr\("تكلفة المبيعات"\),value:-reportNumber\(result\.summary\.salesCost\)/);
-  assert.match(details,/label:tr\("المصاريف الأخرى"\),value:-\(expenses-workerExpense\)/);
-  assert.match(details,/label:tr\("مصروف أجور العمال"\),value:-workerExpense/);
-  assert.match(details,/label:tr\("تغير حقوق العمال خلال الفترة"\),value:-reserveChange/);
+  assert.match(details,/label:tr\("المصاريف الأخرى"\),value:-ordinaryExpenses/);
+  assert.match(details,/label:tr\("أجور العمال المستحقة في الفترة"\),value:-workerProfitExpense,openDetail:openWorkerProfitSummary/);
+  assert.doesNotMatch(details,/profit-worker-reserve|value:-reserveChange/);
+  assert.match(details,/profit-inventory-loss[^\n]+value:-reportNumber\(result\.summary\.inventoryLoss\)/);
+  assert.match(details,/profit-inventory-gain[^\n]+value:reportNumber\(result\.summary\.inventoryGain\)/);
   assert.match(details,/total:reportNumber\(result\.summary\.ownerAvailableProfit\)/);
   assert.doesNotMatch(details,/value:-reportNumber\(result\.summary\.currentWorkers(?:Owed|UnpaidWages)\)/);
   assert.doesNotMatch(ui,/excludedProfitMeta/);assert.doesNotMatch(ui,/impact:/);assert.doesNotMatch(ui,/الأثر في المجموع/);assert.match(ui,/overview-sales-total/);assert.match(ui,/overview-return-/);
@@ -39,9 +42,14 @@ test("overview aggregate details link each contributing category to a traceable 
   assert.match(otherExpenses,/filter\(row=>row\.kind==="expense"\)/);
   assert.match(otherExpenses,/source: \{ kind: "document" as const, documentId: row\.documentId \}/);
   assert.match(ui,/overview-worker-expenses[^\n]+value:workerExpense,openDetail:openWorkerExpenseSummary/);
+  assert.match(ui,/profit-worker-expenses[^\n]+value:-workerProfitExpense,openDetail:openWorkerProfitSummary/);
+  const workerProfitSources=ui.slice(ui.indexOf('const openWorkerProfitSummary'),ui.indexOf('const openOtherExpenseSummary'));
+  assert.match(workerProfitSources,/result\.overviewDetails\?\.workersAccrued/);
+  assert.match(workerProfitSources,/source: \{ kind: "document" as const, documentId: row\.documentId \}/);
+  assert.match(workerProfitSources,/value: -reportNumber\(row\.value\)/);
   assert.match(ui,/profit-sales-cost[^\n]+source:\{kind:"report",reportType:"sales",period:committedPeriod\}/);
   const start=ui.indexOf('const accountSummaryDetail ='),details=ui.slice(start,ui.indexOf('const openWorkerBalanceSummary',start));
-  assert.match(ui,/reportAccountRoles = \["employee", "customer", "supplier"\]/);
+  assert.match(ui,/reportAccountRoles = \["employee", "customer", "supplier", "trader"\]/);
   assert.match(details,/reportAccountRoles\.map\(role/);
   assert.match(details,/party\.partyType === role && reportNumber\(receivable \? party\.receivable : party\.payable\) > 0/);
   assert.match(details,/id: "overview-party-"\+key\+"-"\+String\(party\.id\)/);
@@ -66,7 +74,7 @@ test("party aggregate dues never net different parties against each other", asyn
   assert.match(ui,/aggregateDues=allParties\.reduce/);
   assert.match(ui,/totals\.owedToUs\+=net/);
   assert.match(ui,/totals\.weOwe\+=Math\.abs\(net\)/);
-  assert.match(ui,/PartyAggregateMetrics partyType=\{partyType\} metrics=\{aggregate\} owedToUs=\{aggregateDues\.owedToUs\} weOwe=\{aggregateDues\.weOwe\}/);
+  assert.match(ui,/PartyAggregateMetrics partyType=\{partyType\} metrics=\{aggregate\} traderPurchases=\{traderPurchases\} owedToUs=\{aggregateDues\.owedToUs\} weOwe=\{aggregateDues\.weOwe\}/);
 });
 
 

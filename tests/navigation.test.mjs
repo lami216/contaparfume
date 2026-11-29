@@ -73,14 +73,17 @@ test("party ledger filters real compatible roles and transient documents overlay
   const source = normalizePresentationSource(await readFile(new URL("../app/conta-app.tsx", import.meta.url), "utf8"));
   assert.match(source, /filter\(p=>resolvePartyType\(p\)===partyTypeFilter\)/);
   assert.match(source, /search:`\$\{p\.name\} \$\{p\.phone\?\?""\}`/);
-  assert.match(source, /reportAccountRoles = \["employee", "customer", "supplier"\]/);
-  assert.match(source, /<select className="party-ledger-role-select"[^>]+value=\{partyTypeFilter\}[\s\S]*?onChange=\{event=>selectLedgerRole\(event\.target\.value as "employee"\|"customer"\|"supplier"\)\}/);
+  assert.match(source, /reportAccountRoles = \["employee", "customer", "supplier", "trader"\]/);
+  assert.match(source, /<select className="party-ledger-role-select"[^>]+value=\{partyTypeFilter\}[\s\S]*?onChange=\{event=>changeLedgerSelection\(event\.target\.value as typeof partyTypeFilter\)\}/);
   assert.match(source, /reportAccountRoles\.map\(role=><option key=\{role\} value=\{role\}>\{reportAccountGroupLabel\(role\)\}<\/option>\)/);
   assert.match(source, /<SearchableSelect key=\{partyTypeFilter\} value=\{partyId\}/);
-  const roleSwitch=source.slice(source.indexOf('const selectLedgerRole ='),source.indexOf('const ledgerHeading ='));
-  assert.match(roleSwitch,/reportRequest\.current\?\.abort\(\)/);
-  assert.match(roleSwitch,/setPartyTypeFilter\(role\); setPartyId\(""\); setResult\(null\); setSortState\(null\)/);
-  assert.match(source,/partyTypeFilter==="employee"\?\(data\.employees\?\?\[\]\):data\.parties\.filter\(p=>resolvePartyType\(p\)===partyTypeFilter\)/);
+  const roleSwitch=source.slice(source.indexOf("const changeLedgerSelection ="),source.indexOf("const appliedSalesFilters"));
+  assert.match(roleSwitch,/\(role: typeof partyTypeFilter, id = ""\)/);
+  assert.match(roleSwitch,/setPartyTypeFilter\(role\);\s*setPartyId\(id\);\s*setResult\(null\);[\s\S]*?setSortState\(null\);/);
+  assert.match(roleSwitch,/query\.set\("partyType", role\);[\s\S]*?else query\.delete\("partyId"\);\s*void runReport\(committedPeriod, 1, null, query\);/);
+  assert.match(source,/const runReport = async[\s\S]*?reportRequest\.current\?\.abort\(\)/);
+  assert.match(source,/partyTypeFilter==="employee"\?\(data\.employees\?\?\[\]\)\.filter\(employee => !employee\.isDeleted\):data\.parties\.filter\(p=>resolvePartyType\(p\)===partyTypeFilter\)/);
+  assert.match(source,/placeholder=\{allLedgerParties\(partyTypeFilter\)\}[^\n]*allowEmpty/);
   assert.doesNotMatch(source, /\) : doc \? \(/);
   assert.match(source, /\{doc && createPortal\(<div className="modal-overlay document-modal-overlay"/);
 });
@@ -99,7 +102,7 @@ test("traceable records open details first and expose a source-navigation action
     /document\.kind==="sale"[\s\S]*?navigate\("pos",\{replaceEditor:edit\}\)/,
     /document\.kind==="purchase"[\s\S]*?navigate\("purchases",\{replaceEditor:edit\}\)/,
     /document\.kind==="expense"[\s\S]*?navigate\("expenses",\{replaceEditor:edit\}\)/,
-    /document\.kind==="payment"[\s\S]*?setPartyDetail\(party\)/,
+    /document\.kind\s*===\s*"payment"[\s\S]*?navigate\(partyView\(party\), \{ replaceEditor: edit \}\)[\s\S]*?setPartyDetail\(party\)/,
     /document\.kind==="transfer"[\s\S]*?navigate\("transfers",\{replaceEditor:edit\}\)/,
     /document\.kind==="adjustment"[\s\S]*?navigate\("adjustments",\{replaceEditor:edit\}\)/,
     /document\.kind==="account-transfer"[\s\S]*?setBankTab\("transfers"\)/,

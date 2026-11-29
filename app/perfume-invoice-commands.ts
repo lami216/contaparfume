@@ -5,7 +5,7 @@ import type { PerfumeAllocation, PerfumeLot } from "./perfume-logic.ts";
 import { lineLiquidMl, roundMl, volumeMl } from "./perfume-volume.ts";
 import { currentProductCost } from "../lib/product-cost.ts";
 import { findActiveFinancialMovement, postFinancialMovement, reverseFinancialMovement as reverseStoredFinancialMovement } from "../lib/transaction-lifecycle.ts";
-import { resolvePartyType } from "./domain.ts";
+import { supportsPartyRole } from "./domain.ts";
 import {assertRemainderSaleReversible, parseRemainderSaleInput, prepareRemainderSale} from "./perfume-remainder-sale.ts";
 import {assertPerfumeLotCanReopen,assertPerfumeProductLotBalance} from "./perfume-operation-guards.ts";
 import {resolveBottledSaleVolume} from "./perfume-bottle-fill.ts";
@@ -255,7 +255,7 @@ async function refs(db: Db, session: ClientSession, body: Input, partyType: "cus
   ]);
   if (!warehouse) throw new PerfumeInvoiceCommandError("عيّن مخزن البيع الافتراضي من إدارة المخازن أولًا.", 409);
   const historicalParty = existing && String(existing.partyId ?? "") === partyId;
-  if (partyId && (!party || resolvePartyType(party) !== partyType || (party.isArchived === true && !historicalParty)))
+  if (partyId && (!party || !supportsPartyRole(party, partyType) || (party.isArchived === true && !historicalParty)))
     throw new PerfumeInvoiceCommandError(partyType === "customer" ? "يجب اختيار عميل صالح" : "يجب اختيار مورد صالح");
   return { warehouse, warehouseId: String(warehouse._id), party, partyId };
 }
