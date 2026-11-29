@@ -111,7 +111,8 @@ export async function runSalesByProductScenarios({ cdp, origin, command, databas
   await choose(".report-filters>.combobox .combobox-trigger", definitions[0].name); await expect([filtered[0]]);
   await choose(".report-filters>.combobox .combobox-trigger", definitions[1].name); await expect([filtered[1]]);
   await choose(".report-filters>.combobox .combobox-trigger", null); await expect(filtered);
-  await evaluate(`(()=>{window.__salesOriginalFetch=window.fetch;window.__salesRequests=[];window.fetch=async function(input,init){const r=await window.__salesOriginalFetch.call(this,input,init),url=String(input?.url??input);if(url.includes('/api/reports?'))window.__salesRequests.push({url,status:r.status});return r};window.__salesPreviousPrinting=window.alkarnaPrinting;window.__salesOutput=null;const capture=async(kind,settings)=>{const p=document.querySelector('.report-print-portal');if(!p)throw Error('Missing real printable sales report');window.__salesOutput={kind,settings,title:p.querySelector('h2')?.textContent,headers:[...p.querySelectorAll('thead th')].map(e=>e.textContent.trim()),rows:[...p.querySelectorAll('tbody tr')].map(row=>[...row.children].map(e=>e.textContent.trim())),footer:[...p.querySelectorAll('.report-kpi-value b')].map(e=>e.textContent.trim())};await new Promise(resolve=>window.__salesFinishOutput=resolve);return{ok:true}};window.alkarnaPrinting={getSettings:async()=>({deviceName:null,profile:'a4'}),print:settings=>capture('printer',settings),pdf:settings=>capture('pdf',settings),saveExport:async request=>{window.__salesOutput={kind:'excel',format:request.format,name:request.suggestedName,bytes:Array.from(request.data)};return{ok:true}}}})()`);
+  await evaluate(`(()=>{window.__salesOriginalFetch=window.fetch;window.__salesRequests=[];window.__salesAllRequests=[];window.fetch=async function(input,init){const r=await window.__salesOriginalFetch.call(this,input,init),url=String(input?.url??input);if(url.includes('/api/reports?')){const request={url,status:r.status};window.__salesRequests.push(request);window.__salesAllRequests.push(request)}return r};window.__salesPreviousPrinting=window.alkarnaPrinting;window.__salesOutput=null;const capture=async(kind,settings)=>{const p=document.querySelector('.report-print-portal');if(!p)throw Error('Missing real printable sales report');window.__salesOutput={kind,settings,title:p.querySelector('h2')?.textContent,headers:[...p.querySelectorAll('thead th')].map(e=>e.textContent.trim()),rows:[...p.querySelectorAll('tbody tr')].map(row=>[...row.children].map(e=>e.textContent.trim())),footer:[...p.querySelectorAll('.report-kpi-value b')].map(e=>e.textContent.trim())};await new Promise(resolve=>window.__salesFinishOutput=resolve);return{ok:true}};window.alkarnaPrinting={getSettings:async()=>({deviceName:null,profile:'a4'}),print:settings=>capture('printer',settings),pdf:settings=>capture('pdf',settings),saveExport:async request=>{window.__salesOutput={kind:'excel',format:request.format,name:request.suggestedName,bytes:Array.from(request.data)};return{ok:true}}}})()`);
+  const outputReady = scope => until(() => evaluate(`(()=>{const button=document.querySelector('.report-print-button');if(!button||button.disabled||document.querySelector('.report-loading'))return false;const request=[...window.__salesAllRequests].reverse().find(item=>{const q=new URL(item.url,location.href).searchParams;return item.status===200&&q.get('type')==='sales'&&!q.has('unpaged')});if(!request)return false;const q=new URL(request.url,location.href).searchParams;return q.get('allTime')==='true'&&Object.entries(${JSON.stringify(scope)}).every(([key,value])=>(q.get(key)||'')===value)})()`), "enabled output for the completed selected sales scope");
   try {
     // Windows scaling changes the available CSS width. Test the unselected label,
     // whose native SELECT arrow can remain visible even when its text is crushed.
@@ -152,6 +153,7 @@ export async function runSalesByProductScenarios({ cdp, origin, command, databas
       await expect(filtered);
       layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: ".report-toolbar", name: "sales-products-filters-" + locale, widths: locale === "ar" ? [1280, 760] : [480] }));
       for (const kind of locale === "ar" ? ["printer", "pdf", "excel"] : ["excel"]) {
+        await outputReady({ groupBy: "product", categoryId: category, productId: "", paymentAccountId: account });
         await evaluate('window.__salesOutput=null;window.__salesRequests=[]');
         await click(".report-print-button"); await until(() => evaluate('Boolean(document.querySelector(".output-choice-dialog"))'), "sales output choice");
         await click(".output-choice-card:nth-child(" + ({ printer: 1, pdf: 2, excel: 3 })[kind] + ")");
@@ -186,6 +188,7 @@ export async function runSalesByProductScenarios({ cdp, origin, command, databas
     await click("[data-sales-view=invoices]");
     await until(() => evaluate('!document.querySelector(".reports-workspace .report-table-sales-products")&&!document.querySelector(".report-loading")'), "return to invoice export view");
     assert.deepEqual(await selectedFilters(), retained);
+    await outputReady({ groupBy: "invoice", categoryId: category, productId: "", paymentAccountId: account });
     await evaluate('window.__salesOutput=null;window.__salesRequests=[]');
     await click(".report-print-button"); await until(() => evaluate('Boolean(document.querySelector(".output-choice-dialog"))'), "invoice output choices");
     await click(".output-choice-card:nth-child(3)"); await until(() => evaluate('window.__salesOutput?.kind==="excel"'), "actual invoice-view XLSX");
@@ -211,6 +214,7 @@ export async function runSalesByProductScenarios({ cdp, origin, command, databas
     assert.deepEqual([liquidReport.rows[0].productId, liquidReport.rows[0].quantityUnit, liquidReport.rows[0].quantity, liquidReport.rows[0].revenue], [liquidProduct.id, "ml", 25.5, 500]);
     assert(await evaluate('document.querySelector(".report-table-sales-products [data-column=quantity]").textContent.includes("مل")'), "Liquid quantities carry their unit in the actual grid");
     for (const kind of ["excel", "pdf"]) {
+      await outputReady({ groupBy: "product", categoryId: "", productId: liquidProduct.id, paymentAccountId: liquidAccount });
       await evaluate('window.__salesOutput=null;window.__salesRequests=[]');
       await click(".report-print-button"); await until(() => evaluate('Boolean(document.querySelector(".output-choice-dialog"))'), "liquid sales output choice");
       await click(".output-choice-card:nth-child(" + (kind === "excel" ? 3 : 2) + ")");
@@ -244,6 +248,6 @@ export async function runSalesByProductScenarios({ cdp, origin, command, databas
     checkpoints.push("Actual product-view print and PDF paths render the real unpaged report and produce Chrome PDF bytes, Arabic/French actual XLSX contains product/quantity/sales and full-scope totals, and switching back exports invoice-number columns with groupBy=invoice; all browsing/export snapshots remain unchanged");
     return { checkpoints, layouts, exports, desktopPaymentGeometry, productIds: definitions.map(row => row.id), accountId: account, liquid: { productId: liquidProduct.id, bottledSaleId, remainderSaleId, quantityMl: 25.5, revenue: 500 }, sourceSnapshotsUnchanged: true, defaultInvoices: true };
   } finally {
-    await evaluate('(()=>{window.__salesFinishOutput?.();window.fetch=window.__salesOriginalFetch;window.alkarnaPrinting=window.__salesPreviousPrinting;delete window.__salesOriginalFetch;delete window.__salesPreviousPrinting;delete window.__salesOutput;delete window.__salesRequests;delete window.__salesFinishOutput})()');
+    await evaluate('(()=>{window.__salesFinishOutput?.();window.fetch=window.__salesOriginalFetch;window.alkarnaPrinting=window.__salesPreviousPrinting;delete window.__salesOriginalFetch;delete window.__salesPreviousPrinting;delete window.__salesOutput;delete window.__salesRequests;delete window.__salesAllRequests;delete window.__salesFinishOutput})()');
   }
 }
