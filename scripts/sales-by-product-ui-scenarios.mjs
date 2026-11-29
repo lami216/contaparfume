@@ -223,13 +223,13 @@ export async function runSalesByProductScenarios({ cdp, origin, command, databas
       assert(requests.some(request => { const q = new URL(request.url, origin).searchParams; return request.status === 200 && q.get("unpaged") === "true" && q.get("groupBy") === "product" && q.get("productId") === liquidProduct.id && q.get("paymentAccountId") === liquidAccount; }), "Liquid export retains source identity, account and complete scope");
       const file = "sales-products-liquid-ar." + (kind === "excel" ? "xlsx" : "pdf");
       if (kind === "excel") {
-        const sheets = workbook(captured.bytes), headers = sheets[0][0], quantityIndex = headers.indexOf("الكمية"), unitIndex = headers.indexOf("وحدة الكمية"), revenueIndex = headers.indexOf("قيمة البيع");
-        assert.equal(headers.length, 4, "Only liquid Excel adds its necessary unit column");
-        assert(quantityIndex >= 0 && unitIndex >= 0 && revenueIndex >= 0);
-        assert.equal(sheets[0].length, 2); assert.equal(sheets[0][1][0], liquidProduct.name);
-        assert.equal(sheets[0][1][quantityIndex], 25.5); assert.equal(sheets[0][1][unitIndex], "مل"); assert.equal(sheets[0][1][revenueIndex], 500);
-        assert.deepEqual(sheets[1].slice(1).map(row => row[1]), [1, 25.5, 500]);
         fs.writeFileSync(path.join(output, file), Buffer.from(captured.bytes));
+        const sheets = workbook(captured.bytes);
+        assert.deepEqual(sheets[0], [
+          ["اسم المنتج", "الكمية المباعة", "وحدة الكمية", "قيمة البيع"],
+          [liquidProduct.name, 25.5, "مل", 500],
+        ], "Liquid Excel keeps a numeric quantity and its associated unit");
+        assert.deepEqual(sheets[1].slice(1).map(row => row[1]), [1, 25.5, 500]);
       } else {
         assert.equal(captured.headers.length, 3); assert.equal(captured.rows.length, 1);
         assert.equal(captured.rows[0][0], liquidProduct.name); assert(captured.rows[0][1].includes("مل"));
