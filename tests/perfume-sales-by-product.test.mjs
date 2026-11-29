@@ -64,7 +64,7 @@ test('unit-aware product/category/account filters and complete exports retain th
 
 test('voiding actual remainder and bottled sources removes only their saved quantities and values', async t => {
   const f = await fixture(t);
-  await f.run({ type: 'perfume-remainder-sale.void', documentId: f.remainder, expectedRevision: 0 });
+  await f.run({ type: 'decant-sale.void', documentId: f.remainder, expectedRevision: 0 });
   const afterRemainder = await f.report();
   assert.deepEqual([afterRemainder.summary.soldMl, afterRemainder.summary.soldPieces, afterRemainder.summary.netSales], [20, 2, 3100]);
   await f.run({ type: 'decant-sale.void', documentId: f.bottled });

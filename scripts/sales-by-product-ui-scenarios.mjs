@@ -4,6 +4,18 @@ import path from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { captureControlLayouts } from "./ui-control-bounds.mjs";
 
+// The shared domain formatter uses this display locale in both Arabic and French.
+// Parse its decimal/group parts rather than deleting a meaningful decimal comma.
+function displayedNumber(value) {
+  const parts = new Intl.NumberFormat("fr-FR-u-nu-latn").formatToParts(12345.6);
+  const group = parts.find(part => part.type === "group")?.value ?? "\u202f";
+  const decimal = parts.find(part => part.type === "decimal")?.value ?? ",";
+  const text = String(value ?? "").replaceAll(group, "").replaceAll(decimal, ".").replace(/[^0-9.+-]/g, "");
+  const number = Number(text);
+  if (!text || !Number.isFinite(number)) throw Error("Invalid rendered report number: " + String(value));
+  return number;
+}
+
 function workbook(bytes) {
   const data = Buffer.from(bytes), sheets = []; let offset = 0;
   const decode = value => value.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&");
@@ -77,13 +89,13 @@ export async function runSalesByProductScenarios({ cdp, origin, command, databas
   assert.equal(await evaluate('Boolean(document.querySelector(".reports-workspace .report-table-sales-products"))'), false);
   await click(".reports-workspace .compact-date-range button[aria-pressed]");
   await fill(".reports-workspace .payment-account-select", account);
-  const rows = () => evaluate("[...document.querySelectorAll('.reports-workspace .report-table-sales-products tbody tr')].map(row=>({product:row.querySelector('[data-column=product]')?.textContent.trim(),quantity:Number(row.querySelector('[data-column=quantity]')?.textContent.replace(/[^0-9.+-]/g,'')),revenue:Number(row.querySelector('[data-column=revenue]')?.textContent.replace(/[^0-9.+-]/g,'')),cells:row.children.length}))");
+  const rows = () => evaluate(`(()=>{const parse=${displayedNumber.toString()};return [...document.querySelectorAll('.reports-workspace .report-table-sales-products tbody tr')].map(row=>({product:row.querySelector('[data-column=product]')?.textContent.trim(),quantity:parse(row.querySelector('[data-column=quantity]')?.textContent),revenue:parse(row.querySelector('[data-column=revenue]')?.textContent),cells:row.children.length}))})()`);
   const expect = async expected => {
     let actual;
     await until(async () => { actual = await rows(); return !await evaluate('Boolean(document.querySelector(".report-loading"))') && JSON.stringify(actual.map(row => [row.product, row.quantity, row.revenue]).sort()) === JSON.stringify(expected.map(row => [...row]).sort()); }, "matching product quantities and sales");
     assert(actual.every(row => row.cells === 3), "Exactly three business cells, without a redundant serial column");
     assert.equal(await evaluate('document.querySelectorAll(".reports-workspace .report-table-sales-products thead th").length'), 3);
-    const footer = await evaluate("[...document.querySelectorAll('.reports-workspace .report-kpis .report-kpi-value b')].map(e=>Number(e.textContent.replace(/[^0-9.+-]/g,'')))");
+    const footer = await evaluate(`(()=>{const parse=${displayedNumber.toString()};return [...document.querySelectorAll('.reports-workspace .report-kpis .report-kpi-value b')].map(e=>parse(e.textContent))})()`);
     assert.deepEqual(footer, [expected.length, expected.reduce((sum, row) => sum + row[1], 0), expected.reduce((sum, row) => sum + row[2], 0)], "Footer aggregates the same complete filtered scope");
     return actual;
   };
@@ -157,8 +169,8 @@ export async function runSalesByProductScenarios({ cdp, origin, command, databas
         } else {
           assert.equal(captured.headers.length, 3);
           assert.equal(captured.title, await evaluate('document.querySelector(".reports-workspace .print-report-title h2").textContent'), "Native print title belongs to the selected product view");
-          assert.deepEqual(captured.rows.map(row => [row[0], Number(row[1].replace(/[^0-9.+-]/g, "")), Number(row[2].replace(/[^0-9.+-]/g, ""))]).sort(), [...filtered].sort());
-          assert.deepEqual(captured.footer.map(value => Number(value.replace(/[^0-9.+-]/g, ""))), [2, 6, 145]);
+          assert.deepEqual(captured.rows.map(row => [row[0], displayedNumber(row[1]), displayedNumber(row[2])]).sort(), [...filtered].sort());
+          assert.deepEqual(captured.footer.map(displayedNumber), [2, 6, 145]);
           assert.equal(captured.settings.profile, "a4");
           const pdf = await cdp.call("Page.printToPDF", { printBackground: true, preferCSSPageSize: true });
           const bytes = Buffer.from(pdf.data, "base64"); assert.equal(bytes.subarray(0, 5).toString(), "%PDF-"); assert(bytes.length > 1000);
@@ -217,8 +229,8 @@ export async function runSalesByProductScenarios({ cdp, origin, command, databas
       } else {
         assert.equal(captured.headers.length, 3); assert.equal(captured.rows.length, 1);
         assert.equal(captured.rows[0][0], liquidProduct.name); assert(captured.rows[0][1].includes("مل"));
-        assert.equal(Number(captured.rows[0][1].replace(/[^0-9.+-]/g, "")), 25.5);
-        assert.equal(Number(captured.rows[0][2].replace(/[^0-9.+-]/g, "")), 500);
+        assert.equal(displayedNumber(captured.rows[0][1]), 25.5);
+        assert.equal(displayedNumber(captured.rows[0][2]), 500);
         const pdf = await cdp.call("Page.printToPDF", { printBackground: true, preferCSSPageSize: true }), bytes = Buffer.from(pdf.data, "base64");
         assert.equal(bytes.subarray(0, 5).toString(), "%PDF-"); assert(bytes.length > 1000); fs.writeFileSync(path.join(output, file), bytes);
         await evaluate('window.__salesFinishOutput();delete window.__salesFinishOutput');
