@@ -123,11 +123,12 @@ async function main() {
       const prepare=()=>requestEditorReplacement({hasPendingCommands:()=>pending.current,getGuard:()=>editorGuard.current,confirmDiscard:()=>confirmAction({message:tr("لديك تعديلات غير محفوظة. هل تريد تجاهلها والانتقال؟")}),onPending:()=>{window.__smokePendingBlocked=true}});
       const refresh=async()=>{const response=await fetch("/api/bootstrap"),value=await response.json();if(!response.ok)throw new Error(value.error||"Bootstrap failed");setData(value)};
       useEffect(()=>{void refresh().catch(error=>{window.__smokeError=error.stack;console.error(error)})},[]);
+      useEffect(()=>{window.__smokePerfumeNoteReady=view==="perfume-note"&&notePerfumeEditId===null},[view,notePerfumeEditId]);
       useEffect(()=>{
         window.__smokeSetView=async next=>{if(!await prepare())return false;await refresh();setStatementPreviewId(null);setView(next);document.getElementById("root").className="app-shell section-"+(next.startsWith("bank-")?"banks":next==="perfume"||next==="perfume-note"?"decantInvoices":["party-ledger","expense-report","overview","stock-report","financial-report","sales-report"].includes(next)?"reports":next==="party-detail"?"customers":next==="sale"?"pos":next==="purchase"?"purchases":next);return true};
         window.__smokeSetLocale=setLocale;
         window.__smokeOpenNoteDocument=async id=>{if(!await prepare())return false;await refresh();setStatementPreviewId(id);return true};
-        window.__smokeEditPerfumeNote=async id=>{if(!await prepare())return false;await refresh();setNotePerfumeEditId(id);setView("perfume-note");document.getElementById("root").className="app-shell section-decantInvoices";return true};
+        window.__smokeEditPerfumeNote=async id=>{if(!await prepare())return false;await refresh();window.__smokePerfumeNoteReady=false;setNotePerfumeEditId(id);setView("perfume-note");document.getElementById("root").className="app-shell section-decantInvoices";return true};
         window.__smokeEditExpense=async id=>{if(!await prepare())return false;await refresh();setView("expenses");setExpenseEditId(id);document.getElementById("root").className="app-shell section-expenses";return true};
         return()=>{delete window.__smokeSetView;delete window.__smokeSetLocale;delete window.__smokeEditExpense;delete window.__smokeOpenNoteDocument;delete window.__smokeEditPerfumeNote};
       },[setLocale]);
@@ -526,9 +527,10 @@ async function preparePerfumeNoteFixture({cdp,command,database,screenshot}) {
   const business=async()=>{const product=await database.collection("products").findOne({id:conversion.decantProductId}),lot=product.perfumeLots.find(row=>row.id===conversion.perfumeLotId);return{cash:(await database.collection("paymentAccounts").findOne({id:accountId})).balance,stocks:product.stocks,lot:Object.fromEntries(["stocks","remainingQuantity","liquidUnitCost","landedUnitCost","settledAt","totalLandedCost","bookValue"].map(key=>[key,lot[key]]))}};
   const before=await business(),lines=lineProjection(source),note="ملاحظة بيع المتبقي المحفوظة <&>\nTexte français de la vente du reliquat.\nلا تتغير كمية السائل أو التكلفة أو النقد.";
   await evaluate('window.__smokeSetLocale("ar")');assert.equal(await evaluate('window.__smokeEditPerfumeNote('+JSON.stringify(id)+')'),true);
-  await until(()=>evaluate('document.querySelector(".pm-editor-form textarea")?.value==='+JSON.stringify(initial)),"saved remainder note in actual textarea");
+  await until(()=>evaluate('window.__smokePerfumeNoteReady===true&&document.querySelector(".pm-editor-form textarea")?.value==='+JSON.stringify(initial)),"consumed remainder edit request and saved note in actual textarea");
   await evaluate('(()=>{const e=document.querySelector(".pm-editor-form textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(e,'+JSON.stringify(note)+');e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}))})()');
   const layouts=await captureControlLayouts({cdp,screenshot,scope:".pm-editor-form label.pm-wide:has(textarea)",name:"notes-remainder-textarea-ar",widths:[1280,480]});
+  assert.equal(await evaluate('document.querySelector(".pm-editor-form textarea")?.value'),note,"The initialized editor retains the typed note after layout checks");
   await evaluate('(()=>{const b=document.querySelector(".pm-form-actions button.primary");if(!b||b.disabled)throw Error("Unavailable remainder save");b.click()})()');
   await until(()=>evaluate('Boolean(document.querySelector(".app-confirm-dialog"))'),"native remainder edit confirmation");
   await evaluate('document.querySelector(".app-confirm-actions button:first-child").click()');
