@@ -118,7 +118,12 @@ test('native round-trip preserves owner draws, reversals and notes; old backups 
   const ownerId=await owner(), id=await ok(draw(ownerId));await ok({type:'owner-draw.update',documentId:id,expectedRevision:0,amount:125,note:'Snapshot note'});
   const saved=await backup.createNativeBackup(db), parsed=backup.parseAndValidateBackup(JSON.stringify(saved));assert.deepEqual(parsed.collections,saved.collections);
   await db.transaction(session=>backup.restoreNativeBackup(db,parsed,session));const restored=await backup.createNativeBackup(db);
-  for(const name of ['owners','documents','financialMovements','paymentAccounts','parties','products','stockMovements','auditEvents'])assert.deepEqual(restored.collections[name],saved.collections[name],name);
+  for(const name of ['owners','documents','financialMovements','paymentAccounts','parties','products','stockMovements'])assert.deepEqual(restored.collections[name],saved.collections[name],name);
+  const isActivity=row=>row.action==='activity.operation'&&row.activityVersion===1;
+  assert.deepEqual(restored.collections.auditEvents.filter(row=>!isActivity(row)),saved.collections.auditEvents.filter(row=>!isActivity(row)),'Owner/payroll and command proofs remain exact');
+  const restoredActivity=restored.collections.auditEvents.filter(isActivity).sort((left,right)=>left.sequence-right.sequence),savedActivity=saved.collections.auditEvents.filter(isActivity).sort((left,right)=>left.sequence-right.sequence);
+  assert.deepEqual(restoredActivity,savedActivity,'A direct native round-trip preserves all issued owner activity without fabricating an HTTP export or restore event');assert.equal(restored.collections.auditEvents.length,saved.collections.auditEvents.length);
+  assert.deepEqual(restoredActivity.map(row=>row.operation),['owner.create','owner-draw.post','owner-draw.update']);
   assert.equal((await bank()).balance,-125);await ok({type:'owner-draw.void',documentId:id,expectedRevision:1});backup.parseAndValidateBackup(JSON.stringify(await backup.createNativeBackup(db)));
   const stable=(await backup.createNativeBackup(db)).collections;
   for(const corrupt of [b=>{b.collections.owners=[];},b=>{b.collections.documents.find(row=>row.id===id).ownerId='missing';},b=>{b.collections.owners[0].activeFromMonth='1999-01';},b=>{b.collections.documents.find(row=>row.id===id).kind='sale';}]){

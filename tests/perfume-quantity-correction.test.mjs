@@ -6,6 +6,7 @@ import {createSession} from '../lib/auth.ts';
 import {buildReport,parseReportFilters} from '../lib/reports.ts';
 import {managementInputFor} from '../app/perfume-management.ts';
 import {groupPerfumeBatches,perfumeBatchQuantity,perfumeBatchStatus} from '../app/perfume-batch-status.ts';
+import {displayDocumentNumber} from '../lib/document-sequences.ts';
 
 async function fixture(t,{legacy=false}={}){
  const h=await sqliteHarness();t.after(()=>h.close());await h.reset();const db=h.db;
@@ -131,7 +132,7 @@ test('new correction cannot reopen a globally exhausted lot while a newer same-s
   const f=await fixture(t,{legacy});await f.db.collection('users').insertOne({id:'manager',username:'manager',name:'Synthetic manager',isActive:true,permissions:['perfume.divisions.manage']});
   const sale=await f.sale(10),historicSale=await f.doc(sale),next=await f.split(),nextDoc=await f.doc(next),before=await f.snapshot(),body={type:'perfume-lot-correct.post',...f.input,actualQuantity:10};
   assert.equal((await f.get()).perfumeLots.find(l=>l.id===f.lotId).remainingQuantity,0);
-  const blocked=await f.post(body,'reopen-old-lot');assert.equal(blocked.status,409,JSON.stringify(blocked));assert.equal(blocked.body.code,'PERFUME_OPERATION_BLOCKED');assert(blocked.body.error.startsWith('هذا التصحيح يعيد فتح دفعة قديمة بينما توجد دفعة أحدث بها رصيد. عالج الدفعة الأحدث أولًا:'));assert(blocked.body.dependencies.some(d=>d.documentId===next&&d.number===nextDoc.number));assert.deepEqual(await f.snapshot(),before);assert.equal(await f.db.collection('commandReceipts').findOne({_id:'reopen-old-lot'}),null);
+  const blocked=await f.post(body,'reopen-old-lot');assert.equal(blocked.status,409,JSON.stringify(blocked));assert.equal(blocked.body.code,'PERFUME_OPERATION_BLOCKED');assert(blocked.body.error.startsWith('هذا التصحيح يعيد فتح دفعة قديمة بينما توجد دفعة أحدث بها رصيد. عالج الدفعة الأحدث أولًا:'));assert(blocked.body.dependencies.some(d=>d.documentId===next&&d.number===displayDocumentNumber(nextDoc)));assert.deepEqual(await f.snapshot(),before);assert.equal(await f.db.collection('commandReceipts').findOne({_id:'reopen-old-lot'}),null);
   await f.cancel(next);const baseline=(await f.report()).summary,finance=await f.db.collection('financialMovements').find().toArray(),retry=await f.post(body,'reopen-old-lot');assert.equal(retry.status,200,JSON.stringify(retry));const committed=await f.snapshot();assert.deepEqual(await f.post(body,'reopen-old-lot'),retry);assert.deepEqual(await f.snapshot(),committed);
   const product=await f.get(),lot=product.perfumeLots.find(l=>l.id===f.lotId),correction=await f.doc(retry.body.id),summary=(await f.report()).summary;assert.equal(product.stocks.w,10);assert.equal(lot.remainingQuantity,10);assert.equal(lot.liquidUnitCost,legacy?100:10);assert.equal(correction.perfumeStockTreatment,'quantity-correction');assert.equal(correction.inventoryGain,0);assert.equal(correction.inventoryLoss,0);assert.deepEqual(await f.doc(sale),historicSale);assert.deepEqual(await f.db.collection('financialMovements').find().toArray(),finance);
   for(const key of ['sales','salesCost','salesProfit','inventoryLoss','inventoryGain','netOperatingResult','currentAccountsBalance'])assert.equal(summary[key],baseline[key],key);

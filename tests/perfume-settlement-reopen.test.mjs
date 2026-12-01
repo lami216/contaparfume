@@ -211,7 +211,7 @@ if (oldExpectation) {
       const transfer = await f.ok({ type: 'transfer.post', fromWarehouseId: 'w', toWarehouseId: 'other', lines: [{ productId: f.productId, quantity: 100 }] });
       const before = await f.snapshot(), body = { type: 'decant-sale.void', documentId: saleId };
       const failed = await f.post(body, 'blocked-return'); assert.equal(failed.status, 409, JSON.stringify(failed)); assert.equal(failed.body.code, 'PERFUME_OPERATION_BLOCKED');
-      assert(failed.body.dependencies.some(item => item.documentId === next && item.number === nextDoc.number));
+      assert(failed.body.dependencies.some(item => item.documentId === next && item.number === displayDocumentNumber(nextDoc)));
       assert.deepEqual(await f.snapshot(), before); assert.equal(await f.db.collection('commandReceipts').findOne({ _id: f.keyPrefix + 'blocked-return' }), null);
       const update = mode === 'bottled' ? { ...f.saleBody(1), type: 'decant-sale.update', documentId: saleId, expectedRevision: 0 } : { ...f.remainderBody(10, { totalPrice: 200 }), type: 'perfume-remainder-sale.update', documentId: saleId, expectedRevision: 0 };
       assert.equal((await f.post(update)).status, 409); assert.deepEqual(await f.snapshot(), before);
