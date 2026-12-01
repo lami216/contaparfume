@@ -1,6 +1,16 @@
 import type { Locale } from "./locale";
 
 const exactFrench: Record<string, string> = {
+  "تاريخ الفاتورة غير صالح": "La date de la facture est invalide.",
+  "وقت تسجيل الفاتورة غير صالح": "L’heure d’enregistrement de la facture est invalide.",
+  "لا يمكن تغيير تاريخ الفاتورة بعد حفظها": "La date de la facture est fixe après l’enregistrement.",
+  "بيانات تاريخ الفاتورة ووقت تسجيلها غير صالحة": "Les dates de la facture dans la sauvegarde sont invalides.",
+  "تاريخ البداية يجب أن يسبق تاريخ النهاية أو يساويه.": "La date de début doit précéder la date de fin ou lui être égale.",
+  "الفترة غير صالحة": "La période est invalide.",
+  "قيمة التصفح غير صالحة": "La page demandée est invalide.",
+  "غير مصرح": "Accès non autorisé.",
+  "تعذر حفظ ملف التقرير": "Impossible d’enregistrer le rapport.",
+  "تعذر قراءة سجل النشاط": "Impossible de lire le journal des opérations.",
   "يجب اختيار وسيلة دفع صالحة": "Choisissez un moyen de paiement valide.",
   "بيانات رصيد الحساب غير صالحة": "Le solde du compte est invalide.",
   "لا يمكن تعديل المصروف لأن وقت السند الأصلي غير صالح": "Impossible de modifier cette dépense : l’heure du document d’origine est invalide.",

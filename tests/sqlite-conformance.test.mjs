@@ -28,9 +28,9 @@ test('schema v9 adds employee storage and unique accrual periods without changin
  await db.collection('documents').insertOne(period);
  await assert.rejects(db.collection('documents').insertOne({...period,id:'duplicate-period',status:'posted'}),error=>error.code===11000);
  ensureDatabaseSchema(db.native);
- assert.equal(db.native.prepare('SELECT max(version) version FROM schema_migrations').get().version,10);
+ assert.equal(db.native.prepare('SELECT max(version) version FROM schema_migrations').get().version,11);
  assert.equal((await db.collection('documents').findOne({id:preserved.id})).total,150);
 });
 
 
-test('schema v4 adds product categories and later migrations preserve existing business data',async()=>{await db.collection('products').insertOne({id:'keep-product',sku:'501',name:'Keep me'});db.native.exec('DROP TABLE product_categories; DROP INDEX IF EXISTS financial_document_type_active_unique; DELETE FROM schema_migrations WHERE version>=4;');const {ensureDatabaseSchema}=await import('../lib/sqlite.ts');ensureDatabaseSchema(db.native);assert.equal((await db.collection('products').findOne({id:'keep-product'})).name,'Keep me');await db.collection('productCategories').insertOne({id:'category-1',name:'General'});assert.equal((await db.collection('productCategories').findOne({id:'category-1'})).name,'General');assert.equal(db.native.prepare('SELECT max(version) version FROM schema_migrations').get().version,10)});
+test('schema v4 adds product categories and later migrations preserve existing business data',async()=>{await db.collection('products').insertOne({id:'keep-product',sku:'501',name:'Keep me'});db.native.exec('DROP TABLE product_categories; DROP INDEX IF EXISTS financial_document_type_active_unique; DELETE FROM schema_migrations WHERE version>=4;');const {ensureDatabaseSchema}=await import('../lib/sqlite.ts');ensureDatabaseSchema(db.native);assert.equal((await db.collection('products').findOne({id:'keep-product'})).name,'Keep me');await db.collection('productCategories').insertOne({id:'category-1',name:'General'});assert.equal((await db.collection('productCategories').findOne({id:'category-1'})).name,'General');assert.equal(db.native.prepare('SELECT max(version) version FROM schema_migrations').get().version,11)});

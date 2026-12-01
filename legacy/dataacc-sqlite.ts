@@ -117,12 +117,13 @@ async function executeLegacyImportPhaseWork(db:Db, bytes:Uint8Array, phase:Legac
 }
 
 /** Public phase boundary: every write in a phase commits together or is rolled back together. */
-export async function executeLegacyImportPhase(db:Db, bytes:Uint8Array, phase:LegacyImportPhase, stockPolicy:"current"|"imported"="current",accountBalancePolicy:AccountBalancePolicy="keep-current") {
+export async function executeLegacyImportPhase(db:Db, bytes:Uint8Array, phase:LegacyImportPhase, stockPolicy:"current"|"imported"="current",accountBalancePolicy:AccountBalancePolicy="keep-current",afterWrite?:(result:LegacyPhaseResult)=>Promise<void>) {
  return db.transaction(async session=>{
   const result=await executeLegacyImportPhaseWork(db,bytes,phase,stockPolicy,accountBalancePolicy);
   // Product inserts bypass normal product commands. Keep classification atomic
   // with the phase, and also cover old resumable runs reaching finalization.
   if(phase==="products"||phase==="finalize")await ensurePerfumeSystemCategories(db,session);
+  await afterWrite?.(result);
   return result;
  });
 }

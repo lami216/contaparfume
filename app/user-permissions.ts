@@ -9,6 +9,8 @@ export const permissionRows: Array<{
   { name: "نقطة البيع", actions: { view: "pos.view", create: "pos.create", edit: "pos.edit", delete: "pos.delete" } },
   { name: "فواتير الشراء", actions: { view: "purchases.view", create: "purchases.create", edit: "purchases.edit", delete: "purchases.delete" } },
   { name: "سجل الفواتير", actions: { view: "records.view" } },
+  { name: "سجل الحركات", actions: { view: "activity.view" } },
+  { name: "تصدير سجل الحركات", actions: { create: "activity.export" } },
   { name: "المنتجات", actions: { view: "products.view", create: "products.create", edit: "products.edit", delete: "products.delete" } },
   { name: "العملاء", actions: { view: "customers.view", create: "customers.create", edit: "customers.edit", delete: "customers.delete" } },
   { name: "الموردون", actions: { view: "suppliers.view", create: "suppliers.create", edit: "suppliers.edit", delete: "suppliers.delete" } },

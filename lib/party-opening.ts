@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { normalizePartyNet } from "../app/party-balance.ts";
 import { resolvePartyType } from "../app/domain.ts";
+import { numberVoucherDocument } from "./document-sequences.ts";
 import { reportCostNumber } from "./report-commerce.ts";
 import type { DbDocument, SqliteDatabase, SqliteSession } from "./sqlite.ts";
 
@@ -141,7 +142,7 @@ export function postPartyOpening(db: SqliteDatabase, session: SqliteSession, bod
     if (owner.value.isArchived === true) throw new PartyOpeningError("استعد الطرف المؤرشف قبل إضافة رصيد بداية", 409);
     if (await activeOpening(db, session, owner.value.id)) throw new PartyOpeningError("رصيد البداية موجود؛ عدّل مستنده الحالي بدل إضافته مرة أخرى", 409);
     const effect = applyContribution(db, owner, input.contribution, now);
-    const document = {
+    const source = {
       id: "party-opening-" + randomUUID(), number: "POB-" + Date.now() + "-" + randomUUID().slice(0, 8),
       kind: "party-opening", status: "posted", revision: 0, occurredAt, createdAt: now,
       partyId: owner.value.id, partyName: owner.value.name, partyType: resolvePartyType(owner.value),
@@ -152,6 +153,7 @@ export function postPartyOpening(db: SqliteDatabase, session: SqliteSession, bod
       partyOpeningContribution: input.contribution, partyBalanceDelta: input.contribution,
       partyOpeningBalanceBefore: effect.before, partyOpeningAppliedDelta: effect.delta, partyOpeningBalanceAfter: effect.after,
     };
+    const document = await numberVoucherDocument(db, source, session);
     await db.collection("documents").insertOne(document, { session });
     await audit(db, session, "party-opening.post", null, document, owner.value, effect.party, effect.delta, detail);
     return document.id;

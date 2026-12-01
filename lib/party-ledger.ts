@@ -2,6 +2,7 @@ import type { ReportRow } from "../app/report-types.ts";
 import { resolvePartyType } from "../app/domain.ts";
 import { displayDocumentNumber } from "./document-sequences.ts";
 import { movementStatement, statementNote } from "./movement-statement.ts";
+import { accountingDateSortKey, invoiceEffectiveDay, invoiceReportingFields } from "./invoice-dates.ts";
 
 type Stored = Record<string, unknown>;
 const isSaleKind = (kind: unknown) => kind === "sale" || kind === "decant-sale";
@@ -64,7 +65,7 @@ export function buildPartyLedger(party: Stored, documents: Stored[], parentKinds
   movementsByDocument: ReadonlyMap<string, Stored[]> = new Map(), period: Period = {}): Ledger {
   const partyId = String(party.id), partyType = resolvePartyType(party), role = partyType === "trader" ? "التاجر" : partyType === "customer" ? "العميل" : "المورد";
   const ordered = documents.filter(document => String(document.partyId) === partyId && document.status === "posted")
-    .sort((left, right) => String(left.occurredAt).localeCompare(String(right.occurredAt)) ||
+    .sort((left, right) => accountingDateSortKey({ occurredAt: left.occurredAt, businessDate: invoiceEffectiveDay(left) }).localeCompare(accountingDateSortKey({ occurredAt: right.occurredAt, businessDate: invoiceEffectiveDay(right) })) ||
       Number(left.sequence ?? 0) - Number(right.sequence ?? 0) || String(left.id).localeCompare(String(right.id)));
   let running = 0, opening = 0, closing = 0, debit = 0, credit = 0, trade = 0, received = 0, paid = 0, sales = 0, purchases = 0;
   const rows: ReportRow[] = [];
@@ -72,7 +73,7 @@ export function buildPartyLedger(party: Stored, documents: Stored[], parentKinds
     const movement = activeCashMovement(document, movementsByDocument.get(String(document.id)) ?? []);
     const delta = partyEffect(document, parentKinds, movement), before = running;
     running += delta;
-    const day = String(document.occurredAt ?? "").slice(0, 10);
+    const day = invoiceEffectiveDay(document);
     if (period.from && day < period.from) opening += delta;
     if (!period.to || day <= period.to) closing += delta;
     if ((period.from && day < period.from) || (period.to && day > period.to)) continue;
@@ -98,7 +99,7 @@ export function buildPartyLedger(party: Stored, documents: Stored[], parentKinds
       code === "party-receipt" ? `استلام من ${role}` : code === "party-payment" ? partyType === "trader" ? "دفع للتاجر" : partyType === "customer" ? "دفع للعميل" : "دفع للمورد" : "دفعة";
     debit += Math.max(delta, 0); credit += Math.max(-delta, 0);
     rows.push({ id: String(document.id), documentId: String(document.id), partyId, party: String(party.name ?? ""), partyType,
-      occurredAt: String(document.occurredAt), movementType: label, movementCode: code, documentNumber: displayDocumentNumber(document),
+      occurredAt: String(document.occurredAt), ...invoiceReportingFields(document), movementType: label, movementCode: code, documentNumber: displayDocumentNumber(document),
       note: statementNote(document), description: movementStatement(document, String(document.title ?? document.partyName ?? "")),
       descriptionCode: document.kind === "payment" && document.partyCashDirection ? code : "",
       debit: Math.max(delta, 0), credit: Math.max(-delta, 0), balanceBefore: before, balanceChange: delta, balanceAfter: running,

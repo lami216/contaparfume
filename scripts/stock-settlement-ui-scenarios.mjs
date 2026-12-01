@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { captureControlLayouts } from "./ui-control-bounds.mjs";
+import { displayDocumentNumber } from "../lib/document-sequences.ts";
 
 /** Real generic Adjustment, Records and stock-report components in the CI-owned profile. */
 export async function runStockSettlementScenarios({ cdp, origin, command, database, screenshot }) {
@@ -42,7 +43,7 @@ export async function runStockSettlementScenarios({ cdp, origin, command, databa
   const beforeFinance = await financialSnapshot();
   const createCount = actualQuantity => command({ type: "adjustment.post", warehouseId, reason: "تسوية جرد تجريبية مستقلة", lines: [{ productId, actualQuantity }] });
   const firstId = await createCount(8), first = await document(firstId);
-  const serial = record => { assert(Number.isSafeInteger(record.settlementSequence) && record.settlementSequence > 0); return String(record.settlementSequence); };
+  const serial = record => { assert(Number.isSafeInteger(record.settlementSequence) && record.settlementSequence > 0); assert.match(displayDocumentNumber(record), /^AD[1-9][0-9]*$/); return displayDocumentNumber(record); };
   const firstSerial = serial(first), rawReference = String(first.number);
   assert.match(rawReference, /^ADJ-/);
   assert.notEqual(rawReference, firstSerial);
@@ -120,6 +121,6 @@ export async function runStockSettlementScenarios({ cdp, origin, command, databa
   await evaluate('window.__smokeSetLocale("ar")');
   assert.deepEqual(await financialSnapshot(), beforeFinance, "Counting, editing, reversing and reading settlement numbers never changes cash or historical commerce/COGS");
   assert.equal(await stock(), 9);
-  checkpoints.push("Original ADJ reference remains searchable after cancellation, Records opens its exact source ID while showing the assigned number, and both actual stock ledger UI and API show stable numeric serials with raw movement references retained");
+  checkpoints.push("Original ADJ reference remains searchable after cancellation, Records opens its exact source ID while showing the assigned number, and both actual stock ledger UI and API show stable short voucher numbers with raw movement references retained");
   return { checkpoints, layouts, productId, warehouseId, firstId, secondId, firstSerial, secondSerial, originalReference: rawReference, cashAndCommerceUnchanged: true };
 }

@@ -1,3 +1,4 @@
+import { invoiceEffectiveDay } from "../lib/invoice-dates";
 import { displayDocumentNumber, type DocumentRecord } from "./domain";
 
 export type ExpenseHistoryFilters = { query: string; from: string; to: string; allTime: boolean };
@@ -64,7 +65,9 @@ export function sortDocumentsBySequence(documents: DocumentRecord[]) {
 
 export function filterDocumentsByDate(documents: DocumentRecord[], from: string, to: string, allTime: boolean) {
   const filtered = allTime ? documents : documents.filter(document => {
-    const day = document.businessDate ?? localBusinessDay(document.occurredAt);
+    const day = document.kind === "sale" || document.kind === "purchase"
+      ? invoiceEffectiveDay(document)
+      : document.businessDate ?? localBusinessDay(document.occurredAt);
     return (!from || day >= from) && (!to || day <= to);
   });
   return sortDocumentsBySequence(filtered);

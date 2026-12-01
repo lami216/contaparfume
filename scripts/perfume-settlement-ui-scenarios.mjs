@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { captureControlLayouts } from './ui-control-bounds.mjs';
+import { displayDocumentNumber } from '../lib/document-sequences.ts';
 
 /** Called by the existing GitHub Windows smoke, using its private DB/browser and real routes. */
 export async function runPerfumeSettlementScenarios({ cdp, origin, command, database, screenshot }) {
@@ -50,7 +51,7 @@ export async function runPerfumeSettlementScenarios({ cdp, origin, command, data
   assert.equal(await evaluate('window.__smokeSetView("perfume")'), true, 'Return through the real perfume navigation');
   const scope = '.decant-sale-workspace', quantitySelector = scope + ' .invoice-table tbody tr input.num', priceSelector = scope + ' .invoice-table tbody tr td:nth-child(4) input';
   await until(() => evaluate('Boolean(document.querySelector(".decant-sale-workspace"))'), 'real decant sale screen');
-  const invoiceNumber = String(sale.sequence ?? sale.number);
+  const invoiceNumber = displayDocumentNumber(sale);
   const openInvoice = async () => {
     await until(() => evaluate(`[...document.querySelectorAll('.decant-sale-workspace .quick-invoice-list tbody tr')].some(row=>row.children[0]?.textContent.trim()===${JSON.stringify(invoiceNumber)})`), 'sale in real decant invoice history');
     await evaluate(`(()=>{const row=[...document.querySelectorAll('.decant-sale-workspace .quick-invoice-list tbody tr')].find(row=>row.children[0]?.textContent.trim()===${JSON.stringify(invoiceNumber)});row.click()})()`);
@@ -102,7 +103,7 @@ export async function runPerfumeSettlementScenarios({ cdp, origin, command, data
   await evaluate('document.querySelectorAll(".pm-kind-tabs button")[2].click()');
   await until(() => evaluate('Boolean(document.querySelector(".pm-stock-register"))'), 'native settlement history');
   await fill('.pm-stock-register input[aria-label="بحث في حركات المخزون"]', sourceName);
-  const settlementNumber = String(settlement.settlementSequence ?? settlement.sequence ?? settlement.number);
+  const settlementNumber = displayDocumentNumber(settlement);
   await until(() => evaluate(`[...document.querySelectorAll('.pm-stock-register tbody tr')].some(row=>row.children[0]?.querySelector('span[dir=ltr]')?.textContent.trim()===${JSON.stringify(settlementNumber)}&&row.textContent.includes(${JSON.stringify(sourceName)}))`), 'unchanged posted settlement in its native history');
   const historyRequest = await fetch(origin + '/api/history?' + new URLSearchParams({ resource: 'documents', scope: 'perfume', managementKind: 'yield-correction', q: sourceName, latest: 'true', status: 'posted', page: '1', pageSize: '30' }));
   const history = await historyRequest.json(); assert.equal(historyRequest.status, 200, JSON.stringify(history));

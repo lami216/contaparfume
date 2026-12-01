@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { localShopDay } from "../lib/invoice-dates.ts";
+import { captureControlLayouts } from "./ui-control-bounds.mjs";
+
+export async function runInvoiceActivityScenarios({ cdp, origin, command, database, screenshot, perfumeSettlements }) {
+  assert.equal(process.env.CI, "true");
+  assert.equal(process.env.GITHUB_ACTIONS, "true");
+  assert.equal(process.platform, "win32");
+  const evaluate = code => cdp.evaluate(code);
+  const query = async path => {
+    const result = await fetch(origin + path);
+    const json = await result.json();
+    assert.equal(result.status, 200, JSON.stringify(json));
+    return json;
+  };
+  async function until(check, label) {
+    const end = Date.now() + 25000;
+    while (Date.now() < end) {
+      if (await check()) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw Error("Timed out waiting for " + label);
+  }
+  const click = selector => evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e||e.disabled)throw Error('Unavailable '+${JSON.stringify(selector)});e.click()})()`);
+  const fill = (selector, value) => evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(String(value))});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  async function choose(selector, label) {
+    await click(selector);
+    await until(() => evaluate(`[...document.querySelectorAll('.combobox-popover [role=option]')].some(e=>e.title===${JSON.stringify(label)})`), label);
+    await evaluate(`[...document.querySelectorAll('.combobox-popover [role=option]')].find(e=>e.title===${JSON.stringify(label)}).dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true}))`);
+  }
+
+  const { saleId: decantSaleId, settlementId } = perfumeSettlements;
+  const decantSale = await database.collection("documents").findOne({ id: decantSaleId });
+  const settlement = await database.collection("documents").findOne({ id: settlementId });
+  assert.equal(decantSale.kind, "decant-sale");
+  assert.equal(decantSale.status, "voided");
+  assert.equal(decantSale.invoiceDateVersion, undefined, "The existing decant sale is not assigned an ordinary accounting date");
+  assert.equal(settlement.status, "posted");
+  assert.equal(settlement.inventoryLoss, 0);
+  assert.equal(settlement.voucherPrefix, "AD");
+  for (const reference of ["AD" + settlement.voucherSequence, settlement.number]) {
+    const parameters = new URLSearchParams({ resource: "documents", scope: "perfume", managementKind: "yield-correction", q: reference });
+    const history = await query("/api/history?" + parameters);
+    assert(history.rows.some(row => row.id === settlementId), "Decant settlement remains findable with both references");
+  }
+  for (const action of ["decant-sale.post", "decant-sale.update", "decant-sale.void"]) {
+    const journal = await query("/api/activity?action=" + action + "&pageSize=250");
+    const operation = journal.rows.find(row => row.entityId === decantSaleId);
+    assert(operation, "Actual decant workflow is journaled: " + action);
+    assert.equal(operation.documentKind, "decant-sale");
+    if (action === "decant-sale.void") {
+      const change = operation.changes.find(entry => entry.entityId === decantSaleId);
+      assert.equal(change.before.status, "posted");
+      assert.equal(change.after.status, "voided");
+      assert.equal(change.before.lines[0].costAtSale, change.after.lines[0].costAtSale);
+    }
+  }
+  const data = await query("/api/bootstrap");
+  const warehouse = data.warehouses.find(row => !row.isArchived && row.isSalesDefault);
+  assert(warehouse);
+  const partyName = "تاجر فحص التاريخ المحتسب", productName = "منتج فحص التاريخ المحتسب";
+  const partyId = await command({ type: "trader.create", name: partyName, phone: "00007913" });
+  const productId = await command({ type: "product.create", name: productName, piecePrice: 25 });
+  const dates = { purchase: "2025-10-10", sale: "2025-10-11" }, stored = {};
+  let layouts;
+  await evaluate('window.__smokeNotesReadMode=false;window.__smokeSetLocale("ar")');
+  for (const kind of ["purchase", "sale"]) {
+    const workspace = kind === "sale" ? ".pos-workspace" : ".purchase-workspace";
+    assert.equal(await evaluate(`window.__smokeSetView(${JSON.stringify(kind)})`), true);
+    await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(workspace)}))`), kind);
+    if (kind === "purchase") await choose(workspace + " .purchase-details > label .combobox-trigger", warehouse.name);
+    await fill(workspace + ' .search-panel input[aria-label="بحث المنتج"]', productName);
+    await until(() => evaluate(`Boolean(document.getElementById(${JSON.stringify("product-result-" + productId)}))`), "product search");
+    await evaluate(`document.getElementById(${JSON.stringify("product-result-" + productId)}).click()`);
+    const row = workspace + " .invoice-table tbody tr:not(.invoice-empty-row)";
+    await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(row)}))`), "product in invoice");
+    await fill(row + " td:nth-child(2) input", kind === "purchase" ? 2 : 1);
+    await fill(row + " td:nth-child(3) input", kind === "purchase" ? 10 : 25);
+    await fill(workspace + " .invoice-accounting-date input", dates[kind]);
+    await click(workspace + " .invoice-meta-row .secondary");
+    await choose(workspace + (kind === "sale" ? " .pos-customer-compact" : " .purchase-supplier") + " .combobox-trigger", partyName + " (تاجر)");
+    if (kind === "sale") layouts = await captureControlLayouts({ cdp, screenshot, scope: workspace + " .invoice-editor-toolbar", name: "invoice-accounting-date-ar", widths: [1280, 760, 480] });
+    const started = Date.now();
+    await click(workspace + " .checkout-footer button.primary.wide");
+    await until(async () => {
+      stored[kind] = (await database.collection("documents").find({ kind, status: "posted", partyId }).toArray()).find(item => item.lines?.some(line => line.productId === productId));
+      return stored[kind] && await evaluate('!window.__payrollBusy');
+    }, kind + " persisted");
+    assert.equal(stored[kind].businessDate, dates[kind]);
+    assert.equal(stored[kind].recordedAt, stored[kind].occurredAt);
+    assert(Date.parse(stored[kind].recordedAt) >= started, "Real event time is the actual save time");
+    const receipt = await query("/api/reports?type=" + (kind === "sale" ? "sales" : "purchases") + "&from=" + dates[kind] + "&to=" + dates[kind] + "&productId=" + productId);
+    assert(receipt.rows.some(row => row.documentId === stored[kind].id));
+  }
+  assert.equal(stored.sale.lines[0].costAtSale, 10);
+  assert.equal((await database.collection("products").findOne({ id: productId })).stocks[warehouse.id], 1);
+  const paymentId = await command({type:"party-cash.post",partyId,partyType:"trader",direction:"receive",amount:5,paymentMethod:"cash",note:"بيان اختبار السجل"});
+  const payment = await database.collection("documents").findOne({ id: paymentId });
+  assert.equal(payment.voucherPrefix, "PT");
+  const short = payment.voucherPrefix + payment.voucherSequence;
+  for (const reference of [short, payment.number]) {
+    assert((await query("/api/history?resource=documents&q=" + encodeURIComponent(reference))).rows.some(row => row.id === paymentId));
+  }
+  await command({type:"sale.update",documentId:stored.sale.id,warehouseId:warehouse.id,partyId,paymentMethod:"note",lines:[{productId,quantity:1,piecePrice:27}]});
+  await command({type:"sale.void",documentId:stored.sale.id});
+  assert.equal((await database.collection("products").findOne({ id: productId })).stocks[warehouse.id], 2);
+  const actual = localShopDay(new Date(stored.sale.recordedAt));
+  const journal = await query("/api/activity?from=" + actual + "&to=" + actual + "&search=" + encodeURIComponent(partyName) + "&pageSize=100");
+  const affected = journal.rows.filter(row => row.entityId === stored.sale.id);
+  assert.deepEqual(affected.map(row => row.action).sort(), ["sale.post","sale.update","sale.void"]);
+  const updated = affected.find(row => row.action === "sale.update").changes.find(change => change.entityId === stored.sale.id);
+  assert.equal(updated.before.total, 25);
+  assert.equal(updated.after.total, 27);
+  assert((await query("/api/activity?search=" + short)).rows.some(row => row.entityId === paymentId && row.reference === short));
+  assert(!(await query("/api/activity?from=" + dates.sale + "&to=" + dates.sale)).rows.some(row => row.entityId === stored.sale.id));
+  assert.equal(await evaluate('window.__smokeSetView("activity-report")'), true);
+  await until(() => evaluate('Boolean(document.querySelector(".activity-workspace input[type=search]"))'), "journal filters");
+  await fill('.activity-workspace input[type=search]', short);
+  await evaluate('document.querySelector(".activity-filters").requestSubmit()');
+  await until(() => evaluate(`document.querySelector(".activity-results tbody")?.textContent.includes(${JSON.stringify(short)})`), "short number in actual journal");
+  await click(".activity-results tbody button");
+  await until(() => evaluate('Boolean(document.querySelector("dialog.activity-detail[open]"))'), "activity details");
+  assert.match(await evaluate('document.querySelector("dialog.activity-detail").textContent'), /بيان اختبار السجل/);
+  layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: "dialog.activity-detail", name: "activity-detail-ar", widths: [480] }));
+  await click("dialog.activity-detail .activity-detail-heading button");
+  const exportButton = ".activity-filter-actions button:last-child";
+  await until(() => evaluate("!document.querySelector('.activity-filter-actions button:last-child')?.disabled"), "journal output ready");
+  await evaluate("(()=>{window.__journalPrevPrinting=window.alkarnaPrinting;window.__journalOutput=null;const capture=async kind=>{const portal=document.querySelector('.report-print-portal');if(!portal)throw Error('Missing journal print data');window.__journalOutput={kind,rows:[...portal.querySelectorAll('tbody tr')].map(row=>row.innerText)};return{ok:true}};window.alkarnaPrinting={getSettings:async()=>({deviceName:null,profile:'a4'}),print:()=>capture('printer'),pdf:()=>capture('pdf'),saveExport:async ({data,format})=>{window.__journalOutput={kind:'excel',text:new TextDecoder().decode(data),format};return{ok:true}}}})()");
+  try {
+    for (const [index, kind] of ["printer", "pdf", "excel"].entries()) {
+      await evaluate("window.__journalOutput=null");
+      await click(exportButton);
+      await until(() => evaluate('Boolean(document.querySelector(".output-choice-dialog"))'), "journal output choice");
+      await click(".output-choice-card:nth-child(" + (index + 1) + ")");
+      await until(() => evaluate('Boolean(window.__journalOutput)'), "journal " + kind);
+      const exported = await evaluate("window.__journalOutput");
+      assert.equal(exported.kind, kind);
+      if (kind === "excel") {
+        assert.equal(exported.format, "xlsx");
+        assert(exported.text.includes(short) && exported.text.includes("بيان اختبار السجل"));
+      } else {
+        assert.equal(exported.rows.length, 1, "Output keeps the filtered scope");
+        assert(exported.rows[0].includes(short));
+      }
+      await until(() => evaluate("!document.querySelector('.activity-filter-actions button:last-child')?.disabled"), "finished journal " + kind);
+    }
+  } finally {
+    await evaluate("window.alkarnaPrinting=window.__journalPrevPrinting;delete window.__journalPrevPrinting;delete window.__journalOutput");
+  }
+  layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: ".activity-filters", name: "activity-report-ar", widths: [1280, 760, 480] }));
+  await evaluate('window.__smokeSetLocale("fr")');
+  await until(() => evaluate('document.querySelector(".activity-results legend")?.textContent==="Journal des opérations"'), "French journal");
+  layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: ".activity-filters", name: "activity-report-fr", widths: [1280, 480] }));
+  await evaluate('window.__smokeSetLocale("ar")');
+  return { invoiceIds: [stored.purchase.id, stored.sale.id], paymentReference: short, activityCount: affected.length, verifiedDecantSettlement: settlementId, verifiedDecantSale: decantSaleId, layouts };
+}

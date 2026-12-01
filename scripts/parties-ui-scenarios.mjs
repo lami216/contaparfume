@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { captureControlLayouts } from "./ui-control-bounds.mjs";
+import { displayDocumentNumber } from "../lib/document-sequences.ts";
 
 const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -123,7 +124,7 @@ export async function runPartiesReportScenarios({ cdp, command, database, screen
   await until(() => evaluate('Boolean(document.querySelector(".party-history"))'), "party source account");
   assert.equal(await evaluate('document.querySelector(".party-opening-panel,.party-opening-summary,.party-opening-add")===null'), true, "A posted opening has no permanent editor or duplicate opening action");
   const openingHistoryAction = action => evaluate(`(()=>{
-    const row=[...document.querySelectorAll(".party-history tbody tr")].find(row=>row.children[2]?.textContent.trim()===${JSON.stringify(String(opening.number))});
+    const row=[...document.querySelectorAll(".party-history tbody tr")].find(row=>row.children[2]?.textContent.trim()===${JSON.stringify(displayDocumentNumber(opening))});
     const button=row?.querySelector(${JSON.stringify(action === "edit" ? ".lifecycle-row-actions button.soft" : ".lifecycle-row-actions .compact-delete")});
     if(!button||button.disabled)throw Error("Opening history action unavailable: "+${JSON.stringify(action)});button.click();
   })()`);

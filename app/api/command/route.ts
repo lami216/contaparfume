@@ -3,6 +3,7 @@ import { requireValidLicense } from "../../../lib/license.ts";
 import type { SqliteSession as ClientSession, SqliteDatabase as Db } from "../../../lib/sqlite.ts";
 import { getDatabase } from "../../../lib/sqlite.ts";
 import { log } from "../../../lib/log.ts";
+import { activityActor, beginActivity, finishActivity } from "../../../lib/activity.ts";
 import { getPrincipalFromRequest, hasCapability, requireCapability, validSameOrigin, type Capability } from "../../../lib/auth.ts";
 import { serializeBusinessError } from "../../../lib/business-error.ts";
 import { resolvePartyType } from "../../domain.ts";
@@ -17,6 +18,7 @@ import { assertPerfumeCategoryCanBeDeleted, ensurePerfumeSystemCategories, perfu
 import { postPartyOpening, updatePartyOpening, voidPartyOpening } from "../../../lib/party-opening.ts";
 import { handlePayrollCommand } from "../../../lib/payroll.ts";
 import { handleOwnerCommand } from "../../../lib/owners.ts";
+import { assignPendingVoucherNumbers } from "../../../lib/document-sequences.ts";
 type Input = Record<string, unknown>;
 class CommandError extends Error { status: number; constructor(message: string, status = 400) { super(message); this.status = status; } }
 const id = (prefix: string) => `${prefix}-${crypto.randomUUID()}`;
@@ -28,7 +30,7 @@ async function executePerfumeCommand(db: Db, session: ClientSession, body: Input
   return result;
 }
 
-export async function execute(db: Db, session: ClientSession, body: Input) {
+async function executeCommand(db: Db, session: ClientSession, body: Input) {
   const type = text(body.type);
   if(type.startsWith("owner.")||type.startsWith("owner-draw."))return handleOwnerCommand(db,session,body,executeCoreCommand);
   if(["expense.post","expense.update","expense.void"].includes(type)){
@@ -101,6 +103,12 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
   }
   const perfumeCommands = new Set(["perfume-volume.migrate","perfume-defaults.update","product.delete","product.stock-zero","product.restore","perfume-bottle.create","decant-sale.post","decant-sale.update","decant-sale.void","decant-purchase.post","decant-purchase.update","decant-purchase.void","perfume-remainder-sale.post","perfume-remainder-sale.update","perfume-split.post","perfume-recombine.post","perfume-opening.post","perfume-lot-consume.post","perfume-lot-correct.post","perfume-stock-operation.void"]);
   return perfumeCommands.has(type) ? executePerfumeCommand(db, session, body) : executeCoreCommand(db, session, body);
+}
+
+export async function execute(db: Db, session: ClientSession, body: Input) {
+  const result = await executeCommand(db, session, body);
+  await assignPendingVoucherNumbers(db, session);
+  return result;
 }
 
 export async function POST(request: Request) {
@@ -190,6 +198,7 @@ async function executeAdmittedPost(request: Request, admission: CommandAdmission
       if (prior.status === "committed") return Response.json(prior.result);
       return Response.json({ error: "العملية قيد التنفيذ" }, { status: 409 });
     }
+    const activityPrincipal=await getPrincipalFromRequest(request);if(!activityPrincipal)return Response.json({error:"غير مصرح"},{status:401});
     let result: unknown = "", response: unknown;
     try {
       admission.assertCanMutate();
@@ -197,8 +206,10 @@ async function executeAdmittedPost(request: Request, admission: CommandAdmission
         admission.assertCanMutate();
         await receipts.insertOne({ _id: idempotencyKey as never, commandType: type, fingerprint, status: "processing", createdAt: new Date() }, { session });
         await db.collection("auditEvents").insertOne({ id: id("audit"), action: type, status: "started", createdAt: new Date() }, { session });
+        const activity=await beginActivity(db,type,body,activityActor(activityPrincipal));
         result = await execute(db, session, body);
         response = typeof result === "object" && result ? result : { id: result };
+        await finishActivity(db,activity,result);
         await db.collection("auditEvents").insertOne({ id: id("audit"), action: type, entityId: typeof result === "object" && result ? (result as { id?: unknown }).id : result, status: "committed", createdAt: new Date() }, { session });
         await receipts.updateOne({ _id: idempotencyKey as never }, { $set: { status: "committed", result: response, committedAt: new Date() } }, { session });
       });

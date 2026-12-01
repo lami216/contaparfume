@@ -12,7 +12,8 @@ type FindCursor<T> = ReturnType<Db["collection"]>["find"] extends (...args:any[]
 import type { ReportFilters, ReportResponse, ReportRow, ReportType } from "../app/report-types.ts";
 import type { SalesByProductReportRow } from "../app/report-types.ts";
 import { inventoryUnitCost, isProductExpired, resolvePartyType } from "../app/domain.ts";
-import { displayDocumentNumber, displayStockMovementDocumentNumber } from "./document-sequences.ts";
+import { displayDocumentNumber, displayStockMovementDocumentNumber, displayFinancialMovementDocumentNumber } from "./document-sequences.ts";
+import { accountingDateSortKey, invoiceEffectiveDay, invoiceReportingFields } from "./invoice-dates.ts";
 import { classifyStockMovementType, collapseLegacyStockEditMovements, stockMovementMatchesFilter } from "../app/stock-movement.ts";
 
 const TYPES: ReportType[] = ["overview", "sales", "purchases", "product-sales", "stock", "profit", "debts", "party-ledger", "financial", "expenses"];
@@ -60,11 +61,25 @@ const matchDate = (f: ReportFilters): Document => f.allTime ? {} : ({ occurredAt
   $gte: isoDate(f.from!).toISOString(),
   $lt: isoDate(f.to!, true).toISOString(),
 } });
+/** Only marked ordinary invoices adopt the selected calendar day. Perfume invoices
+ * and legacy records retain their actual timestamp policy, including pooled reports. */
+async function accountingDocuments(db: Db, f: ReportFilters, query: Document): Promise<Document[]> {
+  const candidates = f.allTime ? query : { $and: [query, { $or: [matchDate(f), {
+    invoiceDateVersion: 1, kind: { $in: ["sale", "purchase"] }, businessDate: { $gte: f.from, $lte: f.to },
+  }] }] };
+  const rows = await db.collection("documents").find(candidates).toArray();
+  return f.allTime ? rows : rows.filter(document => {
+    const day = invoiceEffectiveDay(document);
+    return day >= f.from! && day <= f.to!;
+  });
+}
+const accountingDocumentSortKey = (document: Document) => accountingDateSortKey({ businessDate: invoiceEffectiveDay(document), occurredAt: document.occurredAt });
+const reportAccountingSortKey = (row: ReportRow) => accountingDateSortKey({ businessDate: row.businessDate, occurredAt: row.occurredAt });
 const pagination = (totalRows: number, f: ReportFilters) => ({ page: f.unpaged ? 1 : f.page, pageSize: f.unpaged ? totalRows : f.pageSize, totalRows, totalPages: f.unpaged ? 1 : Math.max(1, Math.ceil(totalRows / f.pageSize)) });
 const slice = <T>(rows: T[], f: ReportFilters) => f.unpaged ? rows : rows.slice((f.page - 1) * f.pageSize, f.page * f.pageSize);
 const pageCursor = (cursor: FindCursor<Document>, f: ReportFilters) => f.unpaged ? cursor : cursor.skip((f.page - 1) * f.pageSize).limit(f.pageSize);
 const compareReportValue=(a:unknown,b:unknown)=>{if(a==null&&b==null)return 0;if(a==null)return 1;if(b==null)return-1;if(typeof a==="number"&&typeof b==="number")return a-b;const x=String(a),y=String(b);return x.localeCompare(y,undefined,{numeric:true,sensitivity:"base"})};
-const sortReportRows=<T extends ReportRow>(rows:T[],f:ReportFilters)=>{if(!f.sortKey)return rows;const direction=f.sortDirection==="desc"?-1:1,key=f.sortKey;return [...rows].sort((a,b)=>compareReportValue(a[key],b[key])*direction)};
+const sortReportRows=<T extends ReportRow>(rows:T[],f:ReportFilters)=>{if(!f.sortKey)return rows;const direction=f.sortDirection==="desc"?-1:1,key=f.sortKey;return [...rows].sort((a,b)=>compareReportValue(key==="occurredAt"?reportAccountingSortKey(a):a[key],key==="occurredAt"?reportAccountingSortKey(b):b[key])*direction)};
 const pageReportRows=<T>(rows:T[],f:ReportFilters)=>f.unpaged?rows:rows.slice((f.page-1)*f.pageSize,f.page*f.pageSize);
 const accountRoleRank: Record<string, number> = { employee: 0, customer: 1, supplier: 2, trader: 3 };
 const groupAccountRows = (rows: ReportRow[]) => rows.sort((left, right) =>
@@ -141,7 +156,7 @@ async function saleFacts(db: Db, documents: Document[], f: ReportFilters, catego
       const returnConflict=document.kind==="return"&&snapshot!==null&&rawRevenue!==null&&Number.isFinite(savedProfit)&&Math.abs(savedProfit-(rawRevenue-savedTotalCost))>1e-6&&Math.abs(savedProfit-(n(line.lineTotal)-savedTotalCost))>1e-6;
       const revenue=sign*n(line.lineTotal),quantity=sign*n(line.quantity),costKnown=cost.unit!==null&&!returnConflict,cogs=sign*n(line.quantity)*(cost.unit??0),profit=revenue-cogs;
       const identity=identities.get(String(line.productId)),productText=String(identity?.name??line.description??"").trim(),productMissing=!productText,sku=String(identity?.sku??line.sku??"").trim()||"—";
-      facts.push({id:String(document.id)+"-"+String(line.id),documentId:String(document.id),parentDocumentId:String(document.parentDocumentId??""),number:displayDocumentNumber(document),occurredAt:String(document.occurredAt),party:String(document.partyName??"بيع مباشر"),partyId:String(document.partyId??""),paymentMethod:String(document.paymentMethod??""),productId:String(line.productId),product:productText||"منتج غير متاح",productMissing,sku,quantity,liquidQuantityMl:identity?.perfumeStockUnit==="ml"?sign*lineLiquidMl(line as {quantity:number},identity):null,unitPrice:n(line.unitPrice),revenue,cost:cogs,profit,margin:revenue?profit/revenue*100:0,costKnown,costSource:cost.source,unknownRevenue:costKnown?0:Math.abs(revenue)});
+      facts.push({id:String(document.id)+"-"+String(line.id),documentId:String(document.id),parentDocumentId:String(document.parentDocumentId??""),number:displayDocumentNumber(document),occurredAt:String(document.occurredAt),...invoiceReportingFields(document),party:String(document.partyName??"بيع مباشر"),partyId:String(document.partyId??""),paymentMethod:String(document.paymentMethod??""),productId:String(line.productId),product:productText||"منتج غير متاح",productMissing,sku,quantity,liquidQuantityMl:identity?.perfumeStockUnit==="ml"?sign*lineLiquidMl(line as {quantity:number},identity):null,unitPrice:n(line.unitPrice),revenue,cost:cogs,profit,margin:revenue?profit/revenue*100:0,costKnown,costSource:cost.source,unknownRevenue:costKnown?0:Math.abs(revenue)});
     }
   }
   return facts;
@@ -209,14 +224,15 @@ function productInventoryValueInWarehouse(product: Document, warehouseId: string
 }
 
 async function directDocuments(db: Db, f: ReportFilters, kind: string | readonly string[], categoryScope: ProductScope = null) {
-  const query: Document = { kind: Array.isArray(kind) ? { $in: [...kind] } : kind, status: "posted", ...matchDate(f) };
+  const dated = (typeof kind === "string" ? [kind] : kind).some(value => value === "sale" || value === "purchase");
+  const query: Document = { kind: Array.isArray(kind) ? { $in: [...kind] } : kind, status: "posted", ...(dated ? {} : matchDate(f)) };
   if (f.paymentAccountId) query.paymentMethod = f.paymentAccountId;
   const constraint = productConstraint(f, categoryScope);
   if (constraint) query["lines.productId"] = constraint;
   if(f.type==="expenses"&&f.expenseCategoryId){if(f.expenseCategoryId==="__uncategorized")query.$or=[{expenseCategoryId:{$exists:false}},{expenseCategoryId:null},{expenseCategoryId:""}];else query.expenseCategoryId=f.expenseCategoryId;}
 
-  const all = await db.collection("documents").find(query).toArray();
-  const ordered = [...all].sort((a,b)=>String(b.occurredAt).localeCompare(String(a.occurredAt)));
+  const all = dated ? await accountingDocuments(db, f, query) : await db.collection("documents").find(query).toArray();
+  const ordered = [...all].sort((a,b)=>accountingDocumentSortKey(b).localeCompare(accountingDocumentSortKey(a)));
   const totalRows = all.length, rows = f.unpaged ? ordered : ordered.slice((f.page - 1) * f.pageSize, f.page * f.pageSize);
   return { rows, all, ordered, totalRows };
 }
@@ -259,7 +275,7 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
       return { report: f.type, from: f.from!, to: f.to!, summary: { ...summary, soldProducts: allRows.length, hasVolumeUnits, hasPieceUnits, soldMl, soldPieces, soldQuantity: hasVolumeUnits && hasPieceUnits ? 0 : hasVolumeUnits ? soldMl : soldPieces }, rows: pageReportRows(ordered, f), meta: pagination(allRows.length, f) };
     }
     const factsByDocument=new Map<string,ReportRow[]>();for(const fact of summaryFacts){const key=String(fact.documentId),rows=factsByDocument.get(key)??[];rows.push(fact);factsByDocument.set(key,rows)}
-    const allRows:ReportRow[]=hasProductFilter?sales.ordered.flatMap(document=>factsByDocument.get(String(document.id))??[]):sales.ordered.map(document=>{const p=profitSummary(factsByDocument.get(String(document.id))??[]);return{id:String(document.id),documentId:String(document.id),number:displayDocumentNumber(document),occurredAt:String(document.occurredAt),party:String(document.partyName??"بيع مباشر"),partyId:String(document.partyId??""),paymentMethod:String(document.paymentMethod??""),total:p.revenue,cost:p.cost,profit:p.profit,margin:p.margin,costKnown:p.costKnown,unknownRevenue:p.unknownRevenue,paid:n(document.paidTotal),due:n(document.dueTotal)}});
+    const allRows:ReportRow[]=hasProductFilter?sales.ordered.flatMap(document=>factsByDocument.get(String(document.id))??[]):sales.ordered.map(document=>{const p=profitSummary(factsByDocument.get(String(document.id))??[]);return{id:String(document.id),documentId:String(document.id),number:displayDocumentNumber(document),occurredAt:String(document.occurredAt),...invoiceReportingFields(document),party:String(document.partyName??"بيع مباشر"),partyId:String(document.partyId??""),paymentMethod:String(document.paymentMethod??""),total:p.revenue,cost:p.cost,profit:p.profit,margin:p.margin,costKnown:p.costKnown,unknownRevenue:p.unknownRevenue,paid:n(document.paidTotal),due:n(document.dueTotal)}});
     return{report:f.type,from:f.from!,to:f.to!,summary,rows:pageReportRows(sortReportRows(allRows,f),f),meta:pagination(allRows.length,f)};
   }
   if (f.type === "expenses") {
@@ -298,21 +314,21 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
   }
   if (f.type === "purchases") {
     const original=await directDocuments(db,f,PURCHASE_KINDS,categoryScope);
-    const all=[...original.all,...legacyReturns.filter(purchaseReturn)],ordered=[...all].sort((a,b)=>String(b.occurredAt).localeCompare(String(a.occurredAt)));
+    const all=[...original.all,...legacyReturns.filter(purchaseReturn)],ordered=[...all].sort((a,b)=>accountingDocumentSortKey(b).localeCompare(accountingDocumentSortKey(a)));
     const productIds=[...new Set(all.flatMap(document=>((document.lines??[]) as Document[]).map(line=>String(line.productId??"")).filter(Boolean)))];
     const identities=new Map((await db.collection("products").find({id:{$in:productIds}}).project({id:1,name:1,sku:1}).toArray()).map(product=>[String(product.id),product]));
     const partyIds=[...new Set(all.map(document=>String(document.partyId??"")).filter(Boolean))],partyNames=new Map((partyIds.length?await db.collection("parties").find({id:{$in:partyIds}}).project({id:1,name:1}).toArray():[]).map(party=>[String(party.id),String(party.name)]));
     const allRows:ReportRow[]=ordered.flatMap<ReportRow>(document=>{
       const selected=(reportNetLines(document) as Document[]).filter(line=>lineMatches(line,f,categoryScope)),party=String(partyNames.get(String(document.partyId))??document.partyName??""),sign=purchaseSign(document);
-      if(hasProductFilter)return selected.map(line=>({id:String(document.id)+"-"+String(line.id??line.productId),documentId:String(document.id),number:displayDocumentNumber(document),occurredAt:String(document.occurredAt),party,partyId:String(document.partyId??""),product:String(identities.get(String(line.productId))?.name??line.description??"").trim()||"منتج غير متاح",productMissing:!String(identities.get(String(line.productId))?.name??line.description??"").trim(),sku:String(identities.get(String(line.productId))?.sku??line.sku??"—")||"—",quantity:sign*n(line.quantity),unitPrice:n(line.unitPrice),total:sign*n(line.lineTotal)}));
-      return[{id:String(document.id),documentId:String(document.id),number:displayDocumentNumber(document),occurredAt:String(document.occurredAt),party,partyId:String(document.partyId??""),employeeId:document.employeeId?String(document.employeeId):undefined,paymentMethod:String(document.paymentMethod??""),title:String(document.title??document.employeeName??""),expenseCategory:String(document.expenseCategoryName??""),expenseCategoryId:String(document.expenseCategoryId??""),total:sign*n(document.total),paid:sign*n(document.paidTotal),due:sign*n(document.dueTotal)}];
+      if(hasProductFilter)return selected.map(line=>({id:String(document.id)+"-"+String(line.id??line.productId),documentId:String(document.id),number:displayDocumentNumber(document),occurredAt:String(document.occurredAt),...invoiceReportingFields(document),party,partyId:String(document.partyId??""),product:String(identities.get(String(line.productId))?.name??line.description??"").trim()||"منتج غير متاح",productMissing:!String(identities.get(String(line.productId))?.name??line.description??"").trim(),sku:String(identities.get(String(line.productId))?.sku??line.sku??"—")||"—",quantity:sign*n(line.quantity),unitPrice:n(line.unitPrice),total:sign*n(line.lineTotal)}));
+      return[{id:String(document.id),documentId:String(document.id),number:displayDocumentNumber(document),occurredAt:String(document.occurredAt),...invoiceReportingFields(document),party,partyId:String(document.partyId??""),employeeId:document.employeeId?String(document.employeeId):undefined,paymentMethod:String(document.paymentMethod??""),title:String(document.title??document.employeeName??""),expenseCategory:String(document.expenseCategoryName??""),expenseCategoryId:String(document.expenseCategoryId??""),total:sign*n(document.total),paid:sign*n(document.paidTotal),due:sign*n(document.dueTotal)}];
     });
     return{report:f.type,from:f.from!,to:f.to!,summary:{count:original.totalRows,returnCount:all.length-original.totalRows,total:all.reduce((sum,document)=>sum+purchaseSign(document)*netValue(document),0),quantity:all.reduce((sum,document)=>sum+purchaseSign(document)*((document.lines??[]) as Document[]).filter(line=>lineMatches(line,f,categoryScope)).reduce((lineSum,line)=>lineSum+n(line.quantity),0),0),paid:all.reduce((sum,document)=>sum+purchaseSign(document)*n(document.paidTotal),0),due:all.reduce((sum,document)=>sum+purchaseSign(document)*n(document.dueTotal),0)},rows:pageReportRows(sortReportRows(allRows,f),f),meta:pagination(allRows.length,f)};
   }
   if (f.type === "stock") {
     const query:Document=matchDate(f);if(constraint)query.productId=constraint;
     const stored=await db.collection("stockMovements").find(query).toArray() as Array<Record<string,unknown>>,documentIds=[...new Set(stored.map(row=>String(row.documentId??"")).filter(Boolean))];
-    const projectedDocuments=(documentIds.length?await db.collection("documents").find({id:{$in:documentIds}}).project({id:1,number:1,kind:1,title:1,openingCorrection:1,openingStockBefore:1,openingStockAfter:1,perfumeStockOperationType:1,perfumeManagementType:1,perfumeConversionType:1,productArchiveStockClearance:1,settlementSequence:1}).toArray():[]) as Array<Record<string,unknown>>;
+    const projectedDocuments=(documentIds.length?await db.collection("documents").find({id:{$in:documentIds}}).project({id:1,number:1,kind:1,title:1,openingCorrection:1,openingStockBefore:1,openingStockAfter:1,perfumeStockOperationType:1,perfumeManagementType:1,perfumeConversionType:1,productArchiveStockClearance:1,settlementSequence:1,voucherPrefix:1,voucherSequence:1,sequence:1}).toArray():[]) as Array<Record<string,unknown>>;
     // SQLite's compatibility projection materializes absent keys as undefined.
     // Restore true field presence before provenance classifiers inspect hasOwn.
     const documents=projectedDocuments.map(document=>Object.fromEntries(Object.entries(document).filter(([,value])=>value!==undefined))),documentMap=new Map(documents.map(document=>[String(document.id),document]));
@@ -325,7 +341,11 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
   }
   if (f.type === "financial") {
     const query:Document={...matchDate(f),status:{$ne:"reversed"},isReversal:{$ne:true}};if(f.movementType)query.type=f.movementType==="sale"?{$regex:"^(?:sale(?::|$)|decant-sale$)"}:f.movementType==="purchase"?{$regex:"^(?:purchase(?::|$)|decant-purchase$)"}:f.movementType;if(f.paymentAccountId)query.paymentMethod=f.paymentAccountId;if(f.direction)query.direction=f.direction;
-    const all=await db.collection("financialMovements").find(query).toArray(),ordered=[...all].sort((a,b)=>String(b.occurredAt).localeCompare(String(a.occurredAt))),allRows:ReportRow[]=ordered.map(row=>({id:String(row.id),documentId:String(row.documentId),occurredAt:String(row.occurredAt),paymentMethod:String(row.paymentMethod),movementType:financialMovementKind(row.type),partyId:String(row.partyId??""),employeeId:row.employeeId?String(row.employeeId):undefined,partyType:row.employeeId?"employee":undefined,incoming:row.direction==="in"?n(row.amount):0,outgoing:row.direction==="out"?n(row.amount):0,party:String(row.employeeName??row.partyName??""),note:statementNote(row),description:movementStatement(row),documentNumber:String(row.documentNumber??"")})),rows=pageReportRows(sortReportRows(allRows,f),f),totalRows=allRows.length;
+    const all=await db.collection("financialMovements").find(query).toArray();
+    const linkedIds = [...new Set(all.map(row => String(row.documentId ?? "")).filter(Boolean))];
+    const linked = linkedIds.length ? await db.collection("documents").find({ id: { $in: linkedIds } }).project({id:1,kind:1,number:1,sequence:1,voucherPrefix:1,voucherSequence:1}).toArray() : [];
+    const linkedById = new Map(linked.map(row => [String(row.id), row]));
+    const ordered=[...all].sort((a,b)=>String(b.occurredAt).localeCompare(String(a.occurredAt))),allRows:ReportRow[]=ordered.map(row=>({id:String(row.id),documentId:String(row.documentId),occurredAt:String(row.occurredAt),paymentMethod:String(row.paymentMethod),movementType:financialMovementKind(row.type),partyId:String(row.partyId??""),employeeId:row.employeeId?String(row.employeeId):undefined,partyType:row.employeeId?"employee":undefined,incoming:row.direction==="in"?n(row.amount):0,outgoing:row.direction==="out"?n(row.amount):0,party:String(row.employeeName??row.partyName??""),note:statementNote(row),description:movementStatement(row),documentNumber:displayFinancialMovementDocumentNumber(row,linkedById.get(String(row.documentId)))})),rows=pageReportRows(sortReportRows(allRows,f),f),totalRows=allRows.length;
     const operating=all.filter(row=>isOperatingFinancialMovement(row.type)),businessIncoming=operating.filter(row=>row.direction==="in").reduce((sum,row)=>sum+n(row.amount),0),businessOutgoing=operating.filter(row=>row.direction==="out").reduce((sum,row)=>sum+n(row.amount),0),balanceNet=all.reduce((sum,row)=>sum+(row.direction==="in"?n(row.amount):-n(row.amount)),0);
     return {report:f.type,from:f.from!,to:f.to!,summary:{incoming:all.filter(row=>row.direction==="in").reduce((sum,row)=>sum+n(row.amount),0),outgoing:all.filter(row=>row.direction==="out").reduce((sum,row)=>sum+n(row.amount),0),net:balanceNet,businessIncoming,businessOutgoing,businessNet:businessIncoming-businessOutgoing,balanceNet,operatingIncoming:businessIncoming,operatingOutgoing:businessOutgoing,operatingNet:businessIncoming-businessOutgoing},rows,meta:pagination(totalRows,f)};
   }
@@ -393,22 +413,22 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
       ledgers = parties.map(party => buildPartyLedger(party, byParty.get(String(party.id)) ?? [], parentKinds, byDocument, period));
     }
     const allRows = ledgers.flatMap(ledger => ledger.rows);
-    if (!f.partyId) allRows.sort((left, right) => String(right.occurredAt).localeCompare(String(left.occurredAt)) ||
+    if (!f.partyId) allRows.sort((left, right) => reportAccountingSortKey(right).localeCompare(reportAccountingSortKey(left)) ||
       compareReportValue(left.party, right.party) || compareReportValue(left.partyId, right.partyId));
     return { report: f.type, from: f.from ?? null, to: f.to ?? null,
       summary: combinePartyLedgers(ledgers, partyType, Boolean(f.partyId)),
       rows: pageReportRows(sortReportRows(allRows, f), f), meta: pagination(allRows.length, f) };
   }
   // Read-only compatibility: legacy adjustments remain negative sale facts.
-  const overviewCommercial=f.type==="overview"?[...await db.collection("documents").find({kind:{$in:[...SALE_KINDS,"return",...PURCHASE_KINDS,"expense"]},status:"posted",...matchDate(f)}).toArray(), ...salaryExpenses]:null;
-  const documents=overviewCommercial?overviewCommercial.filter(document=>saleDocument(document)&&(!constraint||(document.lines??[]).some((line:Document)=>lineMatches(line,f,categoryScope)))):[...await db.collection("documents").find({kind:{$in:[...SALE_KINDS]},status:"posted",...matchDate(f),...(constraint?{"lines.productId":constraint}:{})}).toArray(),...legacyReturns.filter(saleDocument)],facts=await saleFacts(db,documents,f,categoryScope);
+  const overviewCommercial=f.type==="overview"?[...await accountingDocuments(db,f,{kind:{$in:[...SALE_KINDS,"return",...PURCHASE_KINDS,"expense"]},status:"posted"}), ...salaryExpenses]:null;
+  const documents=overviewCommercial?overviewCommercial.filter(document=>saleDocument(document)&&(!constraint||(document.lines??[]).some((line:Document)=>lineMatches(line,f,categoryScope)))):[...await accountingDocuments(db,f,{kind:{$in:[...SALE_KINDS]},status:"posted",...(constraint?{"lines.productId":constraint}:{})}),...legacyReturns.filter(saleDocument)],facts=await saleFacts(db,documents,f,categoryScope);
   if (performanceOnly) {
     const employees = await db.collection("employees").find().toArray();
     const payroll = payrollSummary(employees, payrollDocuments, f.allTime ? {} : { from: f.from, to: f.to });
     return { report: "overview", from: f.from ?? null, to: f.to ?? null, summary: overviewPeriodPerformance(facts, overviewCommercial ?? [], inventoryLoss, inventoryGain, payroll), rows: [], meta: pagination(0, f) };
   }
   if(f.type==="product-sales"){
-    const purchases=[...await db.collection("documents").find({kind:{$in:[...PURCHASE_KINDS]},status:"posted",...matchDate(f),...(constraint?{"lines.productId":constraint}:{})}).toArray(),...legacyReturns.filter(purchaseReturn)];
+    const purchases=[...await accountingDocuments(db,f,{kind:{$in:[...PURCHASE_KINDS]},status:"posted",...(constraint?{"lines.productId":constraint}:{})}),...legacyReturns.filter(purchaseReturn)];
     const activeWarehouses=new Set((await db.collection("warehouses").find({isArchived:{$ne:true}}).project({_id:1}).toArray()).map(warehouse=>String(warehouse._id)));
     const productQuery:Document={...(f.productId?{id:f.productId}:f.categoryId?{categoryId:f.categoryId}:{})};
     const productRows=await db.collection("products").find(productQuery).project({id:1,sku:1,name:1,stocks:1,perfumeStockUnit:1}).toArray(),map=new Map<string,ReportRow>();
@@ -417,9 +437,9 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
     for(const purchase of purchases)for(const line of reportNetLines(purchase) as Document[]){const row=map.get(String(line.productId));if(!row)continue;const sign=purchaseSign(purchase);row.purchasedQuantity=n(row.purchasedQuantity)+sign*n(line.quantity);row.purchases=n(row.purchases)+sign*n(line.lineTotal);row.netPurchases=n(row.purchases);row.averagePurchasePrice=n(row.purchasedQuantity)?n(row.purchases)/n(row.purchasedQuantity):0}
     const allRows=[...map.values()],rows=pageReportRows(sortReportRows(allRows,f),f),hasVolumeUnits=allRows.some(row=>row.quantityUnit==="ml"),hasPieceUnits=allRows.some(row=>row.quantityUnit!=="ml"),remainingMl=allRows.filter(row=>row.quantityUnit==="ml").reduce((sum,row)=>sum+n(row.currentQuantity),0),remainingPieces=allRows.filter(row=>row.quantityUnit!=="ml").reduce((sum,row)=>sum+n(row.currentQuantity),0);return{report:f.type,from:f.from!,to:f.to!,summary:{products:allRows.length,hasVolumeUnits,hasPieceUnits,remainingMl,remainingPieces,quantity:hasVolumeUnits?0:remainingPieces,sales:allRows.reduce((sum,row)=>sum+n(row.netSales),0),purchases:allRows.reduce((sum,row)=>sum+n(row.netPurchases),0),profit:allRows.reduce((sum,row)=>sum+n(row.profit),0),costKnown:facts.every(row=>row.costKnown!==false),unknownRevenue:facts.reduce((sum,row)=>sum+n(row.unknownRevenue),0)},rows,meta:pagination(allRows.length,f)};
   }
-  const grouped=new Map<string,ReportRow>();for(const fact of facts){const key=f.groupBy==="product"?String(fact.productId):String(fact.documentId),g=grouped.get(key)??{id:key,documentId:fact.documentId,number:fact.number,occurredAt:fact.occurredAt,productId:fact.productId,product:fact.product,productMissing:fact.productMissing,sku:fact.sku,quantity:0,revenue:0,cost:0,profit:0,unknownRevenue:0,costKnown:true,invoiceIdList:""};g.quantity=n(g.quantity)+n(fact.quantity);g.revenue=n(g.revenue)+n(fact.revenue);g.cost=n(g.cost)+n(fact.cost);g.profit=n(g.profit)+n(fact.profit);g.unknownRevenue=n(g.unknownRevenue)+n(fact.unknownRevenue);g.costKnown=Boolean(g.costKnown)&&Boolean(fact.costKnown);const ids=new Set(String(g.invoiceIdList).split(",").filter(Boolean));ids.add(String(fact.documentId));g.invoiceIdList=[...ids].join(",");g.invoiceCount=ids.size;g.margin=n(g.revenue)?n(g.profit)/n(g.revenue)*100:0;grouped.set(key,g)}const prows=[...grouped.values()].map(row=>{const copy={...row};delete copy.invoiceIdList;return copy}).sort((a,b)=>n(b.profit)-n(a.profit));if(f.type==="profit"){const rows=pageReportRows(sortReportRows(prows,f),f),gross=profitSummary(facts);return{report:f.type,from:f.from!,to:f.to!,inventoryEffects,summary:{...gross,inventoryLoss,inventoryGain,netProfitAfterInventoryLoss:gross.profit-inventoryLoss+inventoryGain,expiredInventoryLoss:expiryLoss},rows,meta:pagination(prows.length,f)}};
+  const grouped=new Map<string,ReportRow>();for(const fact of facts){const key=f.groupBy==="product"?String(fact.productId):String(fact.documentId),g=grouped.get(key)??{id:key,documentId:fact.documentId,number:fact.number,occurredAt:fact.occurredAt,businessDate:fact.businessDate,invoiceDateVersion:fact.invoiceDateVersion,recordedAt:fact.recordedAt,productId:fact.productId,product:fact.product,productMissing:fact.productMissing,sku:fact.sku,quantity:0,revenue:0,cost:0,profit:0,unknownRevenue:0,costKnown:true,invoiceIdList:""};g.quantity=n(g.quantity)+n(fact.quantity);g.revenue=n(g.revenue)+n(fact.revenue);g.cost=n(g.cost)+n(fact.cost);g.profit=n(g.profit)+n(fact.profit);g.unknownRevenue=n(g.unknownRevenue)+n(fact.unknownRevenue);g.costKnown=Boolean(g.costKnown)&&Boolean(fact.costKnown);const ids=new Set(String(g.invoiceIdList).split(",").filter(Boolean));ids.add(String(fact.documentId));g.invoiceIdList=[...ids].join(",");g.invoiceCount=ids.size;g.margin=n(g.revenue)?n(g.profit)/n(g.revenue)*100:0;grouped.set(key,g)}const prows=[...grouped.values()].map(row=>{const copy={...row};delete copy.invoiceIdList;return copy}).sort((a,b)=>n(b.profit)-n(a.profit));if(f.type==="profit"){const rows=pageReportRows(sortReportRows(prows,f),f),gross=profitSummary(facts);return{report:f.type,from:f.from!,to:f.to!,inventoryEffects,summary:{...gross,inventoryLoss,inventoryGain,netProfitAfterInventoryLoss:gross.profit-inventoryLoss+inventoryGain,expiredInventoryLoss:expiryLoss},rows,meta:pagination(prows.length,f)}};
   // Overview totals include legacy effects, while the invoice list below hides that retired kind.
-  const commercial=overviewCommercial??await db.collection("documents").find({kind:{$in:[...SALE_KINDS,"return",...PURCHASE_KINDS,"expense","employee-payment"]},status:"posted",...matchDate(f)}).toArray();
+  const commercial=overviewCommercial??await accountingDocuments(db,f,{kind:{$in:[...SALE_KINDS,"return",...PURCHASE_KINDS,"expense","employee-payment"]},status:"posted"});
   // These collections are intentionally unfiltered by the report period: the lower
   // overview is a current position snapshot, while `commercial` remains period-bound.
   const [parties,accounts,products,warehouses,employees]=await Promise.all([
@@ -432,7 +452,7 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
   ]);
   const factsByDocument=new Map<string,{revenue:number;cost:number;profit:number;costKnown:boolean;unknownRevenue:number}>();for(const fact of facts){const key=String(fact.documentId),current=factsByDocument.get(key)??{revenue:0,cost:0,profit:0,costKnown:true,unknownRevenue:0};current.revenue+=n(fact.revenue);current.cost+=n(fact.cost);current.profit+=n(fact.profit);current.costKnown=current.costKnown&&fact.costKnown!==false;current.unknownRevenue+=n(fact.unknownRevenue);factsByDocument.set(key,current)}
   const kindRank:Record<string,number>={sale:0,"decant-sale":1,purchase:2,"decant-purchase":3,expense:4,"employee-payment":5,"employee-accrual":6};
-  const invoices=commercial.filter(d=>d.kind!=="return").map(d=>{const kind=String(d.kind) as "sale"|"decant-sale"|"purchase"|"decant-purchase"|"expense"|"employee-payment"|"employee-accrual",value=netValue(d),saleFact=factsByDocument.get(String(d.id)),saleLike=isSaleKind(kind);return{id:String(d.id),documentId:String(d.id),employeeId:d.employeeId?String(d.employeeId):undefined,kind,type:kind==="decant-sale"?"فاتورة التقسيمات":kind==="decant-purchase"?"فاتورة شراء زجاج التقسيمات":kind==="sale"?"فاتورة بيع":kind==="purchase"?"فاتورة شراء":kind==="employee-payment"?value<0?"استرداد مصروف عامل":"مصروف عامل":kind==="employee-accrual"?"استحقاق عامل":"فاتورة مصروفات",number:displayDocumentNumber(d),sequence:Number.isSafeInteger(Number(d.sequence))&&n(d.sequence)>0?n(d.sequence):null,occurredAt:String(d.occurredAt),invoiceValue:value,cost:saleLike?(saleFact?.cost??0):value,profit:saleLike?(saleFact?.profit??value):null,costKnown:saleLike?(saleFact?.costKnown??false):true,unknownRevenue:saleLike?(saleFact?.unknownRevenue??Math.abs(value)):0}}).sort((a,b)=>kindRank[a.kind]-kindRank[b.kind]||((a.sequence??Number.MAX_SAFE_INTEGER)-(b.sequence??Number.MAX_SAFE_INTEGER))||a.occurredAt.localeCompare(b.occurredAt)||a.id.localeCompare(b.id));
+  const invoices=commercial.filter(d=>d.kind!=="return").map(d=>{const kind=String(d.kind) as "sale"|"decant-sale"|"purchase"|"decant-purchase"|"expense"|"employee-payment"|"employee-accrual",value=netValue(d),saleFact=factsByDocument.get(String(d.id)),saleLike=isSaleKind(kind);return{id:String(d.id),documentId:String(d.id),employeeId:d.employeeId?String(d.employeeId):undefined,kind,type:kind==="decant-sale"?"فاتورة التقسيمات":kind==="decant-purchase"?"فاتورة شراء زجاج التقسيمات":kind==="sale"?"فاتورة بيع":kind==="purchase"?"فاتورة شراء":kind==="employee-payment"?value<0?"استرداد مصروف عامل":"مصروف عامل":kind==="employee-accrual"?"استحقاق عامل":"فاتورة مصروفات",number:displayDocumentNumber(d),sequence:Number.isSafeInteger(Number(d.sequence))&&n(d.sequence)>0?n(d.sequence):null,occurredAt:String(d.occurredAt),...invoiceReportingFields(d),invoiceValue:value,cost:saleLike?(saleFact?.cost??0):value,profit:saleLike?(saleFact?.profit??value):null,costKnown:saleLike?(saleFact?.costKnown??false):true,unknownRevenue:saleLike?(saleFact?.unknownRevenue??Math.abs(value)):0}}).sort((a,b)=>kindRank[a.kind]-kindRank[b.kind]||((a.sequence??Number.MAX_SAFE_INTEGER)-(b.sequence??Number.MAX_SAFE_INTEGER))||a.occurredAt.localeCompare(b.occurredAt)||a.id.localeCompare(b.id));
   const typedParties=parties.map(p=>({...p,partyType:resolvePartyType(p)} as Document & {partyType:"customer"|"supplier"|"trader"}));
   const employeeRows = employees.filter(employee => employee.isDeleted !== true && (employee.isArchived !== true || n(employee.balance) !== 0)).map(employeeAccountRow);
   const partyRows=groupAccountRows([...employeeRows,...typedParties.map(p=>({id:String(p.id),partyId:String(p.id),name:String(p.name),partyType:p.partyType,receivable:Math.max(n(p.receivable)-n(p.payable),0),payable:Math.max(n(p.payable)-n(p.receivable),0)}))]);
@@ -448,7 +468,7 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
   const currentPayable=partyRows.reduce((value,account)=>value+n(account.payable),0);
   const isExpense = (document: Document) => ["expense", "employee-payment", "employee-accrual"].includes(String(document.kind));
   const p=profitSummary(facts),sales=p.revenue,netPurchases=commercial.filter(purchaseDocument).reduce((sum,document)=>sum+purchaseSign(document)*netValue(document),0),expenses=commercial.filter(isExpense).reduce((value,document)=>value+n(document.total),0);
-  const detailRow=(d:Document,value:number)=>({id:String(d.id),documentId:String(d.id),number:displayDocumentNumber(d),occurredAt:String(d.occurredAt),employeeId:d.employeeId?String(d.employeeId):undefined,kind:String(d.kind) as "sale"|"decant-sale"|"return"|"purchase"|"decant-purchase"|"expense"|"employee-payment"|"employee-accrual",value});
+  const detailRow=(d:Document,value:number)=>({id:String(d.id),documentId:String(d.id),number:displayDocumentNumber(d),occurredAt:String(d.occurredAt),...invoiceReportingFields(d),employeeId:d.employeeId?String(d.employeeId):undefined,kind:String(d.kind) as "sale"|"decant-sale"|"return"|"purchase"|"decant-purchase"|"expense"|"employee-payment"|"employee-accrual",value});
   const salesDetails=commercial.filter(saleDocument).map(d=>detailRow(d,(d.kind==="return"?-1:1)*netValue(d)));
   const purchaseDetails=commercial.filter(purchaseDocument).map(d=>detailRow(d,purchaseSign(d)*netValue(d)));
   const expenseDetails=commercial.filter(isExpense).map(d=>detailRow(d,n(d.total)));

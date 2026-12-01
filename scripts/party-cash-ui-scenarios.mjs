@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { captureControlLayouts } from "./ui-control-bounds.mjs";
+import { displayDocumentNumber } from "../lib/document-sequences.ts";
 
 /** Uses the currently selected customer's actual financial form and history actions. */
 export async function runPartyCashScenarios({ cdp, database, partyId, screenshot }) {
@@ -25,7 +26,7 @@ export async function runPartyCashScenarios({ cdp, database, partyId, screenshot
   const selectDirection = direction => click(".party-cash-direction button:" + (direction === "receive" ? "first" : "last") + "-child");
   const submit = () => click(".party-payment-panel .party-row-actions button.primary");
   const historyAction = (document, action) => evaluate(`(()=>{
-    const row=[...document.querySelectorAll(".party-history tbody tr")].find(row=>row.children[2]?.textContent.trim()===${JSON.stringify(String(document.number))});
+    const row=[...document.querySelectorAll(".party-history tbody tr")].find(row=>row.children[2]?.textContent.trim()===${JSON.stringify(displayDocumentNumber(document))});
     const button=row?.querySelector(${JSON.stringify(action === "edit" ? ".lifecycle-row-actions button.soft" : ".lifecycle-row-actions .compact-delete")});
     if(!button||button.disabled)throw Error("Unavailable party history "+${JSON.stringify(action)});button.click();
   })()`);

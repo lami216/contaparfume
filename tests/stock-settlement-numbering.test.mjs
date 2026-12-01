@@ -112,13 +112,16 @@ test('native schema1 restore/import completion backfills missing and duplicate s
   assert.equal(byId.get('later-import').settlementSequence, 11); assert.equal(byId.get('sale').sequence, 33); assert.equal(await nextStockSettlementSequence(f), 12); assert.equal(backup.stringifyBackup(file), raw);
 });
 
-test('actual POST assigns one shared sequence across ordinary, glass and ml counts, preserves a committed retry and leaves split/consumption unnumbered', async () => {
+test('actual POST preserves the shared settlement sequence and assigns distinct AD vouchers to counts, splits and consumption', async () => {
   const generic = await ok(settlement(9)), glass = await ok({ type: 'perfume-bottle-stock.post', bottleProductId: 'glass', warehouseId: 'w', actualQuantity: 29, bottleStockReason: 'correction', reason: 'Synthetic glass count' });
   const f = await seedLiquid(); assert.equal((await document(f.split)).settlementSequence, undefined);
   const consumed = await ok({ type: 'perfume-lot-consume.post', decantProductId: f.product.id, lotId: f.lot.id, warehouseId: 'w', quantity: 5, reasonCode: 'samples', reason: 'Synthetic sample' }); assert.equal((await document(consumed)).settlementSequence, undefined);
   const body = { type: 'perfume-lot-correct.post', decantProductId: f.product.id, lotId: f.lot.id, warehouseId: 'w', actualQuantity: 96, reason: 'Synthetic ml count' }, key = randomUUID();
   const posted = await post(body, key); assert.equal(posted.status, 200, JSON.stringify(posted)); const liquid = posted.body.id;
   assert.deepEqual(await Promise.all([generic, glass, liquid].map(async id => (await document(id)).settlementSequence)), [1, 2, 3]);
+  const voucherSources = await Promise.all([generic, glass, f.split, consumed, liquid].map(document));
+  assert.deepEqual(voucherSources.map(displayDocumentNumber), ['AD1', 'AD2', 'AD3', 'AD4', 'AD5']);
+  for (const source of voucherSources) assert.notEqual(source.number, displayDocumentNumber(source), 'Original perfume and stock references are retained');
   const count = changes(db), saved = await document(liquid), stock = await db.collection('products').findOne({ id: f.product.id }); assert.deepEqual(await post(body, key), posted); assert.equal(changes(db), count); assert.deepEqual(await document(liquid), saved); assert.deepEqual(await db.collection('products').findOne({ id: f.product.id }), stock);
   assert.equal((await counter()).value, 3);
 });
@@ -134,6 +137,20 @@ test('ordinary edits keep their number, linked liquid replacements receive new n
   assert.equal((await document(await ok(settlement(9)))).settlementSequence, 4);
 });
 
+test('bottled, remainder and glass purchase invoices keep their commercial sequences through voucher migration and native restore', async () => {
+  const f = await seedLiquid();
+  const glassPurchase = await ok({ type: 'decant-purchase.post', warehouseId: 'w', paymentMethod: 'cash', lines: [{ productId: 'glass', quantity: 2, unitPrice: 2 }] });
+  const bottled = await ok({ type: 'decant-sale.post', paymentMethod: 'cash', lines: [{ productId: f.product.id, bottleProductId: 'glass', quantity: 1, unitPrice: 200 }] });
+  const remainder = await ok({ type: 'perfume-remainder-sale.post', productId: f.product.id, lotId: f.lot.id, warehouseId: 'w', quantityMl: 5.5, totalPrice: 110, paymentMethod: 'cash' });
+  const invoices = await Promise.all([glassPurchase, bottled, remainder].map(document));
+  assert.deepEqual(invoices.map(source => [source.kind, source.sequence, displayDocumentNumber(source), source.voucherPrefix]), [['decant-purchase', 1, '1', undefined], ['decant-sale', 1, '1', undefined], ['decant-sale', 2, '2', undefined]]);
+  const sources = await stored(db, 'documents'), ledger = await unchangedLedger(db);
+  const payload = backup.parseAndValidateBackup(JSON.stringify(await backup.createNativeBackup(db)));
+  await db.transaction(session => backup.restoreNativeBackup(db, payload, session));
+  assert.deepEqual(await stored(db, 'documents'), sources, 'Restore preserves perfume IDs, raw references, commercial sequences, allocations and all saved costs');
+  assert.deepEqual(await unchangedLedger(db), ledger, 'Numbering and restore do not move liquid, glass, cash or party balances');
+});
+
 test('a failed actual POST rolls back its number, audit and stock, and an identical same-key retry reserves it once', async () => {
   const key = randomUUID(), body = settlement(9), before = await unchangedLedger(db);
   db.native.exec("CREATE TRIGGER synthetic_count_insert_failure BEFORE INSERT ON documents WHEN json_extract(NEW.data_json,'$.settlementSequence') IS NOT NULL BEGIN SELECT RAISE(ABORT,'SYNTHETIC_COUNT_FAILURE'); END");
@@ -145,11 +162,11 @@ test('a failed actual POST rolls back its number, audit and stock, and an identi
 test('authorized history searches both serial and original reference, and bootstrap/stock report project the serial without rewriting saved movement references', async () => {
   const id = await ok(settlement(9)), saved = await document(id), originalMovement = await db.collection('stockMovements').findOne({ documentId: id });
   await db.collection('documents').updateOne({ id }, { $set: { settlementSequence: 765432 } }); await backfillStockSettlementSequences(db);
-  for (const q of ['765432', saved.number]) { const response = await historyGET(new Request(origin + '/api/history?resource=documents&q=' + encodeURIComponent(q), { headers: headers() })); assert.equal(response.status, 200); assert((await response.json()).rows.some(row => row.id === id)); }
-  const bootstrap = await bootstrapGET(new Request(origin + '/api/bootstrap', { headers: headers() })); assert.equal(bootstrap.status, 200); const data = await bootstrap.json(), movement = data.movements.find(row => row.documentId === id); assert.equal(movement.documentNumber, '765432'); assert.equal(movement.documentReference, saved.number);
-  const history = await historyGET(new Request(origin + '/api/history?resource=stockMovements', { headers: headers() })); assert.equal(history.status, 200); assert.equal((await history.json()).rows.find(row => row.documentId === id).documentNumber, '765432');
-  const response = await reportsGET(new Request(origin + '/api/reports?type=stock&allTime=true&unpaged=true', { headers: headers() })); assert.equal(response.status, 200); const report = await response.json(), reported = report.rows.find(row => row.documentId === id); assert.equal(reported.documentNumber, '765432'); assert.equal(reported.documentReference, saved.number); assert.equal(reported.movementType, 'adjustment');
-  assert.equal(displayStockMovementDocumentNumber(originalMovement, await document(id)), '765432'); assert.deepEqual(await db.collection('stockMovements').findOne({ documentId: id }), originalMovement);
+  for (const q of ['765432', saved.number, displayDocumentNumber(saved)]) { const response = await historyGET(new Request(origin + '/api/history?resource=documents&q=' + encodeURIComponent(q), { headers: headers() })); assert.equal(response.status, 200); assert((await response.json()).rows.some(row => row.id === id)); }
+  const bootstrap = await bootstrapGET(new Request(origin + '/api/bootstrap', { headers: headers() })); assert.equal(bootstrap.status, 200); const data = await bootstrap.json(), movement = data.movements.find(row => row.documentId === id); assert.equal(movement.documentNumber, displayDocumentNumber(saved)); assert.equal(movement.documentReference, saved.number);
+  const history = await historyGET(new Request(origin + '/api/history?resource=stockMovements', { headers: headers() })); assert.equal(history.status, 200); assert.equal((await history.json()).rows.find(row => row.documentId === id).documentNumber, displayDocumentNumber(saved));
+  const response = await reportsGET(new Request(origin + '/api/reports?type=stock&allTime=true&unpaged=true', { headers: headers() })); assert.equal(response.status, 200); const report = await response.json(), reported = report.rows.find(row => row.documentId === id); assert.equal(reported.documentNumber, displayDocumentNumber(saved)); assert.equal(reported.documentReference, saved.number); assert.equal(reported.movementType, 'adjustment');
+  assert.equal(displayStockMovementDocumentNumber(originalMovement, await document(id)), displayDocumentNumber(saved)); assert.deepEqual(await db.collection('stockMovements').findOne({ documentId: id }), originalMovement);
   const count = changes(db), anonymous = await historyGET(new Request(origin + '/api/history?resource=documents')); assert.equal(anonymous.status, 401); assert.equal(changes(db), count);
 });
 
@@ -165,7 +182,7 @@ test('actual POST opening-correction blocker identifies the later count by its s
   const before = await snapshot(), rejected = await post({ type: 'opening-stock-correction.void', documentId: correction.id });
   assert.equal(rejected.status, 409); assert.equal(rejected.body.code, 'OPENING_CORRECTION_BLOCKED'); assert.equal(rejected.body.blockers.length, 1);
   const blocker = rejected.body.blockers[0];
-  assert.deepEqual([blocker.documentId, blocker.documentNumber, blocker.documentReference, blocker.kind, blocker.status], [countId, '1', countDocument.number, 'adjustment', 'posted']);
+  assert.deepEqual([blocker.documentId, blocker.documentNumber, blocker.documentReference, blocker.kind, blocker.status], [countId, displayDocumentNumber(countDocument), countDocument.number, 'adjustment', 'posted']);
   assert.deepEqual(blocker.warehouses.map(row => [row.warehouseId, row.quantityDelta]), [['w', -5]]);
   assert.deepEqual(await snapshot(), before);
   await ok({ type: 'adjustment.void', documentId: countId }); await ok({ type: 'opening-stock-correction.void', documentId: correction.id });

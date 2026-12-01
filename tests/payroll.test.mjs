@@ -243,8 +243,24 @@ async function restore466(t, backup) {
   const { db } = await fixture(t);
   await db.transaction(session => restoreNativeBackup(db, decoded, session));
   const roundTrip = await createNativeBackup(db);
-  for (const name of ['documents', 'financialMovements', 'paymentAccounts', 'stockMovements', 'parties']) {
+  for (const name of ['financialMovements', 'paymentAccounts', 'stockMovements', 'parties']) {
     assert.deepEqual(roundTrip.collections[name], decoded.collections[name], name);
+  }
+  assert.equal(roundTrip.collections.documents.length, decoded.collections.documents.length);
+  const restoredDocuments = new Map(roundTrip.collections.documents.map(row => [row.id, row]));
+  for (const original of decoded.collections.documents) {
+    const restored = restoredDocuments.get(original.id);
+    assert(restored, original.id);
+    if (original.voucherSequence != null) {
+      assert.deepEqual(restored, original);
+    } else {
+      const { voucherPrefix, voucherSequence, ...historical } = restored;
+      if (original.kind.startsWith('employee-')) {
+        assert.match(voucherPrefix, /^W[APOC]$/);
+        assert(Number.isSafeInteger(voucherSequence) && voucherSequence > 0);
+      }
+      assert.deepEqual(historical, original);
+    }
   }
   const next = parseAndValidateBackup(stringifyBackup(roundTrip));
   await db.transaction(session => restoreNativeBackup(db, next, session));

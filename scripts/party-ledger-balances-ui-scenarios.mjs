@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { captureControlLayouts } from "./ui-control-bounds.mjs";
+import { displayDocumentNumber } from "../lib/document-sequences.ts";
 
 function workbook(bytes) {
   const data = Buffer.from(bytes), sheets = []; let offset = 0;
@@ -40,7 +41,6 @@ export async function runPartyLedgerBalancesScenarios({ cdp, origin, command, da
   const add = async (role, name) => role === "employee" ? command({ type: "employee.create", name, startDate: today, amount: 0, intervalMonths: 1, entitlement: "end" }) : command({ type: "party.create", partyType: role, name });
   const remember = async (id, party, before, change, after) => {
     const document = await database.collection("documents").findOne({ id }); assert(document);
-    const { displayDocumentNumber } = await import("../lib/document-sequences.ts");
     expected.set(id, { id, number: String(displayDocumentNumber(document)), party, before, change, after }); return id;
   };
   const opening = async (role, id, name, value) => remember(await command(role === "employee" ? { type: "employee-opening.post", employeeId: id, direction: value < 0 ? "payable" : "receivable", amount: Math.abs(value), occurredAt: yesterday, note: "رصيد قبل فترة الفحص" } : { type: "party-opening.post", partyId: id, direction: value > 0 ? "receivable" : "payable", amount: Math.abs(value), occurredAt: yesterday, note: "رصيد قبل فترة الفحص" }), name, 0, value, value);

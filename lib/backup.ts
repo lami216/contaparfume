@@ -10,6 +10,9 @@ import { ensurePerfumeSystemCategories } from "./perfume-system-categories.ts";
 import { repairLegacyPayrollResume, validatePayrollSnapshot, type PayrollEmployee } from "./payroll.ts";
 import { invoiceAmountNumber, resolveInvoiceLineTotal, sumInvoiceLineTotals } from "../app/invoice-line-amount.ts";
 import { validateOwnerSnapshot } from "./owners.ts";
+import { activityAuditCursor, activityForRestore, systemActivityAfter, validateActivityRecords } from "./activity.ts";
+import { assertInvoiceDateSnapshot } from "./invoice-dates.ts";
+import { validateVoucherNumberingSnapshot } from "./document-sequences.ts";
 
 export const BACKUP_SCHEMA_VERSION = 1;
 export const BACKUP_COLLECTIONS = ["owners", "employees", "parties", "warehouses", "products", "productCategories", "expenseCategories", "documents", "stockMovements", "financialMovements", "paymentAccounts", "recurringExpenses", "accountTransfers", "counters", "auditEvents", "appSettings", "users", "importMappings"] as const;
@@ -57,6 +60,9 @@ function repairBackupPayroll(backup: ContaBackup): ContaBackup {
 const nonempty = (v: unknown) => typeof v === "string" && v.length > 0;
 function unique(rows: Document[], field: string, label: string, optional = false) { const seen = new Set<string>(); for (const row of rows) { const v = row[field]; if (optional && !nonempty(v)) continue; if (!nonempty(v) || seen.has(v)) throw new Error(`${label} مكرر أو غير صالح`); seen.add(v); } return seen; }
 export function validateInvariants(b: ContaBackup) {
+  validateActivityRecords(b.collections.auditEvents);
+  validateVoucherNumberingSnapshot(b.collections.documents,b.collections.financialMovements);
+  for(const document of b.collections.documents)assertInvoiceDateSnapshot(document);
   validateOwnerSnapshot(b.collections.owners??[], b.collections.documents, b.collections.financialMovements, b.collections.stockMovements);
   validatePayrollSnapshot(b.collections.employees??[], b.collections.documents, b.collections.financialMovements, b.collections.auditEvents);
   const products=unique(b.collections.products,"id","معرف المنتج"),categories=unique(b.collections.productCategories??[],"id","معرف الفئة"),warehouses=new Set(b.collections.warehouses.map(w=>String(w._id??w.id))),accounts=unique(b.collections.paymentAccounts,"id","معرف الحساب");
@@ -132,10 +138,11 @@ export function validateInvariants(b: ContaBackup) {
 export async function restoreNativeBackup(db: Db, backup: ContaBackup, session: ClientSession) {
   const repaired = repairBackupPayroll(backup);
   validateInvariants(repaired);
+  const restoredActivity=activityForRestore(db,repaired.collections.auditEvents);
   for (const name of BACKUP_COLLECTIONS) {
     const collection = db.collection(name);
     await collection.deleteMany({}, { session });
-    const rows = repaired.collections[name] ?? [];
+    const rows = name === "auditEvents" ? restoredActivity : repaired.collections[name] ?? [];
     if (rows.length) await collection.insertMany(rows, { session, ordered: true });
   }
   if (repaired !== backup) {
@@ -153,8 +160,10 @@ export async function restoreNativeBackup(db: Db, backup: ContaBackup, session: 
   // untouched backup has passed reference validation, inside the restore transaction.
   await ensurePerfumeSystemCategories(db, session);
   await rebuildCounters(db, session);
+  const activityCursor=activityAuditCursor(db);
   recoverHistoricalStockData(db, { context: "native-restore" });
   recoverHistoricalSaleCosts(db, { context: "native-restore" });
+  systemActivityAfter(db,activityCursor);
   validateInvariants(await createNativeBackup(db));
 }
 export async function ensureLegacyCompatibility(db: Db, session?: ClientSession) {
@@ -164,5 +173,5 @@ export async function ensureLegacyCompatibility(db: Db, session?: ClientSession)
   for(const sale of sales)if(sale.businessDate&&Number.isSafeInteger(Number(sale.dailySequence))&&Number(sale.dailySequence)>0){const day=String(sale.businessDate),values=used.get(day)??new Set<number>();values.add(Number(sale.dailySequence));used.set(day,values)}
   for(const sale of sales)if(sale.businessDate&&!(Number.isSafeInteger(Number(sale.dailySequence))&&Number(sale.dailySequence)>0)){const day=String(sale.businessDate),values=used.get(day)??new Set<number>();let sequence=1;while(values.has(sequence))sequence++;values.add(sequence);used.set(day,values);await db.collection("documents").updateOne({_id:sale._id},{$set:{dailySequence:sequence}},{session})}
 }
-export async function rebuildCounters(db: Db, session?: ClientSession) { const products = await db.collection("products").find({}, { session, projection: { sku: 1 } }).toArray(); const max = products.reduce((n,p) => /^\d{1,9}$/.test(String(p.sku)) ? Math.max(n, Number(p.sku)) : n, 0); await db.collection<{_id:string;value:number;updatedAt?:Date}>("counters").updateOne({ _id: "productSequence" }, { $max: { value: max }, $set: { updatedAt: new Date() } }, { upsert: true, session }); await rebuildDocumentSequenceCounters(db); }
+export async function rebuildCounters(db: Db, session?: ClientSession) { const products = await db.collection("products").find({}, { session, projection: { sku: 1 } }).toArray(); const max = products.reduce((n,p) => /^\d{1,9}$/.test(String(p.sku)) ? Math.max(n, Number(p.sku)) : n, 0); await db.collection<{_id:string;value:number;updatedAt?:Date}>("counters").updateOne({ _id: "productSequence" }, { $max: { value: max }, $set: { updatedAt: new Date() } }, { upsert: true, session }); await rebuildDocumentSequenceCounters(db,session); }
 export async function finishRestore(db: Db) { await ensureDatabaseSchema(db); }

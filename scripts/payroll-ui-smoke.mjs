@@ -8,6 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { build } from "esbuild";
 import { inflateRawSync } from "node:zlib";
 import { assertControlBounds, captureControlLayouts } from "./ui-control-bounds.mjs";
+import { displayDocumentNumber } from "../lib/document-sequences.ts";
 
 if (process.env.CI !== "true" || process.env.GITHUB_ACTIONS !== "true" || process.platform !== "win32") {
   throw new Error("This smoke check runs only in GitHub Actions on Windows.");
@@ -93,6 +94,7 @@ async function main() {
   const { execute, POST } = await import("../app/api/command/route.ts");
   const { GET } = await import("../app/api/bootstrap/route.ts");
   const { GET: historyGET } = await import("../app/api/history/route.ts");
+  const { GET: activityGET } = await import("../app/api/activity/route.ts");
   const { GET: reportsGET } = await import("../app/api/reports/route.ts");
   const { GET: ownersGET } = await import("../app/api/owners/route.ts");
   const bootstrapCheck = await GET(new Request("http://127.0.0.1:3219/api/bootstrap"));
@@ -107,9 +109,10 @@ async function main() {
     import React,{useCallback,useEffect,useRef,useState} from "react";
     import{createRoot}from"react-dom/client";
     import EmployeesPage from "./app/employees-page";
+    import ActivityReport from "./app/activity-report";
     import OwnersPage from "./app/owners-page";
     import DecantInvoicesPage from "./app/decant-invoices-page";
-    import{Parties,PartyPage,Reports,Expenses,Pos,Purchases,Adjustment,Records,Banks,DocumentDetail}from"./app/conta-app";
+    import{Parties,PartyPage,Reports,Expenses,Pos,Purchases,Adjustment,Records,Banks,DocumentDetail,OutputChoiceDialog}from"./app/conta-app";
     import{LocaleProvider,useI18n}from"./app/i18n/provider";
     import{ConfirmationProvider,useAppConfirm}from"./app/app-confirm";
     import{requestEditorReplacement}from"./app/editor-replacement";
@@ -125,7 +128,7 @@ async function main() {
       useEffect(()=>{void refresh().catch(error=>{window.__smokeError=error.stack;console.error(error)})},[]);
       useEffect(()=>{window.__smokePerfumeNoteReady=view==="perfume-note"&&notePerfumeEditId===null},[view,notePerfumeEditId]);
       useEffect(()=>{
-        window.__smokeSetView=async next=>{if(!await prepare())return false;await refresh();setStatementPreviewId(null);setView(next);document.getElementById("root").className="app-shell section-"+(next.startsWith("bank-")?"banks":next==="perfume"||next==="perfume-note"?"decantInvoices":["party-ledger","expense-report","overview","stock-report","financial-report","sales-report"].includes(next)?"reports":next==="party-detail"?"customers":next==="sale"?"pos":next==="purchase"?"purchases":next);return true};
+        window.__smokeSetView=async next=>{if(!await prepare())return false;await refresh();setStatementPreviewId(null);setView(next);document.getElementById("root").className="app-shell section-"+(next.startsWith("bank-")?"banks":next==="perfume"||next==="perfume-note"?"decantInvoices":["party-ledger","expense-report","overview","stock-report","financial-report","sales-report","activity-report"].includes(next)?"reports":next==="party-detail"?"customers":next==="sale"?"pos":next==="purchase"?"purchases":next);return true};
         window.__smokeSetLocale=setLocale;
         window.__smokeOpenNoteDocument=async id=>{if(!await prepare())return false;await refresh();setStatementPreviewId(id);return true};
         window.__smokeEditPerfumeNote=async id=>{if(!await prepare())return false;await refresh();window.__smokePerfumeNoteReady=false;setNotePerfumeEditId(id);setView("perfume-note");document.getElementById("root").className="app-shell section-decantInvoices";return true};
@@ -149,6 +152,7 @@ async function main() {
       if(view==="bank-adjustment"||view==="bank-movements")return <Banks data={data} run={run} openDoc={id=>{window.__openedPayrollDocument=id;setStatementPreviewId(id)}} openSource={target=>{window.__openedReportSource=target}} tab={view==="bank-adjustment"?"adjustment":"movements"} sourceRequest={null} clearSourceRequest={()=>{}} registerEditorGuard={register} prepareEditorReplacement={prepare}/>;
       if(view==="financial-report")return <Reports data={data} openDoc={openDoc} openSource={target=>{window.__openedReportSource=target}} type="financial" sourceRequest={null} clearSourceRequest={()=>{}}/>;
       if(view==="owners")return <OwnersPage data={data} run={run} openDoc={openDoc} sourceId={null} clearSource={()=>{}} registerEditorGuard={register}/>;
+      if(view==="activity-report")return <ActivityReport canExport openDocument={openDoc} outputDialog={props=><OutputChoiceDialog {...props}/>}/>;
       if(view==="sales-report")return <Reports data={data} openDoc={openDoc} openSource={target=>{window.__openedReportSource=target}} type="sales" sourceRequest={null} clearSourceRequest={()=>{}}/>;
       if(view==="customers"||view==="suppliers"||view==="traders")return <Parties key={view} partyType={view==="customers"?"customer":view==="traders"?"trader":"supplier"} data={data} run={run} openParty={party=>{window.__openedParty=party.id;setSelectedPartyId(party.id);setView("party-detail")}} canEdit canDelete registerEditorGuard={register} prepareEditorReplacement={prepare}/>;
       if(view==="party-detail"){const party=data.parties.find(row=>row.id===selectedPartyId);return party?<PartyPage key={party.id} party={party} data={data} run={run} openDoc={openDoc} editRequest={null} clearEditRequest={()=>{}} registerEditorGuard={register} prepareEditorReplacement={prepare}/>:<p>Missing synthetic party</p>}
@@ -167,7 +171,7 @@ async function main() {
   const bundled = await build({
     absWorkingDir: source, stdin: { contents: entry, resolveDir: source, loader: "tsx" },
     bundle: true, platform: "browser", format: "iife", write: false, jsx: "automatic",
-    plugins:[{name:"ci-only-component-exports",setup(builder){builder.onLoad({filter:/[\\/]app[\\/]conta-app\.tsx$/},args=>({contents:fs.readFileSync(args.path,"utf8")+"\nexport { Parties, PartyPage, Reports, Expenses, Pos, Purchases, Adjustment, Records, Banks, DocumentDetail };\n",loader:"tsx",resolveDir:path.dirname(args.path)}))}}],
+    plugins:[{name:"ci-only-component-exports",setup(builder){builder.onLoad({filter:/[\\/]app[\\/]conta-app\.tsx$/},args=>({contents:fs.readFileSync(args.path,"utf8")+"\nexport { Parties, PartyPage, Reports, Expenses, Pos, Purchases, Adjustment, Records, Banks, DocumentDetail, OutputChoiceDialog };\n",loader:"tsx",resolveDir:path.dirname(args.path)}))}}],
     define: { "process.env.NODE_ENV": JSON.stringify("production") },
   });
   const script = bundled.outputFiles[0].contents;
@@ -197,6 +201,7 @@ async function main() {
         ...(request.method === "POST" ? { body: Buffer.concat(chunks) } : {}),
       });
       const value = request.url === "/api/bootstrap" ? await GET(webRequest) :
+        request.url.startsWith("/api/activity?") ? await activityGET(webRequest) :
         request.url.startsWith("/api/history?") ? await historyGET(webRequest) :
         request.url.startsWith("/api/reports?") ? await reportsGET(webRequest) :
         request.url === "/api/owners" ? await ownersGET(webRequest) :
@@ -322,12 +327,12 @@ async function main() {
   await until(()=>cdp.evaluate('document.documentElement.lang==="ar"'),"Arabic worker actions restored");
   result.checkpoints.push("Actual UI deposit30 increases cash and worker balance");
   await fill("المبلغ", 7);
-  await cdp.evaluate("window.__payrollUi.action(" + JSON.stringify(deposit.number) + ',"تعديل")');
+  await cdp.evaluate("window.__payrollUi.action(" + JSON.stringify(displayDocumentNumber(deposit)) + ',"تعديل")');
   await until(() => cdp.evaluate('Boolean(document.querySelector(".app-confirm-dialog"))'), "unsaved editor confirmation");
   await cdp.evaluate('document.querySelector(".app-confirm-actions button:last-child").click()');
   assert.equal(await cdp.evaluate('document.querySelector(".employee-payment-panel input[type=number]").value'), "7");
   await expectState(-20, 880);
-  await cdp.evaluate("window.__payrollUi.action(" + JSON.stringify(deposit.number) + ',"تعديل")');
+  await cdp.evaluate("window.__payrollUi.action(" + JSON.stringify(displayDocumentNumber(deposit)) + ',"تعديل")');
   await until(() => cdp.evaluate('Boolean(document.querySelector(".app-confirm-dialog"))'), "confirmed editor replacement");
   await cdp.evaluate('document.querySelector(".app-confirm-actions button").click()');
   await until(() => cdp.evaluate('document.querySelector(".employee-payment-panel select")?.value==="deposit"'), "deposit edit direction");
@@ -344,7 +349,7 @@ async function main() {
   assert.equal(edit.revision, 1);
   result.checkpoints.push("History edits the deposit in place with its saved direction and exact cash delta");
   for (const [document, balance, cash] of [[edit, -50, 850], [withdrawal, 100, 1000]]) {
-    await cdp.evaluate("window.__payrollUi.action(" + JSON.stringify(document.number) + ',"إلغاء السند")');
+    await cdp.evaluate("window.__payrollUi.action(" + JSON.stringify(displayDocumentNumber(document)) + ',"إلغاء السند")');
     await until(() => cdp.evaluate('Boolean(document.querySelector(".app-confirm-dialog"))'), "void confirmation");
     await cdp.evaluate('document.querySelector(".app-confirm-actions button").click()');
     await expectState(balance, cash);
@@ -416,6 +421,9 @@ async function main() {
   result.checkpoints.push(...result.partyLedgerBalances.checkpoints);
   const {runTraderScenarios}=await import("./trader-ui-scenarios.mjs");
   result.traders=await runTraderScenarios({cdp,origin:base,command,database,screenshot});
+
+  const {runInvoiceActivityScenarios}=await import("./invoice-activity-ui-scenarios.mjs");
+  result.invoiceActivity=await runInvoiceActivityScenarios({cdp,origin:base,command,database,screenshot,perfumeSettlements:result.perfumeSettlements});
   result.checkpoints.push(...result.traders.checkpoints);
   assert.deepEqual(cdp.errors, []);
   result.status = "passed";
@@ -544,7 +552,6 @@ async function runDocumentNotesMatrix({cdp,command,database,screenshot,extras=[]
   const until=async(check,label)=>{const end=Date.now()+25000;while(Date.now()<end){if(await check())return;await new Promise(resolve=>setTimeout(resolve,50))}throw Error("Timed out waiting for "+label)};
   const click=selector=>evaluate('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');if(!e||e.disabled)throw Error("Unavailable note control");e.click()})()');
   const fill=(selector,value)=>evaluate('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');if(!e)throw Error("Missing note control");const p=e.tagName==="SELECT"?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}))})()');
-  const {displayDocumentNumber}=await import("../lib/document-sequences.ts");
   const today=new Date().toISOString().slice(0,10),bootstrap=await (await fetch("http://127.0.0.1:"+server.address().port+"/api/bootstrap")).json();
   const warehouse=bootstrap.warehouses.find(row=>row.isSalesDefault&&!row.isArchived);assert(warehouse);
   const accountId=await command({type:"payment-account.create",name:"حساب مصفوفة ملاحظات السندات",openingBalance:2000});

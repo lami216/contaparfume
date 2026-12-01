@@ -63,9 +63,14 @@ test('legacy noon timestamps are preserved literally, never guessed, and survive
   const unchanged = await document(legacyId); assert.equal(unchanged.occurredAt, '2026-08-01T12:00:00Z'); assert.equal(Object.hasOwn(unchanged, 'createdAt'), false); assert.equal(Object.hasOwn(unchanged, 'recordedAt'), false); assert.equal(unchanged.recurringId, 'synthetic-old-template');
   await ok(update(legacyId, { occurredAt: '2026-08-03', title: unchanged.title })); assert.equal((await document(legacyId)).occurredAt, '2026-08-03T12:00:00Z');
   const saved = backup.parseAndValidateBackup(backup.stringifyBackup(await backup.createNativeBackup(db)));
-  const restoredCollections = ['documents', 'paymentAccounts', 'financialMovements', 'auditEvents', 'products', 'stockMovements', 'parties'], before = await Promise.all(restoredCollections.map(rows));
+  const restoredCollections = ['documents', 'paymentAccounts', 'financialMovements', 'products', 'stockMovements', 'parties'], before = await Promise.all(restoredCollections.map(rows));
+  const isActivity=event=>event.action==='activity.operation'&&event.activityVersion===1,proofs=(await rows('auditEvents')).filter(event=>!isActivity(event));
   await ok(update(newId, { occurredAt: '2026-08-04', amount: 35 }));
+  const retained=(await rows('auditEvents')).filter(isActivity).sort((left,right)=>left.sequence-right.sequence);
   await db.transaction(session => backup.restoreNativeBackup(db, saved, session)); assert.deepEqual(await Promise.all(restoredCollections.map(rows)), before);
+  const audits=await rows('auditEvents');assert.deepEqual(audits.filter(event=>!isActivity(event)),proofs,'Legacy/domain proofs remain byte-for-byte equivalent');
+  assert.deepEqual(audits.filter(isActivity).sort((left,right)=>left.sequence-right.sequence),retained,'The direct restore preserves successful operations without inventing an HTTP restore event');
+  assert(retained.some(event=>event.operation==='expense.update'&&event.entityId===newId&&event.changes.some(change=>change.entityType==='document'&&change.after?.total===35)));
   assert.equal((await report('2026-08-02')).summary.total, 25); assert.equal((await report('2026-08-03')).summary.total, 100);
   const restored = await document(newId); await ok(update(newId, { occurredAt: '2026-08-02', amount: 25 })); assert.equal((await document(newId)).occurredAt, restored.occurredAt); assert.equal((await document(newId)).recordedAt, restored.recordedAt);
 });

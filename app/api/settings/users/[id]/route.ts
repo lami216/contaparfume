@@ -2,6 +2,7 @@ import { requireValidLicense } from "../../../../../lib/license.ts";
 import { CAPABILITIES, hashPassword, normalizeUsername, requireCapability, sessionFromRequest, validSameOrigin } from "../../../../../lib/auth.ts";
 import { expandPermissionDependencies } from "../../../../../lib/permission-dependencies.ts";
 import { getDatabase } from "../../../../../lib/sqlite.ts";
+import { activityMutation, requestActivityActor } from "../../../../../lib/activity.ts";
 
 const permissions=(value:unknown)=>{const valid=Array.isArray(value)?[...new Set(value.filter(item=>typeof item==="string"&&CAPABILITIES.includes(item as typeof CAPABILITIES[number])))]:[];return expandPermissionDependencies(valid).filter(item=>CAPABILITIES.includes(item as typeof CAPABILITIES[number]))};
 const safe=(user:Record<string,unknown>)=>({id:String(user.id),username:String(user.username),name:String(user.name??user.username),isActive:user.isActive===true,permissions:user.owner===true?[...CAPABILITIES]:permissions(user.permissions),owner:user.owner===true,createdAt:user.createdAt,updatedAt:user.updatedAt});
@@ -26,7 +27,7 @@ export async function PUT(request:Request,context:{params:Promise<{id:string}>})
   if(String(body.password??""))update.passwordHash=hashPassword(String(body.password));
   const users=await db.collection("users").find().toArray(),projected=users.map(candidate=>String(candidate.id)===id?{...candidate,...update}:candidate);
   if(projected.length&&!projected.some(activeManager))return Response.json({error:"يجب أن يبقى مستخدم مفعل واحد على الأقل لديه صلاحية إدارة المستخدمين."},{status:409});
-  await db.collection("users").updateOne({id},{$set:update});
+  await activityMutation(db,"users.update",{id,passwordChanged:Boolean(update.passwordHash)},await requestActivityActor(request),async()=>{await db.collection("users").updateOne({id},{$set:update});return id;});
   const self=currentUser(request,id),logoutRequired=self&&(!isActive||(!isOwner&&!userPermissions.includes("settings.users.manage")));
   return Response.json({user:safe({...user,...update}),logoutRequired});
  }catch(error){return Response.json({error:error instanceof Error?error.message:"بيانات المستخدم غير صالحة"},{status:400})}
@@ -42,6 +43,6 @@ export async function DELETE(request:Request,context:{params:Promise<{id:string}
  const users=await db.collection("users").find().toArray(),remaining=users.filter(candidate=>String(candidate.id)!==id);
  if(remaining.length&&!remaining.some(activeManager))return Response.json({error:"لا يمكن حذف آخر مستخدم مفعل يملك صلاحية إدارة المستخدمين."},{status:409});
  const logoutRequired=currentUser(request,id);
- await db.collection("users").deleteOne({id});
+ await activityMutation(db,"users.delete",{id},await requestActivityActor(request),async()=>{await db.collection("users").deleteOne({id});return id;});
  return Response.json({deleted:true,id,logoutRequired});
 }

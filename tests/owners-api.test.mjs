@@ -131,6 +131,6 @@ test('native round-trip preserves owner draws, reversals and notes; old backups 
 test('schema v10 upgrades existing v9 data without touching balances and repeats without data writes',async()=>{
   const before=(await backup.createNativeBackup(db)).collections;
   db.native.exec('DROP TABLE owners; DROP INDEX IF EXISTS owner_expenses_time_idx; DELETE FROM schema_migrations WHERE version>=10;');
-  sqlite.ensureDatabaseSchema(db);assert.equal(db.native.prepare('SELECT max(version) version FROM schema_migrations').get().version,10);assert.deepEqual((await backup.createNativeBackup(db)).collections,before);
+  sqlite.ensureDatabaseSchema(db);assert.equal(db.native.prepare('SELECT max(version) version FROM schema_migrations').get().version,11);assert.deepEqual((await backup.createNativeBackup(db)).collections,before);
   const writes=db.native.prepare('SELECT total_changes() n').get().n;sqlite.ensureDatabaseSchema(db);assert.equal(db.native.prepare('SELECT total_changes() n').get().n,writes);
 });

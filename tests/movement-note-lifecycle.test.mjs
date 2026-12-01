@@ -181,14 +181,18 @@ test('native backup and actual restore preserve retained, cleared and historical
   assert.equal(expected.collections.documents.find(row => row.id === withdrawal).note, statement);
   assert.equal(expected.collections.documents.find(row => row.id === party).note, null);
   assert.equal(expected.collections.documents.find(row => row.id === legacy).note, 'Legacy source kept after cancellation');
-  await ok(adjustment('deposit', { amount: 50, note: 'Temporary change excluded by restore' }));
+  const temporaryId=await ok(adjustment('deposit', { amount: 50, note: 'Temporary change excluded by restore' }));
+  const isActivity=event=>event.action==='activity.operation'&&event.activityVersion===1,retained=(await rows('auditEvents')).filter(isActivity).sort((left,right)=>left.sequence-right.sequence);
   const restored = await restorePOST(new Request(origin + '/api/settings/restore', { method: 'POST', headers: headers(), body: file }));
   const result = await restored.json(); assert.equal(restored.status, 200, JSON.stringify(result)); assert.equal(result.sessionReset, true);
   const actual = await backup.createNativeBackup(db);
   // Receipts and refreshed counters/system-category metadata are deliberately
   // outside this source comparison. Every financial source is compared in full.
-  for (const name of ['documents', 'financialMovements', 'paymentAccounts', 'parties', 'accountTransfers', 'auditEvents', 'products', 'stockMovements']) {
+  for (const name of ['documents', 'financialMovements', 'paymentAccounts', 'parties', 'accountTransfers', 'products', 'stockMovements']) {
     assert(backup.BACKUP_COLLECTIONS.includes(name)); assert.deepEqual(actual.collections[name], expected.collections[name], name);
   }
+  assert.deepEqual(actual.collections.auditEvents.filter(event=>!isActivity(event)),expected.collections.auditEvents.filter(event=>!isActivity(event)),'All domain proof events restore exactly');
+  const events=actual.collections.auditEvents.filter(isActivity).sort((left,right)=>left.sequence-right.sequence);assert.deepEqual(events.slice(0,-1),retained);assert.equal(events.length,retained.length+1);assert.equal(events.at(-1).operation,'backup.restore');assert.equal(events.at(-1).actor.id,'owner');assert.equal(events.at(-1).changes[0].after.createdAt,expected.createdAt);
+  assert(events.some(event=>event.operation==='backup.export'));assert(events.some(event=>event.entityId===temporaryId&&event.operation==='account-adjustment.post'));assert.equal(actual.collections.documents.some(row=>row.id===temporaryId),false,'Restoring the source does not erase the fact that the later operation happened');
   assert.deepEqual(await moneyState(), balances); await assertNotes(withdrawal, statement); await assertNotes(transferId, statement, 2); await assertNotes(party, null);
 });

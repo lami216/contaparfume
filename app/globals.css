@@ -2332,7 +2332,7 @@ input, select, .combobox-trigger { border-color: #9faab8; }
 @media (max-width:1099px) { .party-detail { overflow:auto; grid-template-rows:auto auto auto; } .party-detail-top { grid-template-columns:1fr; } }
 
 /* Focused invoice editor, quick-customer and banking controls. */
-.invoice-editor-toolbar { display:flex; align-items:center; min-width:0; min-height:34px; padding-bottom:4px; border-bottom:1px solid var(--border); font-size:10px; }
+.invoice-editor-toolbar { display:flex; flex-wrap:wrap; row-gap:5px; align-items:center; min-width:0; min-height:34px; padding-bottom:4px; border-bottom:1px solid var(--border); font-size:10px; }
 .invoice-toolbar-main, .invoice-toolbar-modes { display:flex; align-items:center; gap:5px; }
 .invoice-toolbar-modes { margin-inline-start:14px; }
 .invoice-toolbar-scanner { display:flex; align-items:center; margin-inline-start:18px; }
@@ -3052,3 +3052,47 @@ html[dir="rtl"] .name-cell:has(> .product-name-hover) {
 .movement-statement-cell{min-width:140px;max-width:300px;white-space:pre-wrap!important;overflow-wrap:anywhere;word-break:break-word;text-align:start}
 .movement-statement-note{display:block;max-width:100%;margin-top:3px;font-size:.72rem;color:#617687;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;text-align:start}
 .report-table td[data-column="description"]{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;text-align:start}
+
+.invoice-accounting-date { display:inline-flex; align-items:center; flex-wrap:wrap; gap:5px; padding-inline-start:8px; margin-inline-start:auto; font-size:11px; white-space:nowrap; }
+.invoice-accounting-date input { width:122px; max-width:100%; height:30px; min-height:30px; padding:3px 5px; font-size:11px; }
+
+.activity-workspace { grid-template-rows:auto minmax(0,1fr) auto; }
+.activity-workspace > .erp-fieldset { min-width:0; }
+.activity-filters { display:flex; flex-wrap:wrap; align-items:end; gap:7px; padding:5px 7px; }
+.activity-filters label { display:grid; gap:3px; min-width:0; font-size:11px; font-weight:700; }
+.activity-filters input, .activity-filters select { height:34px; min-height:34px; max-width:160px; min-width:100px; font-size:12px; padding:3px 6px; }
+.activity-filters .activity-search { flex:1 1 140px; max-width:250px; }
+.activity-filters .activity-search input { width:100%; max-width:none; }
+.activity-filter-actions { display:flex; align-items:center; flex-wrap:wrap; gap:4px; }
+.activity-filter-actions button { min-height:34px; padding:3px 8px; font-size:12px; }
+.activity-filter-actions svg { width:14px; height:14px; }
+.activity-results { display:grid; grid-template-rows:auto minmax(0,1fr) auto; min-height:0; }
+.activity-results .error { grid-row:1; }
+.activity-results > .erp-table-wrap { grid-row:2; height:100%; min-height:0; }
+.activity-results .report-pagination { grid-row:3; }
+.activity-table { min-width:615px; width:100%; table-layout:fixed; }
+.activity-table th:first-child { width:19%; }
+.activity-table th:nth-child(2) { width:20%; }
+.activity-table th:nth-child(3) { width:10%; }
+.activity-table th:nth-child(4) { width:14%; }
+.activity-results .activity-table th:last-child { width:12%; }
+.activity-table td { white-space:normal; overflow-wrap:anywhere; }
+.activity-table td .soft { font-size:11px; padding:3px 5px; min-height:26px; }
+.activity-empty, .activity-legacy-note { color:var(--text-muted); padding:7px; margin:0; }
+.activity-detail { width:min(790px,94vw); max-height:84vh; overflow:auto; color:var(--text); }
+.activity-detail::backdrop { background:#1a2b3270; }
+.activity-detail-heading { display:flex; align-items:start; justify-content:space-between; gap:8px; margin-block-end:8px; }
+.activity-detail-heading > div { min-width:0; overflow-wrap:anywhere; }
+.activity-detail-heading > button { flex-shrink:0; }
+.activity-detail-heading h2, .activity-detail-heading p { margin:0 0 5px; }
+.activity-changes { table-layout:fixed; width:100%; }
+.activity-changes td, .activity-changes tbody th { white-space:pre-wrap; overflow-wrap:anywhere; }
+.activity-changes tbody th { background:#f5f7f8; color:inherit; }
+.activity-detail > button { margin-block-start:8px; }
+@media (max-width:720px) {
+  .activity-workspace { overflow:auto; grid-template-rows:auto minmax(250px,1fr) auto; }
+  .activity-filters { align-items:end; }
+}
+@media print {
+  .report-print-portal .activity-table { min-width:0; font-size:9px; }
+}

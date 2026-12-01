@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 import { SqliteDatabase, ensureDatabaseSchema } from '../lib/sqlite.ts';
 import { postPartyOpening, updatePartyOpening, voidPartyOpening } from '../lib/party-opening.ts';
 import { execute } from '../app/api/command/route.ts';
+import { voucherCounterId, voucherDisplayNumber } from '../lib/document-sequences.ts';
 import { createNativeBackup, parseAndValidateBackup, restoreNativeBackup } from '../lib/backup.ts';
 
 async function fixture(t, extra = {}) {
@@ -38,7 +39,9 @@ test('opening directions apply independently to customer and supplier without ca
     assert.equal(doc.partyOpeningAppliedDelta, contribution);
     assert.equal(doc.occurredAt, '2026-07-01T12:00:00.000Z');
     assert.deepEqual([doc.paymentMethod, doc.cashAmount, doc.paidTotal, doc.dueTotal, doc.lines], [null, 0, 0, 0, []]);
-    for (const name of ['financialMovements', 'stockMovements', 'products', 'paymentAccounts', 'counters']) assert.deepEqual(after[name], before[name]);
+    for (const name of ['financialMovements', 'stockMovements', 'products', 'paymentAccounts']) assert.deepEqual(after[name], before[name]);
+    assert.deepEqual(after.counters.filter(row => row._id !== voucherCounterId('PO')), before.counters);
+    assert.equal(voucherDisplayNumber(doc), 'PO1');
     assert.equal(after.auditEvents.length, before.auditEvents.length + 1);
     const audit = after.auditEvents.at(-1);
     assert.equal(audit.beforeDocument, null);

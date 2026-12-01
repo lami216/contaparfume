@@ -208,13 +208,17 @@ test('legacy allocation-bound wages still enforce earned limits and negative cas
   const file = await response.text(), expected = backup.parseAndValidateBackup(file);
   assert.equal(expected.schemaVersion, 1); assert.equal(expected.collections.paymentAccounts.find(row => row.id === 'cash').balance, -60);
   await ok(update(id, 1, { amount: 80 })); assert.equal((await account()).balance, -80);
+  const isActivity=event=>event.action==='activity.operation'&&event.activityVersion===1,retained=(await rows('auditEvents')).filter(isActivity).sort((left,right)=>left.sequence-right.sequence);
   const restored = await restore(file); assert.equal(restored.status, 200, JSON.stringify(restored)); assert.equal(restored.body.sessionReset, true);
   const actual = await backup.createNativeBackup(db);
   // Receipts are intentionally cleared on restore; they are not backup collections.
   // Restore also refreshes counters/system-category metadata, unrelated to this cash ledger.
-  for (const name of ['employees', 'documents', 'financialMovements', 'paymentAccounts', 'auditEvents', 'products', 'stockMovements', 'parties']) {
+  for (const name of ['employees', 'documents', 'financialMovements', 'paymentAccounts', 'products', 'stockMovements', 'parties']) {
     assert(backup.BACKUP_COLLECTIONS.includes(name)); assert.deepEqual(actual.collections[name], expected.collections[name], name);
   }
+  assert.deepEqual(actual.collections.auditEvents.filter(event=>!isActivity(event)),expected.collections.auditEvents.filter(event=>!isActivity(event)),'Allocation and payroll proof events restore exactly');
+  const events=actual.collections.auditEvents.filter(isActivity).sort((left,right)=>left.sequence-right.sequence);assert.deepEqual(events.slice(0,-1),retained);assert.equal(events.length,retained.length+1);assert.equal(events.at(-1).operation,'backup.restore');assert.equal(events.at(-1).actor.id,'owner');assert.equal(events.at(-1).changes[0].after.createdAt,expected.createdAt);
+  assert(events.some(event=>event.operation==='backup.export'));assert(events.some(event=>event.operation==='employee-payment.update'&&event.entityId===id&&event.changes.some(change=>change.entityType==='document'&&change.after?.total===80)),'The undone later amount remains visible only in activity history');
   assert.deepEqual([(await account()).balance, (await employee(employeeId)).balance], [-60, 40]);
   const overview = await report('overview'); assert.deepEqual([overview.summary.currentAccountsBalance, overview.summary.expenses, overview.summary.workersPaid, overview.summary.ownerAvailableProfit], [-60, 60, 60, -100]);
   const damaged = JSON.parse(file); damaged.collections.financialMovements.find(row => row.type === 'employee-payment' && row.status === 'posted').amount = -60;
