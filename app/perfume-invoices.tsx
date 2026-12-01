@@ -398,7 +398,7 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
           <div className="erp-table-wrap invoice-preview-list">
             <table className="erp-table invoice-table" aria-label={tr("فاتورة التقسيمات")}>
               <colgroup><col style={{width:"30%"}}/><col style={{width:"16%"}}/><col style={{width:"10%"}}/><col style={{width:"16%"}}/><col style={{width:"20%"}}/><col style={{width:"8%"}}/></colgroup>
-              <thead><tr><th>{tr("الاسم")}</th><th>{tr("الزجاجة")}</th><th>{tr("العدد")}</th><th>{tr("السعر")}</th><th>{tr("المجموع")}</th><th>{tr("حذف")}</th></tr></thead>
+              <thead><tr><th>{tr("الاسم")}</th><th>{tr("الزجاجة")}</th><th>{tr("الكمية")}</th><th>{tr("السعر")}</th><th>{tr("المجموع")}</th><th title={tr("حذف")}>{tr("invoice.deleteColumn")}</th></tr></thead>
               <tbody>{lines.length === 0 ? <tr className="invoice-empty-row"><td colSpan={6}>{tr("الفاتورة فارغة")}</td></tr> : lines.map(line => {
                 const product = saleProducts.find(item => item.id === line.productId);
                 const isDecant = product?.perfumeForm === "decant";
@@ -552,7 +552,7 @@ export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, 
           <div className="erp-table-wrap invoice-preview-list">
             <table className="erp-table invoice-table" aria-label={tr("فاتورة شراء زجاج التقسيمات")}>
               <colgroup><col style={{width:"38%"}}/><col style={{width:"14%"}}/><col style={{width:"17%"}}/><col style={{width:"19%"}}/><col style={{width:"12%"}}/></colgroup>
-              <thead><tr><th>{tr("الاسم")}</th><th>{tr("الكمية")}</th><th>{tr("سعر الشراء")}</th><th>{tr("المجموع")}</th><th>{tr("حذف")}</th></tr></thead>
+              <thead><tr><th>{tr("الاسم")}</th><th>{tr("الكمية")}</th><th>{tr("سعر الشراء")}</th><th>{tr("المجموع")}</th><th title={tr("حذف")}>{tr("invoice.deleteColumn")}</th></tr></thead>
               <tbody>{lines.length === 0 ? <tr className="invoice-empty-row"><td colSpan={5}>{tr("الفاتورة فارغة")}</td></tr> : lines.map(line => {
                 const product = bottles.find(item => item.id === line.productId)!;
                 return <tr key={line.key}>

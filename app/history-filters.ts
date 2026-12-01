@@ -65,7 +65,8 @@ export function sortDocumentsBySequence(documents: DocumentRecord[]) {
 
 export function filterDocumentsByDate(documents: DocumentRecord[], from: string, to: string, allTime: boolean) {
   const filtered = allTime ? documents : documents.filter(document => {
-    const day = document.kind === "sale" || document.kind === "purchase"
+    const hasAccountingDay = document.invoiceDateVersion === 1 && (document.kind === "sale" || document.kind === "purchase");
+    const day = hasAccountingDay
       ? invoiceEffectiveDay(document)
       : document.businessDate ?? localBusinessDay(document.occurredAt);
     return (!from || day >= from) && (!to || day <= to);

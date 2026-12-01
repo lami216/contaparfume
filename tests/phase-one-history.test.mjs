@@ -16,6 +16,29 @@ test("all-time ignores dates and a subsequent date-mode filter applies immediate
   assert.deepEqual(filterDocumentsByDate(docs, "2020-01-01", "2020-01-01", false).map(item => item.id), ["old"]);
 });
 
+test("invoice history keeps legacy local days and uses the chosen day for new ordinary invoices", () => {
+  const previousTimezone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    const occurredAt = "2026-12-02T01:30:00.000Z";
+    const docs = [
+      { id: "old-sale", kind: "sale", occurredAt },
+      { id: "old-purchase", kind: "purchase", occurredAt },
+      { id: "stored-day", kind: "sale", occurredAt, businessDate: "2026-11-30" },
+      { id: "chosen-day", kind: "purchase", occurredAt, businessDate: "2026-11-29", invoiceDateVersion: 1 },
+      { id: "decant", kind: "decant-sale", occurredAt },
+    ];
+    const on = day => filterDocumentsByDate(docs, day, day, false).map(item => item.id);
+    assert.deepEqual(on("2026-12-01"), ["old-sale", "old-purchase", "decant"]);
+    assert.deepEqual(on("2026-12-02"), []);
+    assert.deepEqual(on("2026-11-30"), ["stored-day"]);
+    assert.deepEqual(on("2026-11-29"), ["chosen-day"]);
+  } finally {
+    if (previousTimezone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTimezone;
+  }
+});
+
 test("invoice history has no 100-row cap and orders numeric sequences newest-first", () => {
   const docs = Array.from({ length: 125 }, (_, index) => document(String(index), index + 1, "2026-08-27"));
   const ordered = sortDocumentsBySequence([...docs, document("legacy-a", undefined, "2026-08-27"), document("legacy-b", undefined, "2026-08-27")]);

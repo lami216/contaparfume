@@ -15,7 +15,7 @@ const fields: Record<string, string[]> = {
   party: ["id","name","phone","partyType","receivable","payable","net","isArchived","revision"],
   employee: ["id","name","phone","startDate","accountStartDate","balance","isArchived","isDeleted","deletedAt","revision"],
   warehouse: ["id","name","isSalesDefault","isArchived","revision"],
-  "payment-account": ["id","code","name","balance","openingBalance","isActive","isArchived","allowNegativeBalance","revision"],
+  "payment-account": ["id","code","name","color","balance","openingBalance","isActive","isArchived","allowNegativeBalance","revision"],
   "expense-category": ["id","name","kind","isArchived","revision"],
   "product-category": ["id","name","isArchived","revision"],
   user: ["id","username","name","isActive","owner","permissions","createdAt","updatedAt","passwordChanged"],

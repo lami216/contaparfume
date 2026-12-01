@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { compareTableValues, sortTableRows } from "../app/table-sorting.tsx";
+import { invoiceDateSortValue, invoiceHistoryDisplayDay } from "../app/invoice-date-display.ts";
+import { localBusinessDay } from "../app/history-filters.ts";
 
 const values = (input, type, direction = "asc", locale) => sortTableRows(
   input.map((value, index) => ({ id: index, value })),
@@ -39,6 +41,17 @@ test("dates use timestamps and invalid dates never leak NaN", () => {
   assert.deepEqual(values(input, "date"), [input[1], input[2], input[0]]);
   assert.deepEqual(values(input, "date", "desc"), [input[0], input[2], input[1]]);
   assert.ok(Number.isFinite(compareTableValues("invalid-date-2", "invalid-date-10", "date", "asc")));
+});
+
+test("invoice history filters and date sorting use the accounting day while retaining the recorded clock", () => {
+  const backdated = { kind: "sale", invoiceDateVersion: 1, businessDate: "2026-11-15", occurredAt: "2026-12-01T21:27:03.000Z" };
+  const later = { kind: "purchase", invoiceDateVersion: 1, businessDate: "2026-11-19", occurredAt: "2026-11-19T12:00:00.000Z" };
+  const legacy = { kind: "sale", occurredAt: "2026-11-17T12:00:00.000Z" };
+  assert.equal(invoiceHistoryDisplayDay(backdated), "2026-11-15");
+  assert.equal(invoiceHistoryDisplayDay(legacy), localBusinessDay(legacy.occurredAt));
+  assert.equal(new Date(invoiceDateSortValue(backdated)).getHours(), new Date(backdated.occurredAt).getHours());
+  const columns = [{ key: "date", type: "date", get: invoiceDateSortValue }];
+  assert.deepEqual(sortTableRows([later, backdated, legacy], { key: "date", direction: "asc" }, columns), [backdated, legacy, later]);
 });
 
 test("null and empty values are stable and always sort after real values", () => {

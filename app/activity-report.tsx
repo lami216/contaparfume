@@ -8,6 +8,7 @@ import { readApiResponse } from "./api-response";
 import { documentKindLabel, type DocumentKind } from "./domain";
 import { localBusinessDay } from "./history-filters";
 import { translateApiError } from "./i18n/api-errors";
+import { formatAccountingMoney, formatAccountingNumber } from "./i18n/formatting";
 import { useI18n } from "./i18n/provider";
 import type { MessageKey } from "./i18n/messages";
 import { printPreparedReport, saveExcelFile, savePreparedReportPdf } from "./printing";
@@ -23,7 +24,7 @@ type Props = {
 const entityLabels: Record<ActivityEntityType, MessageKey> = {
   document: "المستند", product: "المنتج", "product-category": "activity.productCategory", party: "الطرف", employee: "عامل",
   owner: "owners.title", warehouse: "المخزن", "payment-account": "وسيلة الدفع", "expense-category": "فئة المصروف",
-  user: "activity.actor", settings: "الإعدادات", backup: "النسخ الاحتياطي",
+  user: "activity.userAccount", settings: "الإعدادات", backup: "النسخ الاحتياطي",
   import: "activity.import", session: "activity.session",
 };
 const actionLabels: Record<string, MessageKey> = {
@@ -37,7 +38,7 @@ const groupLabels: Record<string, MessageKey> = {
   "party-opening": "رصيد بداية الديون", "employee-opening": "رصيد بداية عامل",
   "employee-payment": "حركة حساب عامل", employee: "عامل", "expense-category": "فئة المصروف",
   adjustment: "تصحيح مخزون", transfer: "تحويل", product: "المنتج", party: "الطرف",
-  trader: "تاجر", warehouse: "المخزن", "payment-account": "وسيلة الدفع", users: "activity.actor",
+  trader: "تاجر", warehouse: "المخزن", "payment-account": "وسيلة الدفع", users: "activity.userAccount",
   settings: "الإعدادات", backup: "النسخ الاحتياطي", import: "activity.import", auth: "activity.session", session: "activity.session", "product-category": "activity.productCategory",
   "account-adjustment": "activity.accountAdjustment", "account-transfer": "activity.accountTransfer",
   owner: "owners.title", "owner-draw": "owners.drawVoucher",
@@ -64,12 +65,14 @@ const fieldLabels: Record<string, MessageKey> = {
   total: "الإجمالي", paidTotal: "المدفوع", dueTotal: "المستحق", amount: "المبلغ",
   status: "الحالة", partyName: "الطرف", employeeName: "عامل", warehouseName: "المخزن",
   destinationWarehouseName: "إلى المخزن", paymentMethod: "وسيلة الدفع", name: "الاسم",
-  phone: "الهاتف", note: "ملاحظة", title: "العنوان", lines: "المنتجات",
+  phone: "الهاتف", note: "ملاحظة", title: "العنوان", lines: "المنتجات", username: "اسم المستخدم",
   stocks: "المخزون", piecePrice: "السعر", lastPurchaseCost: "سعر الشراء", quantity: "الكمية",
   unitPrice: "سعر الوحدة", lineTotal: "المجموع", description: "البيان", costAtSale: "التكلفة",
   balance: "الرصيد", openingBalance: "رصيد بداية", startDate: "تاريخ البداية",
   periodStart: "من تاريخ", periodEnd: "إلى تاريخ", currencyCode: "العملة",
   receivable: "مستحق لنا", payable: "مستحق علينا", reason: "السبب",
+  cashAmount: "المبلغ", partyBalanceBefore: "الرصيد قبل الحركة", partyBalanceDelta: "تغيّر الرصيد", partyBalanceAfter: "الرصيد بعد الحركة",
+  color: "activity.accountColor",
   remainingMl: "activity.remainingMl", initialMl: "activity.initialMl", filledMl: "activity.filledMl",
   sizeMl: "activity.bottleSize", bottleSizeMl: "activity.bottleSize", sourceProductName: "المنتج",
   perfumeLotBefore: "activity.lot", perfumeLotAfter: "activity.lot", lotId: "activity.lot",
@@ -78,6 +81,20 @@ const presentationMetadata = new Set(["id", "number", "sequence", "voucherSequen
 const actorKey = (actor: ActivityActor) => actor.id ?? actor.type;
 const trimName = (name: string) => name.trim().replace(/[<>:"/\\|?*]/g, " ");
 const stableField = (value: unknown): string => JSON.stringify(value) ?? "";
+const emptyField = (value: unknown) => value == null || (typeof value === "string" && value.trim() === "");
+const numericFieldsWithCurrency = new Set([
+  "total", "paidTotal", "dueTotal", "amount", "piecePrice", "lastPurchaseCost", "unitPrice", "lineTotal", "costAtSale",
+  "balance", "openingBalance", "receivable", "payable", "cashAmount", "partyBalanceBefore", "partyBalanceDelta", "partyBalanceAfter",
+]);
+
+const displayActivityDay = (day: string) => day.split("-").reverse().join("/");
+
+function actualTimestamp(recordedAt: string) {
+  const time = new Date(recordedAt);
+  if (!Number.isFinite(time.getTime())) return "—";
+  const clock = [time.getHours(), time.getMinutes(), time.getSeconds()].map(value => String(value).padStart(2, "0")).join(":");
+  return `${displayActivityDay(localBusinessDay(time))} ${clock}`;
+}
 
 function fetchActivity(filters: Filters, page: number, signal?: AbortSignal, through?: number, exportMode = false) {
   const query = new URLSearchParams({ page: String(page), pageSize: exportMode ? "250" : "50" });
@@ -88,7 +105,7 @@ function fetchActivity(filters: Filters, page: number, signal?: AbortSignal, thr
 }
 
 export default function ActivityReport({ canExport, openDocument, outputDialog }: Props) {
-  const { t, locale, dir, formatDate, formatMoney, formatNumber } = useI18n();
+  const { t, locale, dir, formatNumber } = useI18n();
   const [draft, setDraft] = useState<Filters>(() => ({ from: localBusinessDay(), to: localBusinessDay(), action: "", actorId: "", entityType: "", search: "" }));
   const [query, setQuery] = useState(() => ({ filters: draft, page: 1, cycle: 0, through: undefined as number | undefined }));
   const [result, setResult] = useState<ActivityResult | null>(null);
@@ -127,7 +144,7 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
   }, [detail]);
 
   function apply(filters: Filters, page = 1, through?: number) {
-    if (filters.from && filters.to && filters.from > filters.to) { setError("تاريخ البداية يجب أن يسبق تاريخ النهاية أو يساويه."); return; }
+    if (filters.from && filters.to && filters.from > filters.to) { setError(t("تاريخ البداية يجب ألا يتجاوز تاريخ النهاية")); return; }
     setError(""); setPending(true); setQuery(previous => ({ filters, page, cycle: previous.cycle + 1, through }));
   }
   function change(key: keyof Filters, value: string) {
@@ -145,11 +162,15 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
   }
   function visibleFieldLabel(key: string) { return fieldLabels[key] ? t(fieldLabels[key]) : key; }
   function fieldValue(key: string, value: unknown): string {
-    if (value == null || value === "") return "—";
+    if (emptyField(value)) return "—";
     if (key === "status" && value === "posted") return t("معتمد");
     if (key === "status" && value === "voided") return t("ملغى");
     if (typeof value === "boolean") return value ? t("activity.yes") : t("activity.no");
-    if (typeof value === "number") return ["total","paidTotal","dueTotal","amount","piecePrice","lastPurchaseCost","unitPrice","lineTotal","costAtSale","balance","openingBalance","receivable","payable"].includes(key) ? formatMoney(value) : formatNumber(value);
+    if (typeof value === "number") return numericFieldsWithCurrency.has(key)
+      ? formatAccountingMoney(locale, value, { maximumFractionDigits: 6 })
+      : formatAccountingNumber(locale, value, { maximumFractionDigits: 6 });
+    if (key === "occurredAt" && typeof value === "string") return actualTimestamp(value);
+    if (key === "businessDate" && typeof value === "string") return displayActivityDay(value);
     if (Array.isArray(value)) return value.map(item => fieldValue(key, item)).join("\n");
     if (typeof value === "object" && value) {
       return Object.entries(value).filter(([name]) => !presentationMetadata.has(name) && name !== "productId")
@@ -162,19 +183,20 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
       const before = change.before ?? {}, after = change.after ?? {};
       const who = [after.name ?? before.name ?? after.partyName ?? before.partyName ?? after.employeeName ?? before.employeeName, t(entityLabels[change.entityType])].filter(Boolean).join(" · ");
       return Array.from(new Set([...Object.keys(before), ...Object.keys(after)]))
-        .filter(key => !presentationMetadata.has(key) && stableField(before[key]) !== stableField(after[key]))
-        .map(key => ({ key: index + "-" + key, label: who + " · " + visibleFieldLabel(key), before: fieldValue(key, before[key]), after: fieldValue(key, after[key]) }));
+        .filter(key => !presentationMetadata.has(key) && !(emptyField(before[key]) && emptyField(after[key])) && stableField(before[key]) !== stableField(after[key]))
+        .map(key => ({ key: index + "-" + key, label: who + " · " + visibleFieldLabel(key), before: fieldValue(key, before[key]), after: fieldValue(key, after[key]), technical: !Object.hasOwn(fieldLabels, key) }));
     });
   }
   const headlines = [t("invoice.actualRecordedAt"), t("نوع العملية"), t("المرجع"), t("activity.actor"), t("البيان")];
   function summary(row: ActivityRow) {
     const primary = row.changes.find(change => change.entityType === row.entityType && change.entityId === row.entityId);
     const values = primary?.after ?? primary?.before;
-    return [...new Set([row.reason, values?.note, values?.title, values?.partyName, values?.employeeName, values?.name]
+    const name = row.entityType === "session" && values?.name === row.actor.name ? undefined : values?.name;
+    return [...new Set([row.reason, values?.note, values?.title, values?.partyName, values?.employeeName, name]
       .filter((value): value is string => typeof value === "string" && value.trim().length > 0))].join(" · ");
   }
   function cells(row: ActivityRow) {
-    return [formatDate(row.recordedAt, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }), activityLabel(row.action), row.reference || "—", actorLabel(row.actor), summary(row) || entityLabel(row)];
+    return [actualTimestamp(row.recordedAt), activityLabel(row.action), row.entityType === "session" ? "—" : row.reference || "—", actorLabel(row.actor), summary(row) || (row.entityType === "session" ? "—" : entityLabel(row))];
   }
   async function output(choice: OutputChoice) {
     if (!result || pending || dirty || exporting || !canExport) return;
@@ -198,7 +220,7 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
           { name: title, rtl: dir === "rtl", rows: [headlines, ...rows.map(cells)] },
           { name: t("activity.details"), rtl: dir === "rtl", rows: [
             [...headlines.slice(0, 4), t("البيان"), t("قبل"), t("بعد")],
-            ...rows.flatMap(row => changes(row).map(change => [...cells(row).slice(0, 4), change.label, change.before, change.after])),
+            ...rows.flatMap(row => changes(row).map(change => [actualTimestamp(row.recordedAt), activityLabel(row.action), row.reference || "—", actorLabel(row.actor), change.label, change.before, change.after])),
           ] },
         ]);
         const saved = await saveExcelFile(base, workbook);
@@ -220,11 +242,20 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
   function renderRows(rows: ActivityRow[], printable: boolean) {
     return <table className="erp-table activity-table">
       <thead><tr>{headlines.map(label => <th key={label}>{label}</th>)}{!printable && <th>{t("activity.details")}</th>}</tr></thead>
-      <tbody>{rows.map(row => <tr key={row.id}>{cells(row).map((value, index) => <td key={headlines[index]} dir={index === 0 || index === 2 ? "ltr" : "auto"} title={value}>{value}</td>)}
+      <tbody>{rows.map(row => <tr key={row.id}>{cells(row).map((value, index) => <td key={headlines[index]} className={index === 0 ? "activity-time-cell" : index === 2 ? "activity-reference-cell" : undefined} title={value}>{index === 0 ? <time dateTime={row.recordedAt} dir="ltr">{value}</time> : <bdi>{value}</bdi>}</td>)}
         {!printable && <td><button type="button" className="soft" onClick={() => setDetail(row)}>{t("activity.details")}</button></td>}
       </tr>)}</tbody>
     </table>;
   }
+  function renderChanges(rows: ReturnType<typeof changes>) {
+    return <div className="erp-table-wrap"><table className="erp-table activity-changes">
+      <thead><tr><th>{t("البيان")}</th><th>{t("قبل")}</th><th>{t("بعد")}</th></tr></thead>
+      <tbody>{rows.map(change => <tr key={change.key}><th scope="row">{change.label}</th><td dir="auto">{change.before}</td><td dir="auto">{change.after}</td></tr>)}</tbody>
+    </table></div>;
+  }
+  const detailChanges = detail ? changes(detail) : [];
+  const businessChanges = detailChanges.filter(change => !change.technical);
+  const technicalChanges = detailChanges.filter(change => change.technical);
   return <section className="reports-workspace activity-workspace">
     <fieldset className="erp-fieldset"><legend>{t("بيانات البحث")}</legend>
       <form className="activity-filters" onSubmit={event => { event.preventDefault(); apply(draft); }}>
@@ -258,21 +289,24 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
       </div>
       {result && <div className="report-pagination">
         <button className="soft" type="button" disabled={pending || query.page <= 1} onClick={() => apply(query.filters, query.page - 1, result.through)}>{t("السابق")}</button>
-        <span>{formatNumber(query.page)} / {formatNumber(pages)} · {formatNumber(result.total)} {t("سجل")}</span>
+        <span><bdi dir="ltr">{formatNumber(query.page)} / {formatNumber(pages)}</bdi> · {formatNumber(result.total)} {t("سجل")}</span>
         <button className="soft" type="button" disabled={pending || query.page >= pages} onClick={() => apply(query.filters, query.page + 1, result.through)}>{t("التالي")}</button>
       </div>}
     </fieldset>
     <small className="activity-legacy-note">{t("activity.historyNote")}</small>
     {detail && <dialog className="activity-detail modal-card" ref={dialogRef} onClose={() => setDetail(null)} aria-label={t("activity.details")}>
-      <div className="activity-detail-heading"><div><h2>{activityLabel(detail.action)}</h2><p>{cells(detail).slice(0, 4).filter((_, index) => index !== 1).join(" · ")}</p>
-        {detail.businessDate && <p>{t("invoice.accountingDate")} · <bdi>{detail.businessDate}</bdi></p>}
+      <div className="activity-detail-heading"><div><h2>{activityLabel(detail.action)}</h2><p className="activity-detail-meta"><bdi dir="ltr">{actualTimestamp(detail.recordedAt)}</bdi>{detail.entityType !== "session" && detail.reference && <bdi>{detail.reference}</bdi>}<bdi>{actorLabel(detail.actor)}</bdi></p>
+        {detail.businessDate && <p>{t("invoice.accountingDate")} · <bdi dir="ltr">{displayActivityDay(detail.businessDate)}</bdi></p>}
         {detail.origin === "imported" && <p>{t("activity.imported")}</p>}
         {summary(detail) && <p>{summary(detail)}</p>}
       </div><button type="button" className="soft" autoFocus onClick={() => dialogRef.current?.close()}>{t("إغلاق")}</button></div>
-      {changes(detail).length ? <div className="erp-table-wrap"><table className="erp-table activity-changes">
-        <thead><tr><th>{t("البيان")}</th><th>{t("قبل")}</th><th>{t("بعد")}</th></tr></thead>
-        <tbody>{changes(detail).map(change => <tr key={change.key}><th scope="row">{change.label}</th><td dir="auto">{change.before}</td><td dir="auto">{change.after}</td></tr>)}</tbody>
-      </table></div> : <p>{t("activity.noChanges")}</p>}
+      {businessChanges.length > 0 && renderChanges(businessChanges)}
+      {!detailChanges.length && <p>{t("activity.noChanges")}</p>}
+      {(technicalChanges.length > 0 || (detail.entityType === "session" && detail.reference)) && <details className="activity-technical-details">
+        <summary>{t("activity.technicalDetails")}</summary>
+        {detail.entityType === "session" && detail.reference && <p>{t("المرجع")} · <bdi dir="ltr">{detail.reference}</bdi></p>}
+        {technicalChanges.length > 0 && renderChanges(technicalChanges)}
+      </details>}
       {detail.entityType === "document" && detail.entityId && <button type="button" className="soft" onClick={() => { dialogRef.current?.close(); openDocument(detail.entityId); }}>{t("الانتقال إلى المصدر")}</button>}
     </dialog>}
     {choosingOutput && outputDialog({ title, busy: exporting, close: () => setChoosingOutput(false), onChoose: output })}

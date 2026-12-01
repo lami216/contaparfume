@@ -68,6 +68,46 @@ test('journal view/export are explicit and source ACL hides worker, mixed-trader
   assert.equal(activity.canReadActivityChange({entityType:'document',entityId:'stock-transfer',before:null,after:{kind:'transfer'}},{principalType:'user',userId:'inventory',name:'Inventory',username:'inventory',permissions:['activity.view','warehouses.inventory.view']}),false,'Inventory history access does not widen the existing transfer-document ACL');
 });
 
+test('search finds invoice line descriptions and related product names within the viewer projection',async()=>{
+  const purchaseId=await ok(purchase());
+  const actual=await read({search:'synthetic ITEM'});
+  assert.equal(actual.status,200);
+  assert.deepEqual(actual.body.rows.map(row=>row.entityId),[purchaseId]);
+
+  await db.collection('users').insertOne({id:'purchase-viewer',name:'Purchase viewer',username:'purchase-viewer',isActive:true,permissions:['activity.view','purchases.view']});
+  const event=await db.transaction(()=>activity.appendActivity(db,{
+    action:'purchase.update',entityType:'document',entityId:purchaseId,reference:'Synthetic reference',
+    actor:{type:'owner',id:'owner',name:'Synthetic owner'},origin:'live',documentKind:'purchase',
+    changes:[
+      {entityType:'document',entityId:purchaseId,before:null,after:{kind:'purchase',lines:[{description:'Visible invoice line',unlistedField:'Hidden raw line data'}]}},
+      {entityType:'product',entityId:'p',before:{name:'Former catalog name'},after:{name:'Restricted catalog name'}},
+    ],
+  }));
+  for(const search of ['Visible invoice line','Former catalog name','Restricted catalog name']){
+    assert.deepEqual((await read({search})).body.rows.map(row=>row.id),[event.id]);
+  }
+  assert.equal((await read({search:'Hidden raw line data'})).body.total,0);
+  const visible=await read({search:'Visible invoice line'},'purchase-viewer');
+  assert.equal(visible.status,200);
+  assert.deepEqual(visible.body.rows.map(row=>row.id),[event.id]);
+  assert.deepEqual(visible.body.rows[0].changes.map(change=>change.entityType),['document']);
+  assert.equal((await read({search:'Restricted catalog name'},'purchase-viewer')).body.total,0);
+});
+
+test('a color-only payment account edit is recorded without changing its balance',async()=>{
+  await db.collection('paymentAccounts').updateOne({id:'cash'},{$set:{color:'#123456',allowNegativeBalance:true}});
+  const update={type:'payment-account.update',id:'cash',name:'Synthetic cash',color:'#654321',isActive:true};
+  await ok(update);
+  const shown=await read({action:update.type});
+  assert.equal(shown.status,200);
+  assert.equal(shown.body.total,1);
+  const [change]=shown.body.rows[0].changes;
+  assert.deepEqual([change.before.color,change.after.color],['#123456','#654321']);
+  assert.deepEqual([change.before.balance,change.after.balance],[1000,1000]);
+  await ok(update);
+  assert.equal((await read({action:update.type})).body.total,1);
+});
+
 test('curated user/settings changes never contain password hashes, cookies, tokens or logo payloads',async()=>{
   const {POST:createUser}=await import('../app/api/settings/users/route.ts');
   const response=await createUser(new Request(origin+'/api/settings/users',{method:'POST',headers:{Origin:origin,Host:'127.0.0.1:3416',Cookie:cookie(),'Content-Type':'application/json'},body:JSON.stringify({username:'synthetic-staff',name:'Synthetic staff',password:'Do-not-copy-this-password',permissions:['pos.view']})}));
