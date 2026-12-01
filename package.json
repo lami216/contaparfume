@@ -57,13 +57,13 @@
   "main": "desktop/main.cjs",
   "overrides": {
     "@electron/universal": {
-      "minimatch@>=7.0.0 <11.0.1": "11.0.1"
+      "minimatch@>=7.0.0 <11.0.10": "11.0.10"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch@>=7.0.0 <11.0.1": "11.0.1"
+      "minimatch@>=7.0.0 <11.0.10": "11.0.10"
     },
     "app-builder-lib": {
-      "minimatch@>=7.0.0 <11.0.1": "11.0.1"
+      "minimatch@>=7.0.0 <11.0.10": "11.0.10"
     },
     "node-gyp": {
       "undici": "6.29.1"
