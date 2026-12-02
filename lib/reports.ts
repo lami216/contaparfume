@@ -117,13 +117,28 @@ const partyFinancialKinds = new Set(["party-receipt", "party-payment"]);
 const partyFinancialSources = new Set<FinancialMovementSource>(["customer", "supplier", "trader", "other"]);
 const movementPartyId = (movement: Document, document?: Document) => String(movement.partyId || document?.partyId || "");
 
+async function financialAccountReferences(db: Db, selected: string): Promise<string[]> {
+  const accounts = db.collection("paymentAccounts");
+  const account = (await accounts.findOne({ id: selected })) ?? (await accounts.findOne({ code: selected }));
+  if (!account) return [selected];
+
+  const id = String(account.id ?? account._id ?? selected);
+  const code = String(account.code ?? "");
+  if (!code || code === id) return [id];
+  // Prefer a stored account ID when a different account uses that same value as its code.
+  return (await accounts.findOne({ id: code })) ? [id] : [id, code];
+}
+
 async function filterFinancialSources(db: Db, movements: Document[], sources: readonly FinancialMovementSource[], linkedById: ReadonlyMap<string, Document>) {
   const selected = new Set(sources);
   const needsParties = sources.some(source => partyFinancialSources.has(source));
   const partyIds = needsParties ? [...new Set(movements.filter(row => partyFinancialKinds.has(String(row.type)))
     .map(row => movementPartyId(row, linkedById.get(String(row.documentId)))).filter(Boolean))] : [];
-  const parties = partyIds.length ? await db.collection("parties").find({ id: { $in: partyIds } }).project({ id: 1, partyType: 1 }).toArray() : [];
-  const sourcesByPartyId = new Map(parties.map(party => [String(party.id), resolvePartyType(party)]));
+  const parties = partyIds.length
+    ? await db.collection("parties").find({ $or: [{ id: { $in: partyIds } }, { _id: { $in: partyIds } }] })
+      .project({ id: 1, _id: 1, partyType: 1 }).toArray()
+    : [];
+  const sourcesByPartyId = new Map(parties.map(party => [String(party.id ?? party._id), resolvePartyType(party)]));
   return movements.filter(row => {
     const kind = financialMovementKind(row.type);
     const document = linkedById.get(String(row.documentId));
@@ -371,7 +386,9 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
     return {report:f.type,from:f.from!,to:f.to!,summary:{hasVolumeUnits:all.some(row=>row.quantityUnit==="ml"),hasPieceUnits:all.some(row=>row.quantityUnit!=="ml"),incomingMl:all.filter(row=>row.quantityUnit==="ml").reduce((sum,row)=>sum+Math.max(0,n(row.quantityDelta)),0),outgoingMl:all.filter(row=>row.quantityUnit==="ml").reduce((sum,row)=>sum+Math.abs(Math.min(0,n(row.quantityDelta))),0),incomingPieces:all.filter(row=>row.quantityUnit!=="ml").reduce((sum,row)=>sum+Math.max(0,n(row.quantityDelta)),0),outgoingPieces:all.filter(row=>row.quantityUnit!=="ml").reduce((sum,row)=>sum+Math.abs(Math.min(0,n(row.quantityDelta))),0),movements:totalRows,expiredInventoryLoss:expiryLoss,incoming:all.reduce((sum,row)=>sum+Math.max(0,n(row.quantityDelta)),0),outgoing:all.reduce((sum,row)=>sum+Math.abs(Math.min(0,n(row.quantityDelta))),0),netChange:all.reduce((sum,row)=>sum+n(row.quantityDelta),0)},rows,meta:pagination(totalRows,f)};
   }
   if (f.type === "financial") {
-    const query:Document={...matchDate(f),status:{$ne:"reversed"},isReversal:{$ne:true}};if(f.movementType)query.type=f.movementType==="sale"?{$regex:"^(?:sale(?::|$)|decant-sale$)"}:f.movementType==="purchase"?{$regex:"^(?:purchase(?::|$)|decant-purchase$)"}:f.movementType;if(f.paymentAccountId)query.paymentMethod=f.paymentAccountId;if(f.direction)query.direction=f.direction;
+    const query:Document={...matchDate(f),status:{$ne:"reversed"},isReversal:{$ne:true}};if(f.movementType)query.type=f.movementType==="sale"?{$regex:"^(?:sale(?::|$)|decant-sale$)"}:f.movementType==="purchase"?{$regex:"^(?:purchase(?::|$)|decant-purchase$)"}:f.movementType;
+    if (f.paymentAccountId) query.paymentMethod = { $in: await financialAccountReferences(db, f.paymentAccountId) };
+    if (f.direction) query.direction = f.direction;
     const candidates = await db.collection("financialMovements").find(query).toArray();
     const linkedIds = [...new Set(candidates.map(row => String(row.documentId ?? "")).filter(Boolean))];
     const linked = linkedIds.length ? await db.collection("documents").find({ id: { $in: linkedIds } }).project({id:1,kind:1,number:1,sequence:1,voucherPrefix:1,voucherSequence:1,partyId:1,partyType:1,ownerId:1}).toArray() : [];

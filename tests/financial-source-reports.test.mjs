@@ -11,12 +11,16 @@ function fixture(t) {
   return db;
 }
 
-function reportParams(sources, options = {}) {
-  const url = new URL('http://local/api/reports?type=financial&from=2026-11-02&to=2026-11-02');
+const origin = 'http://127.0.0.1:3481';
+
+function reportUrl(sources, options = {}) {
+  const url = new URL(origin + '/api/reports?type=financial&from=2026-11-02&to=2026-11-02');
   for (const source of sources) url.searchParams.append('movementSource', source);
   for (const [name, value] of Object.entries(options)) url.searchParams.set(name, String(value));
-  return parseReportFilters(url);
+  return url;
 }
+
+const reportParams = (sources, options) => parseReportFilters(reportUrl(sources, options));
 
 function movement(id, type, direction, amount, time, extra = {}) {
   return {
@@ -144,4 +148,90 @@ test('financial movement source values are opt-in and unknown source names are r
   assert.equal(reportParams([]).movementSources, undefined);
   assert.deepEqual(reportParams(['sale', 'purchase', 'sale']).movementSources, ['sale', 'purchase']);
   assert.throws(() => reportParams(['sale', 'invalid-source']), /مصدر الحركة المالية غير صالح/);
+});
+
+test('native legacy backup restore retains sales for the selected bank and classifies old supplier payments', async t => {
+  const environment = {
+    NODE_ENV: 'test',
+    ALKARNA_DESKTOP: '1',
+    ALKARNA_DATABASE_PATH: ':memory:',
+    ALKARNA_TEST_LICENSE_BYPASS: '1',
+  };
+  const previous = Object.keys(environment).map(key => [key, process.env[key]]);
+  Object.assign(process.env, environment);
+  const { getDatabase, closeDatabase } = await import('../lib/sqlite.ts');
+  closeDatabase();
+  t.after(() => {
+    closeDatabase();
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const { createNativeBackup } = await import('../lib/backup.ts');
+  const { POST: restore } = await import('../app/api/settings/restore/route.ts');
+  const { GET: report } = await import('../app/api/reports/route.ts');
+  const db = getDatabase();
+  const backup = await createNativeBackup(db);
+  const bank = { id: 'account-legacy-bank', code: 'legacy-bank', name: 'Test bank', balance: 275, isActive: true };
+  const collidingBank = { id: 'account-colliding-bank', code: 'account-cash', name: 'Test conflicting bank code', balance: 0, isActive: true };
+  const legacySupplierId = 'supplier-legacy-reference';
+  const selectedBank = { paymentAccountId: bank.id };
+  backup.collections.paymentAccounts.push(bank, collidingBank);
+  backup.collections.parties.push({ _id: legacySupplierId, name: 'Test legacy supplier', receivable: 0, payable: 0 });
+  backup.collections.financialMovements.push(
+    movement('legacy-sale', 'sale', 'in', 150, '08:00', { paymentMethod: bank.code }),
+    movement('current-sale', 'sale', 'in', 100, '09:00', { paymentMethod: bank.id }),
+    movement('cash-sale', 'sale', 'in', 60, '10:00', { paymentMethod: 'account-cash' }),
+    movement('legacy-supplier-payment', 'party-payment', 'out', 25, '11:00', { paymentMethod: bank.id, partyId: legacySupplierId }),
+  );
+  for (const row of backup.collections.financialMovements) {
+    backup.collections.documents.push({
+      id: row.documentId, number: row.documentId, kind: row.type === 'sale' ? 'sale' : 'payment',
+      occurredAt: row.occurredAt, paymentMethod: row.paymentMethod, status: 'posted', lines: [],
+      total: row.amount, paidTotal: row.amount, cashAmount: row.amount, dueTotal: 0,
+      ...(row.partyId ? { partyId: row.partyId, partyCashDirection: 'pay' } : {}),
+    });
+  }
+  const restored = await restore(new Request(origin + '/api/settings/restore', {
+    method: 'POST', headers: { Origin: origin, Host: '127.0.0.1:3481', 'Content-Type': 'application/json' },
+    body: JSON.stringify(backup),
+  }));
+  const restoreBody = await restored.json();
+  assert.equal(restored.status, 200, JSON.stringify(restoreBody));
+  assert.equal(restoreBody.restored, true);
+  assert.equal((await db.collection('parties').findOne({ _id: legacySupplierId })).partyType, 'supplier');
+  assert.equal((await db.collection('financialMovements').findOne({ id: 'legacy-sale' })).paymentMethod, bank.code);
+
+  const read = async (sources, options) => {
+    const response = await report(new Request(reportUrl(sources, options)));
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    return body;
+  };
+  await t.test('selecting the bank includes sales paid under its current ID and its old code', async () => {
+    assert.deepEqual(totals(await read(['sale'])), [310, 0, 310, 3]);
+    const sales = await read(['sale'], { ...selectedBank, direction: 'in' });
+    assert.deepEqual(ids(sales), ['current-sale', 'legacy-sale']);
+    assert.deepEqual(totals(sales), [250, 0, 250, 2]);
+  });
+  await t.test('a current account ID takes precedence when a different bank shares that value as its code', async () => {
+    assert.deepEqual(ids(await read(['sale'], { paymentAccountId: 'account-cash' })), ['cash-sale']);
+    assert.deepEqual(ids(await read(['sale'], { paymentAccountId: collidingBank.id })), []);
+  });
+  await t.test('the saved supplier payment appears under suppliers and leaves the Other category', async () => {
+    const suppliers = await read(['supplier'], { ...selectedBank, direction: 'out' });
+    assert.deepEqual(ids(suppliers), ['legacy-supplier-payment']);
+    assert.deepEqual(totals(suppliers), [0, 25, -25, 1]);
+    assert.deepEqual(ids(await read(['other'], selectedBank)), []);
+  });
+  await t.test('combining legacy sources gives the same exact bank totals for pages and export', async () => {
+    const sources = ['sale', 'supplier'];
+    const page = await read(sources, { ...selectedBank, pageSize: 1 });
+    const exportRows = await read(sources, { ...selectedBank, unpaged: true });
+    assert.deepEqual(ids(page), ['legacy-supplier-payment']);
+    assert.deepEqual(ids(exportRows), ['legacy-supplier-payment', 'current-sale', 'legacy-sale']);
+    assert.deepEqual(totals(page), [250, 25, 225, 3]);
+    assert.deepEqual(exportRows.summary, page.summary);
+  });
 });
