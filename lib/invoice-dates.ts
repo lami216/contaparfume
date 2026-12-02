@@ -59,3 +59,17 @@ export function accountingDateSortKey(row: { businessDate?: unknown; occurredAt?
   const occurredAt = String(row.occurredAt ?? "");
   return `${validInvoiceDay(row.businessDate) ?? occurredAt.slice(0, 10)}|${occurredAt}`;
 }
+
+export function partyLedgerDateSortKey(row: Pick<InvoiceDateSource, "invoiceDateVersion" | "businessDate" | "occurredAt">): string {
+  const occurredAt = String(row.occurredAt ?? "");
+  const accountingDay = row.invoiceDateVersion === 1 ? validInvoiceDay(row.businessDate) : null;
+  const ledgerDay = accountingDay ?? occurredAt.slice(0, 10);
+  const recorded = new Date(occurredAt);
+  if (!Number.isFinite(recorded.valueOf())) return `${ledgerDay}|${occurredAt}`;
+
+  // Use the clock shown in the statement, keeping the recorded instant as a tie-breaker.
+  // Converting with the offset of the recorded instant avoids DST shifts on a backdated day.
+  const local = new Date(recorded.valueOf() - recorded.getTimezoneOffset() * 60_000).toISOString();
+  const displayTime = accountingDay ? accountingDay + local.slice(10) : local;
+  return `${ledgerDay}|${displayTime}|${recorded.toISOString()}`;
+}

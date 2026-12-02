@@ -170,6 +170,57 @@ test('party ledger replays the invoice business day before later settlements, in
   assert.deepEqual([period.rows[0].balanceBefore, period.rows[0].balanceChange, period.rows[0].balanceAfter], [140, -10, 130]);
 });
 
+test('party ledger replays the displayed times of invoices backdated to the same day across different recording days', async t => {
+  const businessDate = '2026-11-30';
+  const afternoonRecordedAt = new Date(2026, 11, 1, 17);
+  const morningRecordedAt = new Date(2026, 11, 2, 9);
+  t.mock.timers.enable({ apis: ['Date'], now: afternoonRecordedAt });
+  await ok(purchase());
+  const creditSale = piecePrice => sale({ businessDate, partyId: 'c', paymentMethod: 'note', lines: [{ productId: 'p', quantity: 1, piecePrice }] });
+  const afternoonId = await ok(creditSale(100));
+  t.mock.timers.setTime(+morningRecordedAt);
+  const morningId = await ok(creditSale(50));
+
+  const ledger = extra => report('party-ledger', businessDate, businessDate, { partyType: 'customer', ...extra });
+  const balances = ({ rows }) => rows.map(row => [row.documentId, row.balanceBefore, row.balanceChange, row.balanceAfter]);
+  const morning = [morningId, 0, 50, 50];
+  const afternoon = [afternoonId, 50, 100, 150];
+  const filtered = await ledger({ partyId: 'c' });
+  assert.deepEqual(balances(filtered), [afternoon, morning]);
+  assert.deepEqual([filtered.summary.openingBalance, filtered.summary.closingBalance, filtered.summary.currentBalance, filtered.summary.unreconciledAccounts], [0, 150, 150, 0]);
+  assert.deepEqual(balances(await ledger()), [afternoon, morning]);
+  const inDateOrder = await ledger({ sortKey: 'occurredAt', sortDirection: 'asc', unpaged: false, page: 2, pageSize: 1 });
+  assert.equal(inDateOrder.meta.totalRows, 2);
+  assert.deepEqual(balances(inDateOrder), [afternoon]);
+  assert.deepEqual(inDateOrder.summary, (await ledger()).summary);
+
+  const events = await db.collection('auditEvents').find({ action: 'activity.operation', operation: 'sale.post' }).sort({ sequence: 1 }).toArray();
+  assert.deepEqual(events.map(event => [event.entityId, event.recordedAt]), [
+    [afternoonId, afternoonRecordedAt.toISOString()], [morningId, morningRecordedAt.toISOString()],
+  ]);
+});
+
+test('party ledger ascending and descending date sorts preserve replay order for identical invoice timestamps', async t => {
+  const businessDate = '2026-11-30';
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 2, 9) });
+  await command(purchase());
+  const creditSale = piecePrice => command(sale({ businessDate, partyId: 'c', paymentMethod: 'note', lines: [{ productId: 'p', quantity: 1, piecePrice }] }));
+  const firstId = await creditSale(100);
+  const secondId = await creditSale(50);
+  const storedFirst = await document(firstId), storedSecond = await document(secondId);
+  assert.equal(storedFirst.occurredAt, storedSecond.occurredAt);
+  assert(storedFirst.sequence < storedSecond.sequence);
+
+  const ascending = [[firstId, 0, 100], [secondId, 100, 150]];
+  const descending = [...ascending].reverse();
+  for (const partyId of ['c', undefined]) {
+    for (const [sortDirection, expected] of [['asc', ascending], ['desc', descending]]) {
+      const result = await report('party-ledger', businessDate, businessDate, { partyType: 'customer', partyId, sortKey: 'occurredAt', sortDirection });
+      assert.deepEqual(result.rows.map(row => [row.documentId, row.balanceBefore, row.balanceAfter]), expected);
+    }
+  }
+});
+
 test('unmarked imported and old invoices retain timestamp-based reporting and missing-cost fallback despite a different legacy businessDate', async () => {
   await db.collection('documents').insertMany([
     { id: 'old-purchase', number: 'PUR-OLD', kind: 'purchase', status: 'posted', occurredAt: '2026-04-01T10:00:00Z', businessDate: '2026-01-01', total: 14, lines: [{ id: 'old-p', productId: 'p', quantity: 1, unitPrice: 14, lineTotal: 14 }] },

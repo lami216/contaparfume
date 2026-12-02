@@ -2,7 +2,7 @@ import type { ReportRow } from "../app/report-types.ts";
 import { resolvePartyType } from "../app/domain.ts";
 import { displayDocumentNumber } from "./document-sequences.ts";
 import { movementStatement, statementNote } from "./movement-statement.ts";
-import { accountingDateSortKey, invoiceEffectiveDay, invoiceReportingFields } from "./invoice-dates.ts";
+import { invoiceEffectiveDay, invoiceReportingFields, partyLedgerDateSortKey } from "./invoice-dates.ts";
 
 type Stored = Record<string, unknown>;
 const isSaleKind = (kind: unknown) => kind === "sale" || kind === "decant-sale";
@@ -65,7 +65,7 @@ export function buildPartyLedger(party: Stored, documents: Stored[], parentKinds
   movementsByDocument: ReadonlyMap<string, Stored[]> = new Map(), period: Period = {}): Ledger {
   const partyId = String(party.id), partyType = resolvePartyType(party), role = partyType === "trader" ? "التاجر" : partyType === "customer" ? "العميل" : "المورد";
   const ordered = documents.filter(document => String(document.partyId) === partyId && document.status === "posted")
-    .sort((left, right) => accountingDateSortKey({ occurredAt: left.occurredAt, businessDate: invoiceEffectiveDay(left) }).localeCompare(accountingDateSortKey({ occurredAt: right.occurredAt, businessDate: invoiceEffectiveDay(right) })) ||
+    .sort((left, right) => partyLedgerDateSortKey(left).localeCompare(partyLedgerDateSortKey(right)) ||
       Number(left.sequence ?? 0) - Number(right.sequence ?? 0) || String(left.id).localeCompare(String(right.id)));
   let running = 0, opening = 0, closing = 0, debit = 0, credit = 0, trade = 0, received = 0, paid = 0, sales = 0, purchases = 0;
   const rows: ReportRow[] = [];

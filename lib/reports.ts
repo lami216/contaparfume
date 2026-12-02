@@ -13,7 +13,7 @@ import type { ReportFilters, ReportResponse, ReportRow, ReportType } from "../ap
 import type { SalesByProductReportRow } from "../app/report-types.ts";
 import { inventoryUnitCost, isProductExpired, resolvePartyType } from "../app/domain.ts";
 import { displayDocumentNumber, displayStockMovementDocumentNumber, displayFinancialMovementDocumentNumber } from "./document-sequences.ts";
-import { accountingDateSortKey, invoiceEffectiveDay, invoiceReportingFields } from "./invoice-dates.ts";
+import { accountingDateSortKey, invoiceEffectiveDay, invoiceReportingFields, partyLedgerDateSortKey } from "./invoice-dates.ts";
 import { classifyStockMovementType, collapseLegacyStockEditMovements, stockMovementMatchesFilter } from "../app/stock-movement.ts";
 
 const TYPES: ReportType[] = ["overview", "sales", "purchases", "product-sales", "stock", "profit", "debts", "party-ledger", "financial", "expenses"];
@@ -413,11 +413,16 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
       ledgers = parties.map(party => buildPartyLedger(party, byParty.get(String(party.id)) ?? [], parentKinds, byDocument, period));
     }
     const allRows = ledgers.flatMap(ledger => ledger.rows);
-    if (!f.partyId) allRows.sort((left, right) => reportAccountingSortKey(right).localeCompare(reportAccountingSortKey(left)) ||
+    const dateOrder = partyType === "employee" ? reportAccountingSortKey : partyLedgerDateSortKey;
+    if (!f.partyId) allRows.sort((left, right) => dateOrder(right).localeCompare(dateOrder(left)) ||
       compareReportValue(left.party, right.party) || compareReportValue(left.partyId, right.partyId));
+    // Reuse replay order for a date sort, including the sequence of movements with identical times.
+    const sortByLedgerDate = f.sortKey === "occurredAt" && partyType !== "employee";
+    const sorted = sortByLedgerDate ? allRows : sortReportRows(allRows, f);
+    if (sortByLedgerDate && f.sortDirection === "asc") sorted.reverse();
     return { report: f.type, from: f.from ?? null, to: f.to ?? null,
       summary: combinePartyLedgers(ledgers, partyType, Boolean(f.partyId)),
-      rows: pageReportRows(sortReportRows(allRows, f), f), meta: pagination(allRows.length, f) };
+      rows: pageReportRows(sorted, f), meta: pagination(allRows.length, f) };
   }
   // Read-only compatibility: legacy adjustments remain negative sale facts.
   const overviewCommercial=f.type==="overview"?[...await accountingDocuments(db,f,{kind:{$in:[...SALE_KINDS,"return",...PURCHASE_KINDS,"expense"]},status:"posted"}), ...salaryExpenses]:null;
