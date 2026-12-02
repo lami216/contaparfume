@@ -62,12 +62,34 @@ export async function runInvoiceActivityScenarios({ cdp, origin, command, databa
   const partyId = await command({ type: "trader.create", name: partyName, phone: "00007913" });
   const productId = await command({ type: "product.create", name: productName, piecePrice: 25 });
   const dates = { purchase: "2025-10-10", sale: "2025-10-11" }, stored = {};
-  let layouts;
+  const layouts = [];
   await evaluate('window.__smokeNotesReadMode=false;window.__smokeSetLocale("ar")');
   for (const kind of ["purchase", "sale"]) {
     const workspace = kind === "sale" ? ".pos-workspace" : ".purchase-workspace";
+    const paymentRow = kind === "sale" ? ".pos-payment-row" : ".purchase-payment-row";
+    await cdp.call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     assert.equal(await evaluate(`window.__smokeSetView(${JSON.stringify(kind)})`), true);
     await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(workspace)}))`), kind);
+    await click(workspace + " .invoice-meta-row .meta-option:not(.secondary)");
+    const placement = await evaluate(`(() => {
+      const root = document.querySelector(${JSON.stringify(workspace)});
+      const toolbar = root.querySelector(".invoice-editor-toolbar");
+      const reportDate = root.querySelector(".workspace-checkout .invoice-accounting-date");
+      const checkoutRow = root.querySelector(${JSON.stringify(paymentRow)});
+      const center = element => { const rect = element.getBoundingClientRect(); return rect.top + rect.height / 2; };
+      const headerCenters = [...toolbar.children].map(center);
+      const checkoutCenters = [...checkoutRow.querySelectorAll(".payment-account-select, .combobox-trigger, .pos-quick-customer-button")].map(center);
+      return {
+        dateBelowParty: checkoutRow.nextElementSibling === reportDate,
+        dateInToolbar: Boolean(toolbar.querySelector(".invoice-accounting-date")),
+        headerSpread: Math.max(...headerCenters) - Math.min(...headerCenters),
+        checkoutCount: checkoutCenters.length,
+        checkoutSpread: Math.max(...checkoutCenters) - Math.min(...checkoutCenters),
+      };
+    })()`);
+    assert(placement.dateBelowParty && !placement.dateInToolbar, kind + " accounting date belongs beneath the party selector");
+    assert(placement.headerSpread <= 2, kind + " desktop toolbar controls share one row");
+    assert(placement.checkoutCount === 3 && placement.checkoutSpread <= 2, kind + " direct payment, party and add-party button share one row");
     if (kind === "purchase") await choose(workspace + " .purchase-details > label .combobox-trigger", warehouse.name);
     await fill(workspace + ' .search-panel input[aria-label="بحث المنتج"]', productName);
     await until(() => evaluate(`Boolean(document.getElementById(${JSON.stringify("product-result-" + productId)}))`), "product search");
@@ -79,7 +101,7 @@ export async function runInvoiceActivityScenarios({ cdp, origin, command, databa
     await fill(workspace + " .invoice-accounting-date input", dates[kind]);
     await click(workspace + " .invoice-meta-row .secondary");
     await choose(workspace + (kind === "sale" ? " .pos-customer-compact" : " .purchase-supplier") + " .combobox-trigger", partyName + " (تاجر)");
-    if (kind === "sale") layouts = await captureControlLayouts({ cdp, screenshot, scope: workspace + " .invoice-editor-toolbar", name: "invoice-accounting-date-ar", widths: [1280, 760, 480] });
+    layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: workspace + " .invoice-accounting-date", name: "invoice-accounting-date-" + kind + "-ar", widths: [1280, 760, 480] }));
     const started = Date.now();
     await click(workspace + " .checkout-footer button.primary.wide");
     await until(async () => {

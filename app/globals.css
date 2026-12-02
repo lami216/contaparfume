@@ -3053,18 +3053,8 @@ html[dir="rtl"] .name-cell:has(> .product-name-hover) {
 .movement-statement-note{display:block;max-width:100%;margin-top:3px;font-size:.72rem;color:#617687;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;text-align:start}
 .report-table td[data-column="description"]{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;text-align:start}
 
-.invoice-editor-toolbar:has(.invoice-accounting-date) { gap:5px 10px; }
-.invoice-editor-toolbar:has(.invoice-accounting-date) .invoice-toolbar-main,
-.invoice-toolbar-tools { display:flex; align-items:center; flex-wrap:wrap; gap:5px; min-width:0; }
-.invoice-toolbar-tools .invoice-toolbar-modes,
-.invoice-toolbar-tools .invoice-toolbar-scanner { margin-inline-start:0; }
-.invoice-accounting-date { display:inline-flex; align-items:center; flex-wrap:wrap; gap:5px; min-width:0; font-size:11px; }
+.workspace-checkout .invoice-accounting-date { display:inline-flex; align-items:center; justify-self:start; flex-wrap:wrap; gap:5px 8px; min-width:0; max-width:100%; font-size:11px; }
 .invoice-accounting-date input { width:122px; max-width:100%; height:30px; min-height:30px; padding:3px 5px; font-size:11px; }
-.workspace-checkout :is(.pos-payment-row, .purchase-payment-row) { grid-template-columns:minmax(0,1fr) auto; }
-.workspace-checkout :is(.pos-payment-row, .purchase-payment-row):not(:has(> .pos-quick-customer-button)) { grid-template-columns:minmax(0,1fr); }
-.workspace-checkout :is(.pos-payment-row, .purchase-payment-row) .payment-account-select { grid-column:1 / -1; }
-:is(.quick-invoice-head, .expense-history):lang(fr) .compact-date-range label span { width:40px; min-width:40px; }
-.decant-sale-workspace:lang(fr) .invoice-table th:is(:nth-child(3), :last-child) { padding-inline:2px; }
 
 .activity-workspace { grid-template-rows:auto minmax(0,1fr) auto; }
 .activity-workspace > .erp-fieldset { min-width:0; }
