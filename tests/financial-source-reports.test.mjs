@@ -150,7 +150,7 @@ test('financial movement source values are opt-in and unknown source names are r
   assert.throws(() => reportParams(['sale', 'invalid-source']), /مصدر الحركة المالية غير صالح/);
 });
 
-test('native legacy backup restore retains sales for the selected bank and classifies old supplier payments', async t => {
+test('native legacy backup restore retains sales for the selected bank and old supplier payments in the financial reports', async t => {
   const environment = {
     NODE_ENV: 'test',
     ALKARNA_DESKTOP: '1',
@@ -176,9 +176,25 @@ test('native legacy backup restore retains sales for the selected bank and class
   const bank = { id: 'account-legacy-bank', code: 'legacy-bank', name: 'Test bank', balance: 275, isActive: true };
   const collidingBank = { id: 'account-colliding-bank', code: 'account-cash', name: 'Test conflicting bank code', balance: 0, isActive: true };
   const legacySupplierId = 'supplier-legacy-reference';
+  const modernSupplierId = 'supplier-current-reference';
   const selectedBank = { paymentAccountId: bank.id };
   backup.collections.paymentAccounts.push(bank, collidingBank);
-  backup.collections.parties.push({ _id: legacySupplierId, name: 'Test legacy supplier', receivable: 0, payable: 0 });
+  backup.collections.parties.push(
+    { _id: legacySupplierId, name: 'Test legacy supplier', receivable: 0, payable: 15 },
+    { id: modernSupplierId, partyType: 'supplier', name: 'Test current supplier', receivable: 0, payable: 20 },
+  );
+  backup.collections.documents.push(
+    {
+      id: 'legacy-supplier-purchase', number: 'legacy-supplier-purchase', kind: 'purchase', partyId: legacySupplierId,
+      occurredAt: '2026-11-01T10:00:00.000Z', paymentMethod: 'note', status: 'posted', lines: [],
+      total: 40, dueTotal: 40, paidTotal: 0, cashAmount: 0,
+    },
+    {
+      id: 'modern-supplier-purchase', number: 'modern-supplier-purchase', kind: 'purchase', partyId: modernSupplierId,
+      occurredAt: '2026-11-02T12:00:00.000Z', paymentMethod: 'note', status: 'posted', lines: [],
+      total: 20, dueTotal: 20, paidTotal: 0, cashAmount: 0,
+    },
+  );
   backup.collections.financialMovements.push(
     movement('legacy-sale', 'sale', 'in', 150, '08:00', { paymentMethod: bank.code }),
     movement('current-sale', 'sale', 'in', 100, '09:00', { paymentMethod: bank.id }),
@@ -233,5 +249,28 @@ test('native legacy backup restore retains sales for the selected bank and class
     assert.deepEqual(ids(exportRows), ['legacy-supplier-payment', 'current-sale', 'legacy-sale']);
     assert.deepEqual(totals(page), [250, 25, 225, 3]);
     assert.deepEqual(exportRows.summary, page.summary);
+  });
+  await t.test('supplier statements include an old supplier and its payment individually and across all suppliers', async () => {
+    const scope = { type: 'party-ledger', partyType: 'supplier' };
+    const supplier = await read([], { ...scope, partyId: legacySupplierId });
+    assert.deepEqual(ids(supplier), ['legacy-supplier-payment']);
+    const [payment] = supplier.rows;
+    assert.deepEqual([payment.partyId, payment.movementCode], [legacySupplierId, 'party-payment']);
+    assert.deepEqual([payment.balanceBefore, payment.balanceChange, payment.balanceAfter], [-40, 25, -15]);
+    assert.deepEqual([
+      supplier.summary.openingBalance, supplier.summary.closingBalance, supplier.summary.currentBalance,
+      supplier.summary.paidTotal, supplier.summary.unreconciledAccounts,
+    ], [-40, -15, -15, 25, 0]);
+
+    const allSuppliers = await read([], scope);
+    assert.deepEqual(ids(allSuppliers), ['modern-supplier-purchase', 'legacy-supplier-payment']);
+    assert.deepEqual(allSuppliers.rows.find(row => row.partyId === legacySupplierId), payment);
+    assert.deepEqual([
+      allSuppliers.summary.partyCount, allSuppliers.summary.openingBalance, allSuppliers.summary.closingBalance,
+      allSuppliers.summary.paidTotal, allSuppliers.summary.closingPayable, allSuppliers.summary.unreconciledAccounts,
+    ], [2, -40, -35, 25, 35, 0]);
+    const modernSupplier = await read([], { ...scope, partyId: modernSupplierId });
+    assert.deepEqual(ids(modernSupplier), ['modern-supplier-purchase']);
+    assert.deepEqual([modernSupplier.summary.closingBalance, modernSupplier.summary.paidTotal], [-20, 0]);
   });
 });

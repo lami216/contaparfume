@@ -443,11 +443,19 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
       ledgers = employees.filter(employee => f.partyId || employee.isDeleted !== true || (byEmployee.get(String(employee.id))?.length ?? 0) > 0)
         .map(employee => buildEmployeeLedger(employee, byEmployee.get(String(employee.id)) ?? [], period));
     } else {
-      const found = await db.collection("parties").find(f.partyId ? { id: f.partyId } : {}).toArray();
-      if (f.partyId && !found.length) throw new Error("الطرف غير موجود");
-      if (f.partyId && f.partyType && resolvePartyType(found[0]) !== f.partyType) throw new Error("نوع الطرف غير مطابق للحساب المختار");
-      partyType = f.partyType ?? resolvePartyType(found[0]);
-      const parties = found.filter(party => resolvePartyType(party) === partyType), partyIds = parties.map(party => String(party.id));
+      const query = f.partyId ? { $or: [{ id: f.partyId }, { _id: f.partyId }] } : {};
+      const found = await db.collection("parties").find(query).toArray();
+      const selected = f.partyId ? (
+        found.find(party => party.id === f.partyId) ??
+        found.find(party => party.id == null && String(party._id) === f.partyId)
+      ) : undefined;
+      if (f.partyId && !selected) throw new Error("الطرف غير موجود");
+      if (selected && f.partyType && resolvePartyType(selected) !== f.partyType) throw new Error("نوع الطرف غير مطابق للحساب المختار");
+      partyType = f.partyType ?? resolvePartyType(selected);
+      const scopedParties = selected ? [selected] : found.filter(party => resolvePartyType(party) === partyType);
+      // Backups and bootstrap identify these accounts by id, with _id as the legacy fallback.
+      const parties = scopedParties.map(party => ({ ...party, id: String(party.id ?? party._id) }));
+      const partyIds = parties.map(party => party.id);
       const documents = partyIds.length ? await db.collection("documents").find({ partyId: { $in: partyIds }, status: "posted",
         kind: { $in: [...SALE_KINDS, ...PURCHASE_KINDS, "return", "payment", "offset", "settlement", "party-opening"] } }).toArray() : [];
       const parentIds = [...new Set(documents.filter(document => document.kind === "return" && document.parentDocumentId).map(document => String(document.parentDocumentId)))];
@@ -459,7 +467,7 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
       ]);
       const parentKinds = new Map<string, string>(parents.map(document => [String(document.id), String(document.kind)]));
       const byParty = documentsByOwner(documents, "partyId"), byDocument = documentsByOwner(movements, "documentId");
-      ledgers = parties.map(party => buildPartyLedger(party, byParty.get(String(party.id)) ?? [], parentKinds, byDocument, period));
+      ledgers = parties.map(party => buildPartyLedger(party, byParty.get(party.id) ?? [], parentKinds, byDocument, period));
     }
     const allRows = ledgers.flatMap(ledger => ledger.rows);
     const dateOrder = partyType === "employee" ? reportAccountingSortKey : partyLedgerDateSortKey;

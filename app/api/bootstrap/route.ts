@@ -6,6 +6,7 @@ import { log } from "../../../lib/log";
 import { getPrincipalFromRequest, hasCapability, type Capability } from "../../../lib/auth";
 import { peekNextDocumentSequence, ensureStockSettlementNumberingReady, displayStockMovementDocumentNumber, displayFinancialMovementDocumentNumber } from "../../../lib/document-sequences";
 import { calculatePartyFinancialSummaries } from "../../party-metrics";
+import { paymentAccountsByReference } from "../../bank-filters";
 import { productsWithCurrentCosts } from "../../../lib/product-cost.ts";
 import { getInvoiceBranding } from "../../../lib/invoice-branding";
 import { getCurrencySettings } from "../../../lib/currency-settings";
@@ -52,12 +53,23 @@ export async function GET(request: Request) {const licenseDenied=await requireVa
     const partyMetricDocuments=(documents as Array<Record<string,unknown>>).filter(document=>["sale","decant-sale","return","purchase","decant-purchase"].includes(String(document.kind)));
     const effectivePartyMetricMovements=effectiveFinancialMovements.filter(movement=>typeof movement.partyId==="string");
     const nonOperatingTypes=new Set(["opening-balance","opening-balance-correction"]);
-    const totalByAccount=new Map<string,{_id:string;income:number;expenses:number;purchaseTotal:number;derivedOpening:number}>();
-    for(const movement of effectiveFinancialMovements){const key=String(movement.paymentMethod),row=totalByAccount.get(key)??{_id:key,income:0,expenses:0,purchaseTotal:0,derivedOpening:0},amount=Number(movement.amount??0),signed=Number.isFinite(Number(movement.delta))?Number(movement.delta):(movement.direction==="out"?-amount:amount);if(movement.type==="opening-balance"||movement.type==="opening-balance-correction")row.derivedOpening+=signed;if(movement.direction==="in"&&!nonOperatingTypes.has(String(movement.type)))row.income+=amount;if(movement.direction==="out"&&!nonOperatingTypes.has(String(movement.type)))row.expenses+=amount;if(movement.type==="purchase"||movement.type==="decant-purchase")row.purchaseTotal+=amount;totalByAccount.set(key,row)}
-    const totals=[...totalByAccount.values()];
-    const totalMap = new Map(totals.map(row => [String(row._id), row]));
+    const accountsByReference = paymentAccountsByReference(paymentAccounts);
+    const totalByAccount = new Map<string, { income: number; expenses: number; purchaseTotal: number; derivedOpening: number }>();
+    for (const movement of effectiveFinancialMovements) {
+      const reference = String(movement.paymentMethod);
+      const accountId = String(accountsByReference.get(reference)?.id ?? reference);
+      const total = totalByAccount.get(accountId) ?? { income: 0, expenses: 0, purchaseTotal: 0, derivedOpening: 0 };
+      const amount = Number(movement.amount ?? 0);
+      if (nonOperatingTypes.has(String(movement.type))) {
+        const delta = Number(movement.delta);
+        total.derivedOpening += Number.isFinite(delta) ? delta : movement.direction === "out" ? -amount : amount;
+      } else if (movement.direction === "in") total.income += amount;
+      else if (movement.direction === "out") total.expenses += amount;
+      if (movement.type === "purchase" || movement.type === "decant-purchase") total.purchaseTotal += amount;
+      totalByAccount.set(accountId, total);
+    }
     const accountRows = paymentAccounts.map(account => {
-      const aggregate = totalMap.get(String(account.id)) ?? totalMap.get(String(account.code));
+      const aggregate = totalByAccount.get(String(account.id));
       const storedOpening=Number(account.openingBalance);
       return { ...account, id: String(account.id), balance: Number(account.balance ?? 0), openingBalance:Number.isFinite(storedOpening)?storedOpening:Number(aggregate?.derivedOpening??0), allowNegativeBalance: account.allowNegativeBalance === true, income: Number(aggregate?.income ?? 0), expenses: Number(aggregate?.expenses ?? 0), purchaseTotal: Number(aggregate?.purchaseTotal ?? 0) };
     });

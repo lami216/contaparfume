@@ -3,7 +3,25 @@ import { resolvePartyType, type FinancialMovement, type Party, type PaymentAccou
 export type CommittedPeriod = { from: string; to: string } | null;
 export const inCommittedPeriod = (occurredAt: string, period: CommittedPeriod) => !period || ((!period.from || occurredAt.slice(0, 10) >= period.from) && (!period.to || occurredAt.slice(0, 10) <= period.to));
 export function financialMovementKind(type: unknown) { const value=String(type??""); if(value==="decant-sale"||value.startsWith("sale:"))return "sale"; if(value==="decant-purchase"||value.startsWith("purchase:"))return "purchase"; return value; }
-export function filterFinancialMovements(rows: FinancialMovement[], period: CommittedPeriod, accountId = "", type = "") { return rows.filter(row => inCommittedPeriod(row.occurredAt, period) && (!accountId || row.paymentMethod === accountId) && (!type || financialMovementKind(row.type) === type)); }
+export function paymentAccountsByReference<Account extends { id?: unknown; code?: unknown }>(accounts: readonly Account[]) {
+  const byReference = new Map<string, Account>();
+  // An old code can collide with another account's ID. Always reserve IDs first.
+  for (const account of accounts) {
+    const id = String(account.id ?? "");
+    if (id) byReference.set(id, account);
+  }
+  for (const account of accounts) {
+    const code = String(account.code ?? "");
+    if (account.id && code && !byReference.has(code)) byReference.set(code, account);
+  }
+  return byReference;
+}
+export function filterFinancialMovements(rows: FinancialMovement[], period: CommittedPeriod, accountId = "", type = "", accountsByReference?: ReadonlyMap<string, Pick<PaymentAccount, "id">>) {
+  const selectedId = accountsByReference?.get(accountId)?.id ?? accountId;
+  return rows.filter(row => inCommittedPeriod(row.occurredAt, period) &&
+    (!selectedId || (accountsByReference?.get(row.paymentMethod)?.id ?? row.paymentMethod) === selectedId) &&
+    (!type || financialMovementKind(row.type) === type));
+}
 export function filterTransfers<T extends { occurredAt: string; fromAccountId: string; toAccountId: string }>(rows: T[], period: CommittedPeriod, fromAccountId = "", toAccountId = "") { return rows.filter(row => inCommittedPeriod(row.occurredAt, period) && (!fromAccountId || row.fromAccountId === fromAccountId) && (!toAccountId || row.toAccountId === toAccountId)); }
 const nonOperatingMovementTypes = new Set(["transfer-in", "transfer-out", "opening-balance", "opening-balance-correction", "balance-correction"]);
 export const bankSummaryMovementKinds = {
