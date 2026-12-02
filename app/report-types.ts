@@ -1,7 +1,12 @@
 export type ReportType = "overview" | "sales" | "purchases" | "product-sales" | "stock" | "profit" | "debts" | "party-ledger" | "financial" | "expenses";
 export type ReportGroup = "invoice" | "product";
 export type ReportAccountRole = "employee" | "customer" | "supplier" | "trader";
-export interface ReportFilters { type: ReportType; from?: string; to?: string; allTime?: boolean; unpaged?: boolean; partyId?: string; partyType?: ReportAccountRole; productId?: string; categoryId?: string; warehouseId?: string; paymentAccountId?: string; movementType?: string; direction?: "in" | "out"; groupBy?: ReportGroup; sortBy?: "quantity" | "sales" | "name" | "profit"; sortKey?: string; sortDirection?: "asc" | "desc"; debtSide?: "receivable" | "payable" | "clear"; search?: string; expenseCategoryId?: string; expenseCategoryKind?: "recurring" | "nonrecurring"; page: number; pageSize: number }
+export const FINANCIAL_MOVEMENT_SOURCES = [
+  "sale", "purchase", "expense", "customer", "supplier", "trader", "manual-deposit", "manual-withdrawal",
+  "transfer", "employee", "owner", "opening-balance", "other",
+] as const;
+export type FinancialMovementSource = typeof FINANCIAL_MOVEMENT_SOURCES[number];
+export interface ReportFilters { type: ReportType; from?: string; to?: string; allTime?: boolean; unpaged?: boolean; partyId?: string; partyType?: ReportAccountRole; productId?: string; categoryId?: string; warehouseId?: string; paymentAccountId?: string; movementType?: string; movementSources?: FinancialMovementSource[]; direction?: "in" | "out"; groupBy?: ReportGroup; sortBy?: "quantity" | "sales" | "name" | "profit"; sortKey?: string; sortDirection?: "asc" | "desc"; debtSide?: "receivable" | "payable" | "clear"; search?: string; expenseCategoryId?: string; expenseCategoryKind?: "recurring" | "nonrecurring"; page: number; pageSize: number }
 export interface ReportMeta { page: number; pageSize: number; totalRows: number; totalPages: number; accountTotals?: Array<{ account: string; incoming: number; outgoing: number; net: number }> }
 export interface OverviewInvoiceRow extends ReportRow { id: string; documentId: string; kind: "sale" | "decant-sale" | "purchase" | "decant-purchase" | "expense" | "employee-payment" | "employee-accrual"; type: string; number: string; sequence: number | null; occurredAt: string; invoiceValue: number; cost: number; profit: number | null }
 export interface OverviewBankAccount { id: string; name: string; balance: number }

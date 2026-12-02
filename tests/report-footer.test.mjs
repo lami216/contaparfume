@@ -20,6 +20,11 @@ test("visible reports expose exact semantic footer keys",()=>{
   assert.deepEqual(keys("financial"),["businessIncoming","businessOutgoing","businessNet","balanceNet"]);
   assert.deepEqual(keys("expenses"),["recurringTotal","nonrecurringTotal"]);
 });
+test("financial source filter totals include manual movements without changing operating metrics", () => {
+  const report = result({ incoming: 150, outgoing: 40, balanceNet: 110, businessIncoming: 0, businessOutgoing: 0, businessNet: 0 });
+  const totals = buildReportFooterMetrics({ type: "financial", result: report, financialSourceFiltered: true });
+  assert.deepEqual(totals.map(({ key, value }) => [key, value]), [["incoming", 150], ["outgoing", 40], ["balanceNet", 110]]);
+});
 test("footer tones follow business meaning and meaningful zero stays visible",()=>{
   const debts=buildReportFooterMetrics({type:"debts",result:result({receivable:20,payable:10,net:10,count:2})});
   assert.deepEqual(debts.map(x=>x.tone),["positive","negative","positive","neutral"]);
@@ -95,8 +100,8 @@ test("expense screen, printable output and export share columns without the reti
   assert.doesNotMatch(expenseColumns, /recurring|\["[^"]+",tr\("النوع"\)/);
   assert.match(expenseColumns, /expenseCategory/);
   assert.doesNotMatch(voucher, /recurringId|مصروف متكرر/);
-  assert.match(ui, /printTable=reportTableModel\(reportColumns\(/);
-  assert.match(ui, /buildReportFooterMetrics\(\{type,result:printResult/);
+  assert.match(ui, /printTable\s*=\s*reportTableModel\(reportColumns\(/);
+  assert.match(ui, /buildReportFooterMetrics\(\{\s*type,\s*result:\s*printResult/);
   const metrics = buildReportFooterMetrics({
     type: "expenses",
     result: result({ total: 600, count: 3, recurringTotal: 300, nonrecurringTotal: 300 }),

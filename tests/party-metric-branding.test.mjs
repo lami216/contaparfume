@@ -14,9 +14,13 @@ test("party list and account summaries keep both debt directions visible in the 
   assert.match(app, /return <PartyMetricStrip items=\{items\} aggregate\/>/);
   assert.match(app, /<PartyMetricStrip items=\{trader\s*\?\s*\[/);
   const aggregate = app.slice(app.indexOf("function PartyAggregateMetrics"), app.indexOf("function Parties"));
-  assert.equal((aggregate.match(/labelKey:/g) ?? []).length, 11);
+  assert.equal((aggregate.match(/labelKey:/g) ?? []).length, 10);
   assert.match(aggregate,/labelKey:"إجمالي المستحقات لنا"/);
   assert.match(aggregate,/labelKey:"إجمالي المستحقات علينا"/);
+  const accountViews = app.slice(app.indexOf("function PartyAggregateMetrics"), app.indexOf("export const ALL_WAREHOUSES"));
+  assert.doesNotMatch(accountViews, /grossProfit|الربح الإجمالي|إجمالي الربح/);
+  assert.match(accountViews, /labelKey: "عدد فواتير الشراء"/);
+  assert.match(accountViews, /labelKey: "مشترياتنا من التاجر"/);
   assert.doesNotMatch(css, /party-list-metrics/);
   assert.match(css, /\.party-trade-metrics\{flex-wrap:nowrap\}/);
   assert.match(css, /@media\(max-width:760px\)\{\.party-trade-metrics\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}\}/);

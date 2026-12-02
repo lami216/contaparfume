@@ -1,6 +1,7 @@
 import type { Locale } from "./locale";
 
 const exactFrench: Record<string, string> = {
+  "مصدر الحركة المالية غير صالح": "La source du mouvement financier est invalide.",
   "تاريخ الفاتورة غير صالح": "La date de la facture est invalide.",
   "وقت تسجيل الفاتورة غير صالح": "L’heure d’enregistrement de la facture est invalide.",
   "لا يمكن تغيير تاريخ الفاتورة بعد حفظها": "La date de la facture est fixe après l’enregistrement.",

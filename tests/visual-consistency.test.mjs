@@ -216,9 +216,9 @@ test("party financial summaries use explicit business-semantic tones", () => {
   assert.match(parties, /partyTradeMetrics/);
   assert.match(party, /data\.partyFinancialSummaries/);
   assert.match(party, /partyTradeMetrics/);
-  assert.match(parties, /grossProfit.*metric-positive.*grossProfit.*metric-negative.*metric-neutral/);
   assert.match(party, /PartyMetricStrip.*cashIn.*cashOut/s);
-  assert.match(party, /grossProfit.*positive.*grossProfit.*negative.*neutral/);
+  assert.match(party, /labelKey: "إجمالي ما دفع لنا", value: summary\?\.cashIn \?\? 0, tone: "positive"/);
+  assert.match(party, /labelKey: "إجمالي ما دفعناه له", value: summary\?\.cashOut \?\? 0, tone: "negative"/);
   assert.match(parties, /balance>0\?"positive":balance<0\?"negative"/);
   assert.match(css, /\.party-trade-metrics b\{[^}]*font-size:16px/);
   assert.match(css, /\.metric-positive,.metric-positive b\{color:#15803d/);

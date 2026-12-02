@@ -9,7 +9,7 @@ import { presentVolumeMovement, lineLiquidMl } from "../app/perfume-volume.ts";
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unused-vars */
 import type { SqliteDatabase as Db, DbDocument as Document } from "./sqlite.ts";
 type FindCursor<T> = ReturnType<Db["collection"]>["find"] extends (...args:any[])=>infer R ? R : never;
-import type { ReportFilters, ReportResponse, ReportRow, ReportType } from "../app/report-types.ts";
+import { FINANCIAL_MOVEMENT_SOURCES, type FinancialMovementSource, type ReportFilters, type ReportResponse, type ReportRow, type ReportType } from "../app/report-types.ts";
 import type { SalesByProductReportRow } from "../app/report-types.ts";
 import { inventoryUnitCost, isProductExpired, resolvePartyType } from "../app/domain.ts";
 import { displayDocumentNumber, displayStockMovementDocumentNumber, displayFinancialMovementDocumentNumber } from "./document-sequences.ts";
@@ -52,7 +52,9 @@ export function parseReportFilters(url: URL): ReportFilters {
   const pick = <T extends string>(key: string, allowed: T[], fallback?: T) => { const value = text(url.searchParams.get(key)); if (!value) return fallback; if (!allowed.includes(value as T)) throw new Error(`الفلتر ${key} غير صالح`); return value as T; };
   const sortKey=text(url.searchParams.get("sortKey"))||undefined;
   if(sortKey&&!REPORT_SORT_KEYS[type].has(sortKey))throw new Error("حقل ترتيب التقرير غير صالح");
-  return { type, from: from || undefined, to: to || undefined, allTime, unpaged, partyId: text(url.searchParams.get("partyId")) || undefined, partyType: pick("partyType", ["employee", "customer", "supplier", "trader"]), productId: text(url.searchParams.get("productId")) || undefined, categoryId: text(url.searchParams.get("categoryId")) || undefined, paymentAccountId: text(url.searchParams.get("paymentAccountId")) || undefined, movementType: text(url.searchParams.get("movementType")) || undefined, direction: pick("direction", ["in", "out"]), groupBy: pick("groupBy", ["invoice", "product"], "invoice"), sortBy: pick("sortBy", ["quantity", "sales", "name", "profit"], "quantity"), sortKey, sortDirection:sortKey?pick("sortDirection",["asc","desc"],"asc"):undefined, debtSide: pick("debtSide", ["receivable", "payable", "clear"]), expenseCategoryId:type==="expenses"?(text(url.searchParams.get("expenseCategoryId"))||undefined):undefined, expenseCategoryKind:type==="expenses"?pick("expenseCategoryKind",["recurring","nonrecurring"]):undefined, search: text(url.searchParams.get("search")) || undefined, page, pageSize };
+  const movementSources = type === "financial" ? [...new Set(url.searchParams.getAll("movementSource"))] as FinancialMovementSource[] : [];
+  if (movementSources.some(source => !FINANCIAL_MOVEMENT_SOURCES.includes(source))) throw new Error("مصدر الحركة المالية غير صالح");
+  return { type, from: from || undefined, to: to || undefined, allTime, unpaged, partyId: text(url.searchParams.get("partyId")) || undefined, partyType: pick("partyType", ["employee", "customer", "supplier", "trader"]), productId: text(url.searchParams.get("productId")) || undefined, categoryId: text(url.searchParams.get("categoryId")) || undefined, paymentAccountId: text(url.searchParams.get("paymentAccountId")) || undefined, movementType: text(url.searchParams.get("movementType")) || undefined, ...(movementSources.length ? { movementSources } : {}), direction: pick("direction", ["in", "out"]), groupBy: pick("groupBy", ["invoice", "product"], "invoice"), sortBy: pick("sortBy", ["quantity", "sales", "name", "profit"], "quantity"), sortKey, sortDirection:sortKey?pick("sortDirection",["asc","desc"],"asc"):undefined, debtSide: pick("debtSide", ["receivable", "payable", "clear"]), expenseCategoryId:type==="expenses"?(text(url.searchParams.get("expenseCategoryId"))||undefined):undefined, expenseCategoryKind:type==="expenses"?pick("expenseCategoryKind",["recurring","nonrecurring"]):undefined, search: text(url.searchParams.get("search")) || undefined, page, pageSize };
 }
 
 /** Stored timestamps are canonical ISO strings, so lexical boundaries are exact and
@@ -104,6 +106,35 @@ const productConstraint = (f: ReportFilters, categoryScope: ProductScope) => f.p
 export const OPERATING_FINANCIAL_TYPES = new Set(["sale", "purchase", "decant-sale", "decant-purchase", "expense", "employee-payment", "party-receipt", "party-payment"]);
 export const financialMovementKind = (type: unknown) => { const value=String(type??""); if(value==="decant-sale"||value.startsWith("sale:"))return "sale"; if(value==="decant-purchase"||value.startsWith("purchase:"))return "purchase"; return value; };
 export const isOperatingFinancialMovement = (type: unknown) => OPERATING_FINANCIAL_TYPES.has(financialMovementKind(type));
+
+const financialSourcesByKind = new Map<string, FinancialMovementSource>([
+  ["sale", "sale"], ["purchase", "purchase"], ["expense", "expense"], ["employee-payment", "employee"],
+  ["manual-deposit", "manual-deposit"], ["manual-withdrawal", "manual-withdrawal"],
+  ["transfer-in", "transfer"], ["transfer-out", "transfer"],
+  ["opening-balance", "opening-balance"], ["opening-balance-correction", "opening-balance"], ["balance-correction", "opening-balance"],
+]);
+const partyFinancialKinds = new Set(["party-receipt", "party-payment"]);
+const partyFinancialSources = new Set<FinancialMovementSource>(["customer", "supplier", "trader", "other"]);
+const movementPartyId = (movement: Document, document?: Document) => String(movement.partyId || document?.partyId || "");
+
+async function filterFinancialSources(db: Db, movements: Document[], sources: readonly FinancialMovementSource[], linkedById: ReadonlyMap<string, Document>) {
+  const selected = new Set(sources);
+  const needsParties = sources.some(source => partyFinancialSources.has(source));
+  const partyIds = needsParties ? [...new Set(movements.filter(row => partyFinancialKinds.has(String(row.type)))
+    .map(row => movementPartyId(row, linkedById.get(String(row.documentId)))).filter(Boolean))] : [];
+  const parties = partyIds.length ? await db.collection("parties").find({ id: { $in: partyIds } }).project({ id: 1, partyType: 1 }).toArray() : [];
+  const sourcesByPartyId = new Map(parties.map(party => [String(party.id), resolvePartyType(party)]));
+  return movements.filter(row => {
+    const kind = financialMovementKind(row.type);
+    const document = linkedById.get(String(row.documentId));
+    if (kind === "expense" && document?.ownerId && selected.has("owner")) return true;
+    if (partyFinancialKinds.has(kind)) {
+      const role = sourcesByPartyId.get(movementPartyId(row, document)) ?? row.partyType ?? document?.partyType;
+      return selected.has(role === "customer" || role === "supplier" || role === "trader" ? role : "other");
+    }
+    return selected.has(financialSourcesByKind.get(kind) ?? "other");
+  });
+}
 
 type Cost = { unit: number | null; source: "snapshot" | "historical-purchase" | "historical-opening" | "unknown" };
 
@@ -341,10 +372,11 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
   }
   if (f.type === "financial") {
     const query:Document={...matchDate(f),status:{$ne:"reversed"},isReversal:{$ne:true}};if(f.movementType)query.type=f.movementType==="sale"?{$regex:"^(?:sale(?::|$)|decant-sale$)"}:f.movementType==="purchase"?{$regex:"^(?:purchase(?::|$)|decant-purchase$)"}:f.movementType;if(f.paymentAccountId)query.paymentMethod=f.paymentAccountId;if(f.direction)query.direction=f.direction;
-    const all=await db.collection("financialMovements").find(query).toArray();
-    const linkedIds = [...new Set(all.map(row => String(row.documentId ?? "")).filter(Boolean))];
-    const linked = linkedIds.length ? await db.collection("documents").find({ id: { $in: linkedIds } }).project({id:1,kind:1,number:1,sequence:1,voucherPrefix:1,voucherSequence:1}).toArray() : [];
+    const candidates = await db.collection("financialMovements").find(query).toArray();
+    const linkedIds = [...new Set(candidates.map(row => String(row.documentId ?? "")).filter(Boolean))];
+    const linked = linkedIds.length ? await db.collection("documents").find({ id: { $in: linkedIds } }).project({id:1,kind:1,number:1,sequence:1,voucherPrefix:1,voucherSequence:1,partyId:1,partyType:1,ownerId:1}).toArray() : [];
     const linkedById = new Map(linked.map(row => [String(row.id), row]));
+    const all = f.movementSources?.length ? await filterFinancialSources(db, candidates, f.movementSources, linkedById) : candidates;
     const ordered=[...all].sort((a,b)=>String(b.occurredAt).localeCompare(String(a.occurredAt))),allRows:ReportRow[]=ordered.map(row=>({id:String(row.id),documentId:String(row.documentId),occurredAt:String(row.occurredAt),paymentMethod:String(row.paymentMethod),movementType:financialMovementKind(row.type),partyId:String(row.partyId??""),employeeId:row.employeeId?String(row.employeeId):undefined,partyType:row.employeeId?"employee":undefined,incoming:row.direction==="in"?n(row.amount):0,outgoing:row.direction==="out"?n(row.amount):0,party:String(row.employeeName??row.partyName??""),note:statementNote(row),description:movementStatement(row),documentNumber:displayFinancialMovementDocumentNumber(row,linkedById.get(String(row.documentId)))})),rows=pageReportRows(sortReportRows(allRows,f),f),totalRows=allRows.length;
     const operating=all.filter(row=>isOperatingFinancialMovement(row.type)),businessIncoming=operating.filter(row=>row.direction==="in").reduce((sum,row)=>sum+n(row.amount),0),businessOutgoing=operating.filter(row=>row.direction==="out").reduce((sum,row)=>sum+n(row.amount),0),balanceNet=all.reduce((sum,row)=>sum+(row.direction==="in"?n(row.amount):-n(row.amount)),0);
     return {report:f.type,from:f.from!,to:f.to!,summary:{incoming:all.filter(row=>row.direction==="in").reduce((sum,row)=>sum+n(row.amount),0),outgoing:all.filter(row=>row.direction==="out").reduce((sum,row)=>sum+n(row.amount),0),net:balanceNet,businessIncoming,businessOutgoing,businessNet:businessIncoming-businessOutgoing,balanceNet,operatingIncoming:businessIncoming,operatingOutgoing:businessOutgoing,operatingNet:businessIncoming-businessOutgoing},rows,meta:pagination(totalRows,f)};

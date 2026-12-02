@@ -9,10 +9,12 @@ test("report footer labels follow the selected language", async () => {
   assert.match(footer, /translate\?: \(label: string\) => string/);
   assert.match(footer, /t\("صافي المبيعات"\)/);
   assert.match(footer, /t\("المقبوضات التشغيلية"\)/);
-  assert.match(ui, /translate:tr/);
+  assert.match(ui, /translate:\s*tr\b/);
   assert.match(messages, /"صافي المبيعات": "Ventes nettes"/);
   assert.match(messages, /"تكلفة البضاعة المباعة": "Coût des marchandises vendues"/);
   assert.match(messages, /"المقبوضات التشغيلية": "Encaissements d’exploitation"/);
+  assert.match(messages, /"financialSources.totalIncoming": "Total des entrées"/);
+  assert.match(messages, /"financialSources.totalOutgoing": "Total des sorties"/);
   assert.match(messages, /"الوضع الحالي": "Situation actuelle"/);
   assert.match(messages, /"أداء الفترة": "Performance sur la période"/);
 });
