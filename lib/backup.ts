@@ -1,7 +1,7 @@
 import { recoverHistoricalSaleCosts } from "./sale-cost-recovery.ts";
 import { recoverHistoricalStockData } from "./stock-data-recovery.ts";
 import type { SqliteSession as ClientSession, SqliteDatabase as Db, DbDocument as Document } from "./sqlite.ts";
-import { ensureDatabaseSchema } from "./sqlite.ts";
+import { ensureDatabaseSchema, repairLegacyPartyIds } from "./sqlite.ts";
 import { rebuildDocumentSequenceCounters } from "./document-sequences.ts";
 import { EJSON } from "bson";
 import { resolvePartyType } from "../app/domain.ts";
@@ -167,6 +167,7 @@ export async function restoreNativeBackup(db: Db, backup: ContaBackup, session: 
   validateInvariants(await createNativeBackup(db));
 }
 export async function ensureLegacyCompatibility(db: Db, session?: ClientSession) {
+  repairLegacyPartyIds(db);
   const parties=await db.collection("parties").find({}, {session}).toArray();
   for(const party of parties)if(!party.partyType)await db.collection("parties").updateOne({_id:party._id},{$set:{partyType:resolvePartyType(party)}},{session});
   const sales=await db.collection("documents").find({kind:"sale"},{session}).sort({businessDate:1,occurredAt:1,id:1}).toArray(),used=new Map<string,Set<number>>();

@@ -6,7 +6,7 @@ import { log } from "../../../lib/log";
 import { getPrincipalFromRequest, hasCapability, type Capability } from "../../../lib/auth";
 import { peekNextDocumentSequence, ensureStockSettlementNumberingReady, displayStockMovementDocumentNumber, displayFinancialMovementDocumentNumber } from "../../../lib/document-sequences";
 import { calculatePartyFinancialSummaries } from "../../party-metrics";
-import { paymentAccountsByReference } from "../../bank-filters";
+import { countsTowardBankIncomeOrExpenses, financialMovementKind, paymentAccountsByReference } from "../../bank-filters";
 import { productsWithCurrentCosts } from "../../../lib/product-cost.ts";
 import { getInvoiceBranding } from "../../../lib/invoice-branding";
 import { getCurrencySettings } from "../../../lib/currency-settings";
@@ -52,7 +52,6 @@ export async function GET(request: Request) {const licenseDenied=await requireVa
     }));
     const partyMetricDocuments=(documents as Array<Record<string,unknown>>).filter(document=>["sale","decant-sale","return","purchase","decant-purchase"].includes(String(document.kind)));
     const effectivePartyMetricMovements=effectiveFinancialMovements.filter(movement=>typeof movement.partyId==="string");
-    const nonOperatingTypes=new Set(["opening-balance","opening-balance-correction"]);
     const accountsByReference = paymentAccountsByReference(paymentAccounts);
     const totalByAccount = new Map<string, { income: number; expenses: number; purchaseTotal: number; derivedOpening: number }>();
     for (const movement of effectiveFinancialMovements) {
@@ -60,11 +59,14 @@ export async function GET(request: Request) {const licenseDenied=await requireVa
       const accountId = String(accountsByReference.get(reference)?.id ?? reference);
       const total = totalByAccount.get(accountId) ?? { income: 0, expenses: 0, purchaseTotal: 0, derivedOpening: 0 };
       const amount = Number(movement.amount ?? 0);
-      if (nonOperatingTypes.has(String(movement.type))) {
+      const kind = financialMovementKind(movement.type);
+      if (kind === "opening-balance" || kind === "opening-balance-correction") {
         const delta = Number(movement.delta);
         total.derivedOpening += Number.isFinite(delta) ? delta : movement.direction === "out" ? -amount : amount;
-      } else if (movement.direction === "in") total.income += amount;
-      else if (movement.direction === "out") total.expenses += amount;
+      } else if (countsTowardBankIncomeOrExpenses(kind)) {
+        if (movement.direction === "in") total.income += amount;
+        else if (movement.direction === "out") total.expenses += amount;
+      }
       if (movement.type === "purchase" || movement.type === "decant-purchase") total.purchaseTotal += amount;
       totalByAccount.set(accountId, total);
     }
