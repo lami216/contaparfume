@@ -40,37 +40,40 @@ test('notional allocation uses stable IDs and0.001 remainder without changing ac
   assert.equal(allocateOwnerProfit(500, []).size, 0);
 });
 
-test('closed profit500 assigns250 each; actual drawing50 gives store450 and owner balances200/250 exactly once', async t => {
+test('profit of 500 assigns 250 each; actual drawing of 50 gives store 450 and monthly balances of 200 and 250 exactly once', async t => {
   const f = await fixture(t), a = await f.owner('Synthetic A'), b = await f.owner('Synthetic B');
   await f.sale(); const withdrawal = await f.draw(a), before = await f.state();
   const report = await f.report('2026-09-10'), august = report.months.find(row => row.month === '2026-08');
   assert.equal(report.today, '2026-09-10'); assert.equal(report.currentMonth, '2026-09');
-  assert.deepEqual([august.closed, august.costKnown, august.profitBeforeDraws, august.drawn, august.availableProfit], [true, true, 500, 50, 450]);
-  assert.deepEqual(report.owners.find(row => row.id === a), { id: a, name: 'Synthetic A', activeFromMonth: '2026-08', revision: 0, allocated: 250, drawn: 50, balance: 200 });
-  assert.equal(report.owners.find(row => row.id === b).balance, 250);
+  assert.deepEqual([august.closed, august.canClose, august.costKnown, august.profitBeforeDraws, august.drawn, august.availableProfit], [false, true, true, 500, 50, 450]);
+  assert.equal(august.shares.find(row => row.ownerId === a).balance, 200);
+  assert.equal(august.shares.find(row => row.ownerId === b).balance, 250);
   assert.equal(report.withdrawals.find(row => row.id === withdrawal).note, 'شراء\nSynthetic literal drawing note');
   const repeated = await f.report('2026-09-10'); assert.deepEqual(repeated, report);
   assert.deepEqual(await f.state(), before, 'Report creates no allocation document, accrual, audit marker, cash/debt/stock mutation or cache write');
   const original = await f.db.collection('documents').findOne({ id: withdrawal });
   await f.action({ type: 'owner-draw.update', documentId: withdrawal, expectedRevision: original.revision, amount: 70 });
   const edited = await f.report('2026-09-10');
-  assert.equal(edited.owners.find(row => row.id === a).balance, 180); assert.equal(edited.months[0].availableProfit, 430); assert.equal(edited.months[0].profitBeforeDraws, 500);
+  assert.equal(edited.months[0].shares.find(row => row.ownerId === a).balance, 180); assert.equal(edited.months[0].availableProfit, 430); assert.equal(edited.months[0].profitBeforeDraws, 500);
   const revised = await f.db.collection('documents').findOne({ id: withdrawal });
   await f.action({ type: 'owner-draw.void', documentId: withdrawal, expectedRevision: revised.revision });
   const canceled = await f.report('2026-09-10');
-  assert.equal(canceled.owners.find(row => row.id === a).balance, 250); assert.equal(canceled.months[0].drawn, 0); assert.equal(canceled.withdrawals.find(row => row.id === withdrawal).status, 'voided');
+  assert.equal(canceled.months[0].shares.find(row => row.ownerId === a).balance, 250); assert.equal(canceled.months[0].drawn, 0); assert.equal(canceled.withdrawals.find(row => row.id === withdrawal).status, 'voided');
   assert.equal((await f.db.collection('paymentAccounts').findOne({ id: 'cash' })).balance, 10000);
 });
 
-test('UTC month remains unallocated while open and closes only at the next UTC boundary', async t => {
+test('an open month shows provisional allocations and only an ended month can be closed manually', async t => {
   const f = await fixture(t), a = await f.owner('Synthetic month A'), b = await f.owner('Synthetic month B');
   await f.sale(); await f.draw(a);
-  const open = await buildOwnerAccountsReport(f.db, new Date('2026-08-31T23:59:59.999Z'));
-  assert.equal(open.months[0].closed, false); assert.equal(open.months[0].availableProfit, 450);
-  assert.deepEqual(open.owners.map(row => row.allocated), [0, 0]); assert.equal(open.owners.find(row => row.id === a).balance, -50);
-  const before = await f.state(), closed = await buildOwnerAccountsReport(f.db, new Date('2026-09-01T00:00:00.000Z'));
-  assert.equal(closed.months[0].closed, true); assert.equal(closed.owners.find(row => row.id === b).allocated, 250);
-  assert.deepEqual(await f.state(), before, 'Crossing a report cutoff never posts an actual allocation');
+  const open = await f.report('2026-08-31');
+  assert.equal(open.months[0].closed, false); assert.equal(open.months[0].canClose, false); assert.equal(open.months[0].availableProfit, 450);
+  assert.deepEqual(open.months[0].shares.map(row => row.allocated), [250, 250]);
+  assert.equal(open.months[0].shares.find(row => row.ownerId === a).balance, 200);
+  await assert.rejects(f.action({ type: 'owner-month.close', month: '2026-08', expectedRevision: 0, carry: [] }, '2026-08-31'));
+  const before = await f.state(), ended = await f.report('2026-09-01');
+  assert.equal(ended.months[0].closed, false); assert.equal(ended.months[0].canClose, true);
+  assert.equal(ended.months[0].shares.find(row => row.ownerId === b).allocated, 250);
+  assert.deepEqual(await f.state(), before, 'Crossing a month boundary does not post a closing');
 });
 
 test('later enrollment does not dilute older months and renaming preserves original drawing names', async t => {
@@ -81,9 +84,13 @@ test('later enrollment does not dilute older months and renaming preserves origi
   await f.action({ type: 'owner.update', id: a, expectedRevision: renamed.revision, name: 'Synthetic renamed owner' }, '2026-09-20');
   const report = await f.report('2026-10-01');
   assert.deepEqual(report.months.map(row => row.month), ['2026-08', '2026-09', '2026-10']);
-  assert.equal(report.months[0].shares.length, 2); assert.equal(report.months[1].shares.length, 3);
-  assert.equal(report.owners.find(row => row.id === a).balance, 300);
-  assert.equal(report.owners.find(row => row.id === b).balance, 350); assert.equal(report.owners.find(row => row.id === c).balance, 100);
+  const [august, september] = report.months;
+  assert.equal(august.shares.find(row => row.ownerId === a).balance, 200);
+  assert.equal(august.shares.find(row => row.ownerId === b).balance, 250);
+  assert.equal(august.shares.find(row => row.ownerId === c)?.allocated ?? 0, 0);
+  assert.equal(september.shares.length, 3);
+  assert.equal(september.shares.reduce((sum, row) => sum + row.allocated, 0), 300);
+  for (const row of september.shares) assert(Math.abs(row.balance - 100) <= 0.021);
   assert.equal(report.withdrawals[0].ownerName, 'Synthetic original name'); assert.equal(report.owners.find(row => row.id === a).name, 'Synthetic renamed owner');
 });
 
@@ -153,12 +160,71 @@ test('negative and unknown closed months do not invent shares; empty enrollment 
   for (const cost of [100, null]) await t.test(cost === null ? 'unknown' : 'loss', async t => {
     const f = await fixture(t), a = await f.owner('Synthetic loss owner'); await f.sale('sale-uncertain', '2026-08-15', 100, cost); await f.draw(a);
     const before = await f.state(), report = await f.report('2026-09-01'), august = report.months[0];
-    assert.equal(report.owners[0].allocated, 0); assert.equal(report.owners[0].balance, -50);
+    assert.equal(august.shares[0].allocated, cost === null ? null : 0);
+    assert.equal(august.shares[0].balance, cost === null ? null : -50);
     assert.equal(august.costKnown, cost !== null); assert.equal(august.profitBeforeDraws, cost === null ? null : -400); assert.equal(august.availableProfit, cost === null ? null : -450);
     assert.deepEqual(await f.state(), before);
+    if (cost === null) {
+      const close = { type: 'owner-month.close', month: '2026-08', expectedRevision: 0, carry: [{ ownerId: a, carryForward: false }] };
+      await assert.rejects(f.action(close, '2026-09-01'), /تكلفة بعض المبيعات/);
+      await f.action({ ...close, percentages: [{ ownerId: a, percent: 0 }] }, '2026-09-01');
+      const zero = (await f.report('2026-09-01')).months[0];
+      assert.deepEqual([zero.closed, zero.costKnown, zero.shares[0].allocated, zero.shares[0].balance, zero.shares[0].carryAmount], [true, false, 0, -50, 0]);
+    }
   });
   const f = await fixture(t); await f.sale('current-unenrolled', '2026-08-15');
   const empty = await f.report('2026-08-20'); assert.deepEqual(empty.owners, []); assert.equal(empty.months.length, 1); assert.equal(empty.months[0].availableProfit, 500); assert.deepEqual(empty.months[0].shares, []);
+});
+
+test('monthly percentages, positive or negative carry and explicit reset stay isolated and freeze at close', async t => {
+  const f = await fixture(t), a = await f.owner('Synthetic August A'), b = await f.owner('Synthetic August B');
+  await f.sale('earlier-sale', '2026-07-11');
+  await f.sale('synthetic-august', '2026-08-15', 800);
+  await f.sale('synthetic-september', '2026-09-15', 1000);
+  const drawId = await f.draw(a, 200);
+  await f.draw(b, 100);
+  const month = async (day, key) => (await f.report(day)).months.find(row => row.month === key);
+  const share = (row, ownerId) => row.shares.find(entry => entry.ownerId === ownerId);
+  const percentages = (month, values, expectedRevision = 0) => ({ type: 'owner-month.update', month, percentages: values.map(([ownerId, percent]) => ({ ownerId, percent })), expectedRevision });
+  const close = (month, carry, expectedRevision = 0) => ({ type: 'owner-month.close', month, expectedRevision, carry: carry.map(([ownerId, carryForward]) => ({ ownerId, carryForward })) });
+  const july = await month('2026-08-19', '2026-07');
+  assert.equal(july.profitBeforeDraws, 500);
+  assert(july.shares.every(row => row.percent === 0 && row.allocated === 0));
+  await f.action(close('2026-07', july.shares.map(row => [row.ownerId, false]), july.revision), '2026-08-19');
+  assert.equal((await month('2026-08-19', '2026-07')).closed, true);
+  const revision = (await month('2026-08-30', '2026-08')).revision;
+  await assert.rejects(f.action(percentages('2026-08', [[a, 70], [b, 40]], revision), '2026-08-30'));
+  await f.action(percentages('2026-08', [[a, 70], [b, 20]], revision), '2026-08-30');
+  let august = await month('2026-08-30', '2026-08');
+  assert.deepEqual([august.profitBeforeDraws, august.availableProfit, share(august, a).allocated, share(august, b).allocated], [300, 0, 210, 60]);
+  await f.action(percentages('2026-08', [[a, 50], [b, 50]], august.revision), '2026-08-30');
+  august = await month('2026-09-20', '2026-08');
+  assert.deepEqual([share(august, a).balance, share(august, b).balance], [-50, 50]);
+  const cashBefore = await f.db.collection('paymentAccounts').findOne({ id: 'cash' });
+  const movementsBefore = await f.db.collection('financialMovements').find().toArray();
+  const documentsBefore = await f.db.collection('documents').find().toArray();
+  await f.action(close('2026-08', [[a, true], [b, true]], august.revision), '2026-09-20');
+  const frozen = await month('2026-09-20', '2026-08');
+  assert.equal(frozen.closed, true);
+  assert.deepEqual([share(frozen, a).carryAmount, share(frozen, b).carryAmount], [-50, 50]);
+  let september = await month('2026-09-20', '2026-09');
+  assert.deepEqual([share(september, a).openingBalance, share(september, b).openingBalance], [-50, 50]);
+  await f.action(percentages('2026-09', [[a, 20], [b, 80]], september.revision), '2026-09-20');
+  september = await month('2026-09-20', '2026-09');
+  assert.deepEqual([share(september, a).balance, share(september, b).balance], [50, 450]);
+  const scoped = await buildOwnerAccountsReport(f.db, clock('2026-09-20'), '2026-09');
+  assert.deepEqual(scoped.months.find(row => row.month === '2026-09'), september);
+  assert.deepEqual(scoped.months.map(row => [row.month, row.closed]), [['2026-07', true], ['2026-08', true], ['2026-09', false]]);
+  await assert.rejects(f.action(percentages('2026-08', [[a, 0], [b, 100]], frozen.revision), '2026-09-20'));
+  await assert.rejects(f.action({ type: 'owner-draw.void', documentId: drawId, expectedRevision: 0 }, '2026-09-20'));
+  assert.deepEqual(await f.db.collection('paymentAccounts').findOne({ id: 'cash' }), cashBefore);
+  assert.deepEqual(await f.db.collection('financialMovements').find().toArray(), movementsBefore);
+  assert.deepEqual(await f.db.collection('documents').find().toArray(), documentsBefore);
+  await f.action(close('2026-09', [[a, false], [b, false]], september.revision), '2026-10-03');
+  const october = await month('2026-10-03', '2026-10');
+  assert.deepEqual(october.shares.map(row => row.openingBalance), [0, 0]);
+  await f.db.collection('documents').updateOne({ id: 'synthetic-august' }, { $set: { status: 'voided' } });
+  assert.deepEqual(await month('2026-10-03', '2026-08'), frozen, 'Later changes elsewhere do not rewrite the closed owner statement');
 });
 
 test('actual GET requires license and owners.view and performs no database writes for a viewer', async t => {

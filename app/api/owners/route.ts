@@ -9,7 +9,8 @@ export async function GET(request: Request) {
   const denied = await requireCapability(request, "owners.view");
   if (denied) return denied;
   try {
-    return Response.json(await buildOwnerAccountsReport(await getDatabase()));
+    const month = new URL(request.url).searchParams.get("month") ?? undefined;
+    return Response.json(await buildOwnerAccountsReport(getDatabase(), new Date(), month));
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "تعذر إعداد كشف حسابات الملاك" }, { status: 400 });
   }

@@ -8,6 +8,7 @@ import { appendDocumentNote } from "../lib/document-notes";
 import EmployeesPage from "./employees-page";
 import ActivityReport from "./activity-report";
 import OwnersPage from "./owners-page";
+import type { OwnerAccountSource } from "./owner-account-types";
 import FinancialSourceFilter, { financialSourceText } from "./financial-source-filter";
 import ExpenseCategorySelect from "./expense-category-select";
 import { expenseCategoryKindLabel, type ExpenseCategoryKind } from "./expense-category-kind";
@@ -345,7 +346,7 @@ function ContaAppContent() {
   const can=(capability:string)=>data.principal.principalType==="owner"||data.principal.permissions.includes(capability);
   const settingsAllowed=(target:SettingsTab)=>target==="license"||target==="contact"||can("settings.view")&&(target==="general"||(target==="users"?can("settings.users.manage"):can("settings.backup.manage")||can("settings.legacy.import")));
   const [employeeSourceId,setEmployeeSourceId]=useState<string|null>(null);
-  const [ownerSourceId,setOwnerSourceId]=useState<string|null>(null);
+  const [ownerSource,setOwnerSource]=useState<OwnerAccountSource|null>(null);
   const viewCapability:Record<View,string>={owners:"owners.view",employees:"employees.view",pos:"pos.view",purchases:"purchases.view",decantInvoices:"perfume.divisions.view",expenses:"expenses.view",customers:"customers.view",suppliers:"suppliers.view",traders:"customers.view",warehouses:"warehouses.inventory.view",warehouseAdmin:"warehouses.view",transfers:"warehouses.transfer",adjustments:"warehouses.adjust",products:"products.view",records:"records.view",reports:"reports.view",banks:"banks.view",settings:"settings.view"};
   const canView=(id:View)=>id==="banks"?bankNav.some(item=>can(bankTabCapability[item.id])):id === "traders" ? partyCapabilities("trader", "view").every(can) : can(viewCapability[id]);
   const effectiveBankTab=can(bankTabCapability[bankTab])?bankTab:bankNav.find(item=>can(bankTabCapability[item.id]))?.id??bankTab;
@@ -371,7 +372,7 @@ function ContaAppContent() {
     if (!canView(id)) return false;
     if ((id !== view || options.replaceEditor) && !await prepareEditorReplacement()) return false;
     if (id !== "adjustments") setAdjustmentPrefill(null);
-    setExpenseEditRequest(null); setPartyPaymentEditRequest(null); setTransferEditRequest(null); setAdjustmentEditRequest(null); setBankSourceRequest(null); setReportSourceRequest(null); setOwnerSourceId(null);
+    setExpenseEditRequest(null); setPartyPaymentEditRequest(null); setTransferEditRequest(null); setAdjustmentEditRequest(null); setBankSourceRequest(null); setReportSourceRequest(null); setOwnerSource(null);
     setView(id); setDoc(null); setPartyDetail(null); setMenu(false); setWarehouseMenu(false); setInvoiceMenu(false); setReportMenu(false); setPartyMenu(false); setBankMenu(false); setSettingsMenu(false);
     return true;
   };
@@ -513,7 +514,7 @@ function ContaAppContent() {
     if(document.kind==="sale"){const edit=can("pos.edit")&&document.status==="posted"&&!document.legacyKey;if(!await navigate("pos",{replaceEditor:edit}))return;if(edit)setSaleEditRequest(document.id);return}
     if(document.kind==="purchase"){const edit=can("purchases.edit")&&document.status==="posted"&&!document.legacyKey;if(!await navigate("purchases",{replaceEditor:edit}))return;if(edit)setPurchaseEditRequest(document.id);return}
     if(document.kind==="decant-sale"||document.kind==="decant-purchase"){const edit=can("perfume.divisions.manage")&&document.status==="posted";if(!await navigate("decantInvoices",{replaceEditor:edit}))return;if(edit)setDecantEditRequest(document.id);return}
-    if(document.kind==="expense"&&document.ownerId){if(await navigate("owners",{replaceEditor:true}))setOwnerSourceId(document.ownerId);return}
+    if(document.kind==="expense"&&document.ownerId){if(await navigate("owners",{replaceEditor:true}))setOwnerSource({ownerId:document.ownerId,month:(document.businessDate||document.occurredAt).slice(0,7)});return}
     if(document.kind==="expense"){const edit=can("expenses.edit")&&document.status==="posted"&&!document.legacyKey;if(!await navigate("expenses",{replaceEditor:edit}))return;if(edit)setExpenseEditRequest(document.id);return}
     if(document.employeeId){if(!data.employees?.some(employee=>employee.id===document.employeeId))return;if(await navigate("employees",{replaceEditor:true}))setEmployeeSourceId(document.id);return}
     if (document.kind === "payment" && document.partyId) {
@@ -634,7 +635,7 @@ function ContaAppContent() {
                   registerEditorGuard={registerEditorGuard} prepareEditorReplacement={prepareEditorReplacement} />
               )}{" "}
               {view === "employees" && <EmployeesPage data={data} run={run} openDoc={openDoc} sourceId={employeeSourceId} clearSource={()=>setEmployeeSourceId(null)} registerEditorGuard={registerEditorGuard}/>}
-              {view === "owners" && <OwnersPage data={data} run={run} openDoc={openDoc} sourceId={ownerSourceId} clearSource={()=>setOwnerSourceId(null)} registerEditorGuard={registerEditorGuard}/>}
+              {view === "owners" && <OwnersPage data={data} run={run} openDoc={openDoc} source={ownerSource} clearSource={()=>setOwnerSource(null)} registerEditorGuard={registerEditorGuard}/>}
               {view === "products" && <Products data={data} run={run} sourceRequest={productSourceRequest} clearSourceRequest={()=>setProductSourceRequest(null)} openProductMovements={id=>void openProductMovementHistory(id)} />}{" "}
               {view === "warehouseAdmin" && <WarehouseAdmin data={data} run={run} canDelete={can("warehouses.delete")} />} {view === "warehouses" && (
                 <Warehouses data={data} run={run} openDoc={openDoc} sourceRequest={inventoryProductSourceRequest} clearSourceRequest={()=>setInventoryProductSourceRequest(null)} />

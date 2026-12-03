@@ -10,6 +10,7 @@ import { ensurePerfumeSystemCategories } from "./perfume-system-categories.ts";
 import { repairLegacyPayrollResume, validatePayrollSnapshot, type PayrollEmployee } from "./payroll.ts";
 import { invoiceAmountNumber, resolveInvoiceLineTotal, sumInvoiceLineTotals } from "../app/invoice-line-amount.ts";
 import { validateOwnerSnapshot } from "./owners.ts";
+import { validateOwnerMonthSnapshots } from "./owner-months.ts";
 import { activityAuditCursor, activityForRestore, systemActivityAfter, validateActivityRecords } from "./activity.ts";
 import { assertInvoiceDateSnapshot } from "./invoice-dates.ts";
 import { assertOperationDateSnapshot } from "./operation-dates.ts";
@@ -68,6 +69,7 @@ export function validateInvariants(b: ContaBackup) {
     for (const row of b.collections[name]) assertOperationDateSnapshot(row);
   }
   validateOwnerSnapshot(b.collections.owners??[], b.collections.documents, b.collections.financialMovements, b.collections.stockMovements);
+  validateOwnerMonthSnapshots(b.collections.appSettings, b.collections.owners??[], b.collections.documents);
   validatePayrollSnapshot(b.collections.employees??[], b.collections.documents, b.collections.financialMovements, b.collections.auditEvents);
   const products=unique(b.collections.products,"id","معرف المنتج"),categories=unique(b.collections.productCategories??[],"id","معرف الفئة"),warehouses=new Set(b.collections.warehouses.map(w=>String(w._id??w.id))),accounts=unique(b.collections.paymentAccounts,"id","معرف الحساب");
   const expenseCategories=unique(b.collections.expenseCategories??[],"id","معرف فئة المصروف");

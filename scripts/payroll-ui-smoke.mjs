@@ -151,7 +151,7 @@ async function main() {
       if(statementDocument)return <DocumentDetail document={statementDocument} data={data} close={()=>setStatementPreviewId(null)}/>;
       if(view==="bank-adjustment"||view==="bank-movements")return <Banks data={data} run={run} openDoc={id=>{window.__openedPayrollDocument=id;setStatementPreviewId(id)}} openSource={target=>{window.__openedReportSource=target}} tab={view==="bank-adjustment"?"adjustment":"movements"} sourceRequest={null} clearSourceRequest={()=>{}} registerEditorGuard={register} prepareEditorReplacement={prepare}/>;
       if(view==="financial-report")return <Reports data={data} openDoc={openDoc} openSource={target=>{window.__openedReportSource=target}} type="financial" sourceRequest={null} clearSourceRequest={()=>{}}/>;
-      if(view==="owners")return <OwnersPage data={data} run={run} openDoc={openDoc} sourceId={null} clearSource={()=>{}} registerEditorGuard={register}/>;
+      if(view==="owners")return <OwnersPage data={data} run={run} openDoc={openDoc} source={null} clearSource={()=>{}} registerEditorGuard={register}/>;
       if(view==="activity-report")return <ActivityReport canExport openDocument={openDoc} outputDialog={props=><OutputChoiceDialog {...props}/>}/>;
       if(view==="sales-report")return <Reports data={data} openDoc={openDoc} openSource={target=>{window.__openedReportSource=target}} type="sales" sourceRequest={null} clearSourceRequest={()=>{}}/>;
       if(view==="customers"||view==="suppliers"||view==="traders")return <Parties key={view} partyType={view==="customers"?"customer":view==="traders"?"trader":"supplier"} data={data} run={run} openParty={party=>{window.__openedParty=party.id;setSelectedPartyId(party.id);setView("party-detail")}} canEdit canDelete registerEditorGuard={register} prepareEditorReplacement={prepare}/>;
@@ -204,7 +204,7 @@ async function main() {
         request.url.startsWith("/api/activity?") ? await activityGET(webRequest) :
         request.url.startsWith("/api/history?") ? await historyGET(webRequest) :
         request.url.startsWith("/api/reports?") ? await reportsGET(webRequest) :
-        request.url === "/api/owners" ? await ownersGET(webRequest) :
+        (request.url === "/api/owners" || request.url.startsWith("/api/owners?")) ? await ownersGET(webRequest) :
         request.url === "/api/command" ? await POST(webRequest) : new Response("Not found", { status: 404 });
       response.writeHead(value.status, Object.fromEntries(value.headers));
       response.end(Buffer.from(await value.arrayBuffer()));

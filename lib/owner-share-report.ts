@@ -1,9 +1,14 @@
-import type { OwnerAccountsResponse, OwnerWithdrawal } from "../app/owner-account-types.ts";
+import type { OwnerAccountsResponse, OwnerMonth, OwnerWithdrawal } from "../app/owner-account-types.ts";
 import type { SqliteDatabase } from "./sqlite.ts";
 import { displayDocumentNumber } from "./document-sequences.ts";
 import { buildReport } from "./reports.ts";
+import { localShopDay } from "./invoice-dates.ts";
+import {
+  adjacentOwnerMonth, allocateOwnerPercentages, defaultOwnerPercentages, firstAccountingOwnerMonth,
+  lastOwnerMonthDay, loadOwnerMonthRecords, roundOwnerMoney, validOwnerMonth,
+  type OwnerPercentage,
+} from "./owner-months.ts";
 
-const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const SCALE = 1000;
 
@@ -12,17 +17,6 @@ function validDay(value: unknown): string {
   const date = new Date(value + "T00:00:00.000Z");
   if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== value) throw new Error("تاريخ تقرير الملاك غير صالح");
   return value;
-}
-
-function nextMonth(month: string): string {
-  const year = Number(month.slice(0, 4)), number = Number(month.slice(5));
-  return number === 12 ? String(year + 1).padStart(4, "0") + "-01" : month.slice(0, 5) + String(number + 1).padStart(2, "0");
-}
-
-function monthEnd(month: string): string {
-  const next = new Date(nextMonth(month) + "-01T00:00:00.000Z");
-  next.setUTCDate(next.getUTCDate() - 1);
-  return next.toISOString().slice(0, 10);
 }
 
 /** Notional shares use0.001 units; stable owner IDs receive the remainder, never display order. */
@@ -35,21 +29,22 @@ export function allocateOwnerProfit(profit: number, ownerIds: readonly string[])
   return new Map(ids.map((id, index) => [id, (each + (index < remainder ? 1 : 0)) / SCALE]));
 }
 
-/** No accrual, allocation document, balance update or cache write belongs in this projection. */
-export async function buildOwnerAccountsReport(db: SqliteDatabase, now = new Date()): Promise<OwnerAccountsResponse> {
-  if (!Number.isFinite(now.valueOf())) throw new Error("تاريخ تقرير الملاك غير صالح");
-  const today = validDay(now.toISOString().slice(0, 10)), currentMonth = today.slice(0, 7);
-  const storedOwners = await db.collection("owners").find().toArray();
+export async function loadOwnerAccounting(db: SqliteDatabase, now: Date) {
+  const today = localShopDay(now), currentMonth = today.slice(0, 7);
+  const [storedOwners, documents, records] = await Promise.all([
+    db.collection("owners").find().toArray(),
+    db.collection("documents").find({ kind: "expense", ownerId: { $exists: true, $ne: null }, status: { $in: ["posted", "voided"] } }).toArray(),
+    loadOwnerMonthRecords(db),
+  ]);
   const seen = new Set<string>();
   const owners = storedOwners.map(owner => {
     const id = typeof owner.id === "string" ? owner.id.trim() : "", name = typeof owner.name === "string" ? owner.name.trim() : "";
     const activeFromMonth = typeof owner.activeFromMonth === "string" ? owner.activeFromMonth : "";
-    if (!id || seen.has(id) || !name || !MONTH.test(activeFromMonth)) throw new Error("بيانات سجل الملاك غير صالحة");
+    if (!id || seen.has(id) || !name || !validOwnerMonth(activeFromMonth)) throw new Error("بيانات سجل الملاك غير صالحة");
     seen.add(id);
     return { id, name, activeFromMonth, revision: Number(owner.revision ?? 0), allocated: 0, drawn: 0, balance: 0 };
   }).sort((left, right) => left.id.localeCompare(right.id, "en"));
   const byId = new Map(owners.map(owner => [owner.id, owner]));
-  const documents = await db.collection("documents").find({ kind: "expense", ownerId: { $exists: true, $ne: null }, status: { $in: ["posted", "voided"] } }).toArray();
   const withdrawals: OwnerWithdrawal[] = documents.map(document => {
     const ownerId = typeof document.ownerId === "string" ? document.ownerId : "", owner = byId.get(ownerId);
     const occurredAt = String(document.occurredAt ?? ""), businessDate = validDay(document.businessDate ?? occurredAt.slice(0, 10));
@@ -71,26 +66,69 @@ export async function buildOwnerAccountsReport(db: SqliteDatabase, now = new Dat
     amounts.set(withdrawal.ownerId, (amounts.get(withdrawal.ownerId) ?? 0) + withdrawal.total);
     drawnByMonth.set(month, amounts);
   }
-  const firstMonth = owners.reduce((first, owner) => owner.activeFromMonth < first ? owner.activeFromMonth : first, currentMonth);
-  const months: OwnerAccountsResponse["months"] = [];
-  for (let month = firstMonth; month <= currentMonth; month = nextMonth(month)) {
-    const closed = month < currentMonth, eligible = owners.filter(owner => owner.activeFromMonth <= month);
-    const monthDrawn = drawnByMonth.get(month) ?? new Map<string, number>();
-    const drawn = [...monthDrawn.values()].reduce((sum, amount) => sum + amount, 0);
-    const performance = await buildReport(db, { type: "overview", from: month + "-01", to: closed ? monthEnd(month) : today, page: 1, pageSize: 1 }, { overviewPerformanceOnly: true });
-    const storedAvailable = performance.summary.ownerAvailableProfit;
-    const costKnown = performance.summary.costKnown === true && typeof storedAvailable === "number" && Number.isFinite(storedAvailable);
-    const availableProfit = costKnown ? storedAvailable as number : null;
-    const profitBeforeDraws = availableProfit === null ? null : availableProfit + drawn;
-    const allocations = closed && profitBeforeDraws !== null ? allocateOwnerProfit(profitBeforeDraws, eligible.map(owner => owner.id)) : new Map<string, number>();
-    const shares = eligible.map(owner => {
-      const allocated = allocations.get(owner.id) ?? 0, ownerDrawn = monthDrawn.get(owner.id) ?? 0;
-      owner.allocated = Math.round((owner.allocated + allocated) * SCALE) / SCALE;
-      owner.drawn += ownerDrawn;
-      owner.balance = owner.allocated - owner.drawn;
-      return { ownerId: owner.id, allocated, drawn: ownerDrawn };
-    });
-    months.push({ month, closed, costKnown, profitBeforeDraws, drawn, availableProfit, shares });
+  const firstAccountingMonth = firstAccountingOwnerMonth(db, currentMonth);
+  const firstMonth = [...owners.map(owner => owner.activeFromMonth), ...records.keys()]
+    .reduce((first, month) => month < first ? month : first, firstAccountingMonth);
+  return { today, currentMonth, firstMonth, owners, byId, withdrawals, drawnByMonth, records };
+}
+
+export async function projectOwnerMonth(
+  db: SqliteDatabase, accounting: Awaited<ReturnType<typeof loadOwnerAccounting>>, month: string,
+  percentages?: OwnerPercentage[],
+): Promise<OwnerMonth> {
+  const { today, currentMonth, owners, drawnByMonth, records } = accounting;
+  const record = records.get(month), revision = record?.revision ?? 0;
+  if (record?.closedAt && record.snapshot) {
+    return { month, revision, closed: true, canClose: false, closedAt: record.closedAt, ...record.snapshot };
+  }
+  const distribution = percentages ?? record?.percentages ?? defaultOwnerPercentages(owners, month);
+  const canClose = month < currentMonth;
+  const monthDrawn = drawnByMonth.get(month) ?? new Map<string, number>();
+  const drawn = roundOwnerMoney([...monthDrawn.values()].reduce((sum, amount) => sum + amount, 0));
+  const performance = await buildReport(db, {
+    type: "overview", from: month + "-01", to: canClose ? lastOwnerMonthDay(month) : today, page: 1, pageSize: 1,
+  }, { overviewPerformanceOnly: true });
+  const storedAvailable = performance.summary.ownerAvailableProfit;
+  const costKnown = performance.summary.costKnown === true && typeof storedAvailable === "number" && Number.isFinite(storedAvailable);
+  const availableProfit = costKnown ? roundOwnerMoney(storedAvailable as number) : null;
+  const profitBeforeDraws = availableProfit === null ? null : roundOwnerMoney(availableProfit + drawn);
+  const allocations = allocateOwnerPercentages(profitBeforeDraws, distribution);
+  const rates = new Map(distribution.map(entry => [entry.ownerId, entry.basisPoints / 100]));
+  const prior = records.get(adjacentOwnerMonth(month, -1));
+  const carriedBalances = new Map(prior?.snapshot?.shares.map(share => [share.ownerId, share.carryAmount]));
+  const shares = owners.map(owner => {
+    const allocated = allocations.has(owner.id) ? allocations.get(owner.id)! : 0;
+    const ownerDrawn = roundOwnerMoney(monthDrawn.get(owner.id) ?? 0), openingBalance = carriedBalances.get(owner.id) ?? 0;
+    const balance = allocated === null ? null : roundOwnerMoney(openingBalance + allocated - ownerDrawn);
+    return { ownerId: owner.id, percent: rates.get(owner.id) ?? 0, allocated, drawn: ownerDrawn, openingBalance, balance };
+  });
+  return { month, revision, closed: false, canClose, costKnown, profitBeforeDraws, drawn, availableProfit, shares };
+}
+
+/** Read-only projection. The explicit close command is the only way to persist an allocation. */
+export async function buildOwnerAccountsReport(db: SqliteDatabase, now = new Date(), monthScope?: string): Promise<OwnerAccountsResponse> {
+  const accounting = await loadOwnerAccounting(db, now);
+  const { today, currentMonth, firstMonth, owners, byId, withdrawals, records } = accounting;
+  const selectedMonth = monthScope === undefined ? undefined :
+    validOwnerMonth(monthScope) && monthScope >= firstMonth && monthScope <= currentMonth ? monthScope : currentMonth;
+  const months: OwnerMonth[] = [];
+  for (let month = firstMonth; month <= currentMonth; month = adjacentOwnerMonth(month, 1)) {
+    if (selectedMonth && selectedMonth !== month) {
+      const record = records.get(month);
+      months.push({ month, revision: record?.revision ?? 0, closed: Boolean(record?.closedAt),
+        canClose: !record?.closedAt && month < currentMonth, ...(record?.closedAt ? { closedAt: record.closedAt } : {}),
+        costKnown: false, profitBeforeDraws: null, availableProfit: null, drawn: 0, shares: [] });
+      continue;
+    }
+    const projection = await projectOwnerMonth(db, accounting, month);
+    for (const share of projection.shares) {
+      const owner = byId.get(share.ownerId);
+      if (!owner) continue;
+      owner.allocated = roundOwnerMoney(owner.allocated + (share.allocated ?? 0));
+      owner.drawn = roundOwnerMoney(owner.drawn + share.drawn);
+      owner.balance = share.balance ?? roundOwnerMoney(share.openingBalance - share.drawn);
+    }
+    months.push(projection);
   }
   return { today, currentMonth, owners, months, withdrawals };
 }

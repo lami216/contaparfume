@@ -133,6 +133,38 @@ test('native round-trip preserves owner draws, reversals and notes; old backups 
   await db.transaction(session=>backup.restoreNativeBackup(db,old,session));assert.equal(await db.collection('owners').countDocuments(),0);assert.equal((await bank()).balance,0);
 });
 
+test('monthly shares require manage permission and a closed historical month survives backup and restore', async () => {
+  const ownerId = await owner();
+  const beforeEnrollment = new Date(month() + '-01T00:00:00.000Z');
+  beforeEnrollment.setUTCDate(0);
+  const pastDay = beforeEnrollment.toISOString().slice(0, 10);
+  const pastMonth = pastDay.slice(0, 7);
+  await ok({ type: 'expense.post', title: 'Historical recorded expense', amount: 25, paymentMethod: 'cash', occurredAt: pastDay });
+  await user('month-viewer', ['owners.view']);
+  await user('month-manager', ['owners.manage']);
+  const update = { type: 'owner-month.update', month: month(), expectedRevision: 0, percentages: [{ ownerId, percent: 100 }] };
+  assert.equal((await post(update, { user: 'month-viewer' })).status, 403);
+  await ok(update, { user: 'month-manager' });
+  const close = { type: 'owner-month.close', month: pastMonth, expectedRevision: 0, carry: [{ ownerId, carryForward: false }] };
+  const closeKey = randomUUID();
+  const result = await post(close, { user: 'month-manager', key: closeKey });
+  assert.equal(result.status, 200, JSON.stringify(result));
+  assert.deepEqual(await post(close, { user: 'month-manager', key: closeKey }), result);
+  const before = await backup.createNativeBackup(db);
+  const parsed = backup.parseAndValidateBackup(JSON.stringify(before));
+  await db.transaction(session => backup.restoreNativeBackup(db, parsed, session));
+  const after = await backup.createNativeBackup(db);
+  assert.deepEqual(after.collections.appSettings, before.collections.appSettings);
+  assert.deepEqual(after.collections.documents, before.collections.documents);
+  assert.deepEqual(after.collections.financialMovements, before.collections.financialMovements);
+  assert.equal((await bank()).balance, -25);
+  const { buildOwnerAccountsReport } = await import('../lib/owner-share-report.ts');
+  const restored = (await buildOwnerAccountsReport(db)).months.find(row => row.month === pastMonth);
+  assert.equal(restored.closed, true);
+  assert.equal(restored.shares.find(row => row.ownerId === ownerId)?.percent ?? 0, 0);
+  assert.equal((await post({ ...close, expectedRevision: restored.revision })).status, 409);
+});
+
 test('schema v10 upgrades existing v9 data without touching balances and repeats without data writes',async()=>{
   const before=(await backup.createNativeBackup(db)).collections;
   db.native.exec('DROP TABLE owners; DROP INDEX IF EXISTS owner_expenses_time_idx; DELETE FROM schema_migrations WHERE version>=10;');

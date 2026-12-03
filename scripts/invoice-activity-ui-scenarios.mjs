@@ -169,6 +169,40 @@ export async function runInvoiceActivityScenarios({ cdp, origin, command, databa
   } finally {
     await evaluate("window.alkarnaPrinting=window.__journalPrevPrinting;delete window.__journalPrevPrinting;delete window.__journalOutput");
   }
+  const searchJournal = async term => {
+    await fill('.activity-workspace input[type=search]', term);
+    await evaluate('document.querySelector(".activity-filters").requestSubmit()');
+    await until(() => evaluate(`document.querySelector('.activity-results[aria-busy="false"] tbody')?.textContent.includes(${JSON.stringify(term)})`), "journal rows for " + term);
+  };
+  const openJournalRow = async action => {
+    const selector = '.activity-results tbody [data-activity-action="' + action + '"] button';
+    await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`), action + " row");
+    await click(selector);
+    await until(() => evaluate('Boolean(document.querySelector("dialog.activity-detail[open]"))'), action + " detail");
+  };
+  const detailsText = selector => evaluate(`document.querySelector(${JSON.stringify("dialog.activity-detail " + selector)})?.textContent ?? ""`);
+  const closeDetails = () => click("dialog.activity-detail .activity-detail-heading button");
+  await searchJournal(partyName);
+  await openJournalRow("sale.update");
+  assert.match(await detailsText(".activity-invoice-lines"), new RegExp(productName));
+  assert.match(await detailsText(".activity-document-totals"), /27/);
+  const changedInvoice = await detailsText(".activity-change-list");
+  assert.match(changedInvoice, /25/);
+  assert.match(changedInvoice, /27/);
+  layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: "dialog.activity-detail", name: "activity-invoice-detail-ar", widths: [1280, 480] }));
+  await closeDetails();
+  await openJournalRow("sale.void");
+  assert.match(await detailsText(".activity-invoice-lines"), new RegExp(productName));
+  assert(await detailsText(".activity-void-status"), "The cancellation annotation belongs to the recorded event");
+  await closeDetails();
+  await command({type:"party-cash.update",documentId:paymentId,direction:"receive",amount:8,paymentMethod:"cash",note:"تغيير مبلغ القبض التجريبي"});
+  await searchJournal("تغيير مبلغ القبض التجريبي");
+  await openJournalRow("party-cash.update");
+  assert.match(await detailsText(".activity-detail-facts"), /تغيير مبلغ القبض التجريبي/);
+  const changedPayment = await detailsText(".activity-change-list");
+  assert.match(changedPayment, /5/);
+  assert.match(changedPayment, /8/);
+  await closeDetails();
   layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: ".activity-filters", name: "activity-report-ar", widths: [1280, 760, 480] }));
   await evaluate('window.__smokeSetLocale("fr")');
   await until(() => evaluate('document.querySelector(".activity-results legend")?.textContent==="Journal des opérations"'), "French journal");

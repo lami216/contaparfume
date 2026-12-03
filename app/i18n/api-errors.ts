@@ -1,6 +1,18 @@
 import type { Locale } from "./locale";
 
 const exactFrench: Record<string, string> = {
+  "اختر شهرًا صالحًا للملاك": "Choisissez un mois valide pour les associés.",
+  "هذا الشهر خارج الفترة المحاسبية": "Ce mois est en dehors de la période comptable.",
+  "شهر الملاك مغلق ولا يمكن تغيير نسبه أو ترحيله مرة أخرى": "Ce mois est clôturé. Ses parts et ses reports sont définitifs.",
+  "تغيرت بيانات الشهر. حدّث الصفحة وأعد المحاولة": "Le mois a changé. Actualisez la page puis réessayez.",
+  "يمكن إقفال الشهر بعد انتهائه": "La clôture est possible après la fin du mois.",
+  "تعذر إقفال الشهر لأن تكلفة بعض المبيعات غير معروفة": "La clôture est impossible tant que le coût de certaines ventes est inconnu.",
+  "الشهر التالي مغلق. يمكن قفل هذا الشهر بتصفير الأرصدة": "Le mois suivant est clôturé. Sélectionnez un solde à zéro pour clôturer ce mois.",
+  "أدخل نسبًا صالحة بحدّ أقصى منزلتين عشريتين. مجموع النسب لا يتجاوز 100٪، وحصة المالك قبل انضمامه 0٪": "Saisissez des parts à deux décimales maximum. Le total est limité à 100 %. Avant son arrivée, la part d’un associé est de 0 %.",
+  "حدد قرار ترحيل أرصدة الملاك": "Indiquez le report des soldes des associés.",
+  "اختيار ترحيل رصيد المالك غير صالح": "Le choix de report du solde est invalide.",
+  "حدد الترحيل أو التصفير لكل مالك لديه رصيد": "Choisissez de reporter ou de remettre à zéro le solde de chaque associé concerné.",
+  "شهر الملاك مغلق. اختر شهرًا مفتوحًا للسحب أو التصحيح": "Ce mois est clôturé. Choisissez un mois ouvert pour enregistrer ou corriger un retrait.",
   "مصدر الحركة المالية غير صالح": "La source du mouvement financier est invalide.",
   "تاريخ الفاتورة غير صالح": "La date de la facture est invalide.",
   "وقت تسجيل الفاتورة غير صالح": "L’heure d’enregistrement de la facture est invalide.",

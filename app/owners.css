@@ -3,9 +3,11 @@
   --section-soft: #e7f2f3;
 }
 
-.owners-workspace {
+.owners-workspace.workspace-page {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: none;
+  grid-auto-rows: max-content;
   align-content: start;
   gap: 8px;
   min-height: 0;
@@ -27,6 +29,7 @@
 }
 
 .owners-month-toolbar,
+.owners-list-actions,
 .owners-account-actions,
 .owners-form-actions,
 .owners-row-actions {
@@ -42,7 +45,11 @@
   gap: 5px;
 }
 
-.owners-month-toolbar small { color: var(--muted); }
+.owners-month-select { direction: ltr; }
+.owners-month-status { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: .85rem; }
+.owners-month-hint { color: var(--muted); }
+.owners-month-status.is-closed { color: var(--section-color); font-weight: 700; }
+.owners-close-month { margin-inline-start: auto; }
 .owners-totals {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -60,7 +67,30 @@
 }
 
 .owners-totals b { font-size: 1.05rem; }
-.owners-list .owner-new-button { justify-self: start; }
+.owners-list-actions:empty { display: none; }
+.owners-percentage-form { min-width: 0; }
+.owners-month-table { min-width: 390px; }
+.owners-month-table .source-link {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.owners-month-table .source-link:hover { color: var(--section-color); text-decoration: underline; }
+.owners-workspace .owners-share-percent { width: 6ch; min-width: 48px; padding: 4px; text-align: center; }
+.owners-percentage-actions { margin-block-start: 6px; }
+.owners-percentage-actions small { flex: 1 0 150px; color: var(--muted); }
+.owners-month-account { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
+.owners-month-account > div { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; border-bottom: 1px solid var(--line); padding: 5px 8px; }
+.owners-month-account dt { font-size: .85rem; color: var(--muted); }
+.owners-month-account dd { margin: 0; font-weight: 700; direction: ltr; unicode-bidi: isolate; }
+.owners-workspace .positive, .owners-close-dialog .positive { color: #087443; }
+.owners-workspace .negative, .owners-close-dialog .negative { color: #a11b1b; }
 .owners-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -74,12 +104,30 @@
 .owners-workspace .erp-table-wrap { max-height: 280px; overflow: auto; }
 .owners-withdrawals table { min-width: 610px; }
 .owners-withdrawals td { overflow-wrap: anywhere; }
+.owners-withdrawals .owners-draw-time { white-space: normal; }
 
-@media (max-width: 760px) {
+.modal-card.owners-close-dialog {
+  margin: auto;
+  width: min(620px, calc(100% - 24px));
+  height: fit-content;
+  max-height: calc(100dvh - 24px);
+  border-radius: 12px;
+}
+.owners-close-dialog::backdrop { background: rgb(15 28 38 / 50%); }
+.owners-close-dialog form { display: grid; gap: 10px; }
+.owners-close-dialog p { margin: 0; color: var(--muted); }
+.owners-close-dialog .erp-table-wrap { max-height: 45vh; overflow: auto; }
+.owners-close-dialog .owners-carry-table { min-width: 350px; }
+.owners-close-dialog .owners-carry-table th:last-child { width: 50%; }
+.owners-close-dialog .owners-carry-table td:first-child { white-space: normal; overflow-wrap: anywhere; }
+.owners-close-dialog .owners-carry-choice { width: 100%; min-width: 0; font-size: .85rem; }
+
+@media (max-width: 960px) {
   .owners-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 420px) {
   .owners-totals,
+  .owners-month-account,
   .owners-form { grid-template-columns: minmax(0, 1fr); }
 }

@@ -3165,18 +3165,38 @@ html[dir="rtl"] .name-cell:has(> .product-name-hover) {
 .activity-empty, .activity-legacy-note { color:var(--text-muted); padding:7px; margin:0; }
 .activity-detail { width:min(790px,94vw); height:fit-content; min-height:0; max-height:84vh; margin:auto; overflow:auto; color:var(--text); }
 .activity-detail::backdrop { background:#1a2b3270; }
-.activity-detail-heading { position:sticky; inset-block-start:-22px; z-index:3; display:flex; align-items:start; justify-content:space-between; gap:8px; margin-block-end:8px; padding-block:6px; background:#fff; }
+.activity-detail-heading { position:sticky; inset-block-start:-22px; z-index:3; display:flex; align-items:start; justify-content:space-between; gap:10px; margin-block-end:12px; padding-block:8px; border-block-end:1px solid var(--line); background:#fff; }
 .activity-detail-heading > div { min-width:0; overflow-wrap:anywhere; }
 .activity-detail-heading > button { flex-shrink:0; }
-.activity-detail-heading h2, .activity-detail-heading p { margin:0 0 5px; }
+.activity-detail-heading h2 { margin:0 0 6px; font-size:1.1rem; }
+.activity-detail-heading p { margin:0; font-size:.8rem; color:var(--text-muted); }
 .activity-detail-meta { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
-.activity-technical-details { margin-block-start:10px; }
-.activity-technical-details > summary { cursor:pointer; font-weight:700; color:var(--text-muted); }
-.activity-technical-details > p { overflow-wrap:anywhere; }
-.activity-detail .activity-changes { table-layout:fixed; width:100%; min-width:0; }
-.activity-changes td, .activity-changes tbody th { white-space:pre-wrap; overflow-wrap:anywhere; }
-.activity-changes tbody th { background:#f5f7f8; color:inherit; }
+.activity-detail-meta time { display:inline-block; }
+.activity-detail-facts, .activity-document-totals { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr)); gap:8px; margin:0 0 12px; }
+.activity-detail-facts > div, .activity-document-totals > div, .activity-change-list dl > div { min-width:0; border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
+.activity-detail-facts dt, .activity-document-totals dt, .activity-change-list small { color:var(--text-muted); font-size:.75rem; }
+.activity-detail-facts dd, .activity-document-totals dd, .activity-change-list dd { margin:0; font-size:.9rem; font-weight:700; overflow-wrap:anywhere; white-space:pre-wrap; }
+.activity-document-totals { margin-block:8px 0; }
+.activity-document-totals > div:first-child { background:#e7efea; }
+.activity-detail .activity-invoice-lines { min-width:min(310px,100%); width:100%; table-layout:fixed; }
+.activity-invoice-lines thead th:first-child { width:38%; }
+.activity-invoice-lines th, .activity-invoice-lines td { white-space:normal; overflow-wrap:anywhere; padding:5px; font-size:.8rem; }
+.activity-invoice-lines tbody th { background:white; color:var(--text); font-weight:700; }
+.activity-invoice-lines tbody th small { display:block; font-weight:400; color:var(--text-muted); }
+.activity-change-list { margin-block-start:12px; }
+.activity-change-list h3 { font-size:.9rem; margin:0 0 6px; }
+.activity-change-list dl { margin:0; display:grid; gap:5px; }
+.activity-change-list dl > div { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,3fr); align-items:baseline; gap:6px; font-size:.8rem; }
+.activity-change-list dd { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:5px; }
+.activity-change-list dd small { display:block; font-weight:400; }
+.activity-change-arrow { color:var(--text-muted); }
+.activity-detail-empty, .activity-detail-reason { font-size:.8rem; color:var(--text-muted); }
+.activity-void-status { display:flex; align-items:baseline; gap:8px; color:#9c292d; background:#fbecec; border-radius:6px; padding:6px 8px; margin-block-end:8px; overflow-wrap:anywhere; }
 .activity-detail > button { margin-block-start:8px; }
+@media (max-width:480px) {
+  .activity-detail-heading { inset-block-start:-12px; }
+  .activity-change-list dl > div { grid-template-columns:1fr; }
+}
 @media (max-width:720px) {
   .activity-workspace { overflow:auto; grid-template-rows:auto minmax(250px,1fr) auto; }
   .activity-filters { align-items:end; }

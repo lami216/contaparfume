@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { Printer } from "lucide-react";
 import type { ActivityActor, ActivityEntityType, ActivityResult, ActivityRow } from "./activity-types";
+import ActivityDetailView, { activityPrimaryChange } from "./activity-detail-view";
 import { isPayrollDocumentKind, payrollOperationDates } from "../lib/operation-dates";
 import { readApiResponse } from "./api-response";
 import { documentKindLabel, type DocumentKind } from "./domain";
@@ -33,6 +34,7 @@ const actionLabels: Record<string, MessageKey> = {
   void: "activity.void", delete: "حذف", archive: "activity.archive", restore: "activity.restore",
   export: "activity.export", login: "activity.login", logout: "خروج", started: "activity.started",
   completed: "activity.completed", set: "تعديل", apply: "activity.apply", correct: "activity.correct",
+  close: "activity.close",
 };
 const groupLabels: Record<string, MessageKey> = {
   sale: "فاتورة بيع", purchase: "فاتورة شراء", expense: "مصروف", "party-cash": "حركة مالية",
@@ -43,6 +45,7 @@ const groupLabels: Record<string, MessageKey> = {
   settings: "الإعدادات", backup: "النسخ الاحتياطي", import: "activity.import", auth: "activity.session", session: "activity.session", "product-category": "activity.productCategory",
   "account-adjustment": "activity.accountAdjustment", "account-transfer": "activity.accountTransfer",
   owner: "owners.title", "owner-draw": "owners.drawVoucher",
+  "owner-month": "activity.ownerMonth",
   "decant-sale": "فاتورة التقسيمات", "decant-purchase": "فاتورة شراء زجاج التقسيمات",
   "perfume-remainder-sale": "activity.remainderSale", "perfume-split": "pm.split", "perfume-recombine": "pm.recombine",
   "perfume-opening": "pm.opening", "perfume-lot-consume": "pm.consumption", "perfume-lot-correct": "pm.correction",
@@ -196,10 +199,10 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
   }
   const headlines = [t("invoice.actualRecordedAt"), t("نوع العملية"), t("المرجع"), t("activity.actor"), t("البيان")];
   function summary(row: ActivityRow) {
-    const primary = row.changes.find(change => change.entityType === row.entityType && change.entityId === row.entityId);
+    const primary = activityPrimaryChange(row);
     const values = primary?.after ?? primary?.before;
     const name = row.entityType === "session" && values?.name === row.actor.name ? undefined : values?.name;
-    return [...new Set([row.reason, values?.note, values?.title, values?.partyName, values?.employeeName, name]
+    return [...new Set([row.reason, values?.note, values?.title, values?.partyName, values?.employeeName, values?.ownerName, name]
       .filter((value): value is string => typeof value === "string" && value.trim().length > 0))].join(" · ");
   }
   function cells(row: ActivityRow) {
@@ -249,20 +252,11 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
   function renderRows(rows: ActivityRow[], printable: boolean) {
     return <table className="erp-table activity-table">
       <thead><tr>{headlines.map(label => <th key={label}>{label}</th>)}{!printable && <th>{t("activity.details")}</th>}</tr></thead>
-      <tbody>{rows.map(row => <tr key={row.id}>{cells(row).map((value, index) => <td key={headlines[index]} className={index === 0 ? "activity-time-cell" : index === 2 ? "activity-reference-cell" : undefined} title={value}>{index === 0 ? <time dateTime={row.recordedAt} dir="ltr">{value}</time> : <bdi>{value}</bdi>}</td>)}
+      <tbody>{rows.map(row => <tr key={row.id} data-activity-action={!printable ? row.action : undefined}>{cells(row).map((value, index) => <td key={headlines[index]} className={index === 0 ? "activity-time-cell" : index === 2 ? "activity-reference-cell" : undefined} title={value}>{index === 0 ? <time dateTime={row.recordedAt} dir="ltr">{value}</time> : <bdi>{value}</bdi>}</td>)}
         {!printable && <td><button type="button" className="soft" onClick={() => setDetail(row)}>{t("activity.details")}</button></td>}
       </tr>)}</tbody>
     </table>;
   }
-  function renderChanges(rows: ReturnType<typeof changes>) {
-    return <div className="erp-table-wrap"><table className="erp-table activity-changes">
-      <thead><tr><th>{t("البيان")}</th><th>{t("قبل")}</th><th>{t("بعد")}</th></tr></thead>
-      <tbody>{rows.map(change => <tr key={change.key}><th scope="row">{change.label}</th><td dir="auto">{change.before}</td><td dir="auto">{change.after}</td></tr>)}</tbody>
-    </table></div>;
-  }
-  const detailChanges = detail ? changes(detail) : [];
-  const businessChanges = detailChanges.filter(change => !change.technical);
-  const technicalChanges = detailChanges.filter(change => change.technical);
   return <section className="reports-workspace activity-workspace">
     <fieldset className="erp-fieldset"><legend>{t("بيانات البحث")}</legend>
       <form className="activity-filters" onSubmit={event => { event.preventDefault(); apply(draft); }}>
@@ -302,19 +296,21 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
     </fieldset>
     <small className="activity-legacy-note">{t("activity.historyNote")}</small>
     {detail && <dialog className="activity-detail modal-card" ref={dialogRef} onClose={() => setDetail(null)} aria-label={t("activity.details")}>
-      <div className="activity-detail-heading"><div><h2>{activityLabel(detail.action)}</h2><p className="activity-detail-meta"><bdi dir="ltr">{actualTimestamp(detail.recordedAt)}</bdi>{detail.entityType !== "session" && detail.reference && <bdi>{detail.reference}</bdi>}<bdi>{actorLabel(detail.actor)}</bdi></p>
-        {detail.businessDate && <p>{t("invoice.accountingDate")} · <bdi dir="ltr">{displayActivityDay(detail.businessDate)}</bdi></p>}
-        {detail.origin === "imported" && <p>{t("activity.imported")}</p>}
-        {summary(detail) && <p>{summary(detail)}</p>}
-      </div><button type="button" className="soft" autoFocus onClick={() => dialogRef.current?.close()}>{t("إغلاق")}</button></div>
-      {businessChanges.length > 0 && renderChanges(businessChanges)}
-      {!detailChanges.length && <p>{t("activity.noChanges")}</p>}
-      {(technicalChanges.length > 0 || (detail.entityType === "session" && detail.reference)) && <details className="activity-technical-details">
-        <summary>{t("activity.technicalDetails")}</summary>
-        {detail.entityType === "session" && detail.reference && <p>{t("المرجع")} · <bdi dir="ltr">{detail.reference}</bdi></p>}
-        {technicalChanges.length > 0 && renderChanges(technicalChanges)}
-      </details>}
-      {detail.entityType === "document" && detail.entityId && <button type="button" className="soft" onClick={() => { dialogRef.current?.close(); openDocument(detail.entityId); }}>{t("الانتقال إلى المصدر")}</button>}
+      <div className="activity-detail-heading">
+        <div>
+          <h2>{activityLabel(detail.action)}</h2>
+          <p className="activity-detail-meta">
+            {detail.entityType === "document" && detail.reference && detail.reference !== detail.entityId &&
+              <span>{t("رقم المستند")} <bdi>{detail.reference}</bdi></span>}
+            <span>{t("invoice.actualRecordedAt")} <time dateTime={detail.recordedAt} dir="ltr">{actualTimestamp(detail.recordedAt)}</time></span>
+            <span>{t("activity.actor")} <bdi>{actorLabel(detail.actor)}</bdi></span>
+          </p>
+          {detail.origin === "imported" && <p>{t("activity.imported")}</p>}
+        </div>
+        <button type="button" className="soft" autoFocus onClick={() => dialogRef.current?.close()}>{t("إغلاق")}</button>
+      </div>
+      <ActivityDetailView row={detail} />
+      {detail.entityType === "document" && detail.entityId && <button type="button" className="soft" onClick={() => { dialogRef.current?.close(); openDocument(detail.entityId); }}>{t("activity.openCurrentDocument")}</button>}
     </dialog>}
     {choosingOutput && outputDialog({ title, busy: exporting, close: () => setChoosingOutput(false), onChoose: output })}
     {printRows && createPortal(<div className="report-print-portal" dir={dir}>

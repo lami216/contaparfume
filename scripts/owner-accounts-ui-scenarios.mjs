@@ -40,10 +40,11 @@ export async function runOwnerAccountsScenarios({ cdp, origin, command, database
   }
   const initial = await report(), first = initial.owners.find(owner => owner.name === "مالك فحص أول");
   assert(first);
-  assert.deepEqual(initial.owners.map(owner => [owner.allocated, owner.drawn, owner.balance]), [[0, 0, 0], [0, 0, 0]]);
+  const initialMonth = initial.months.find(row => row.month === initial.currentMonth);
+  assert.deepEqual(initialMonth.shares.map(share => [share.percent, share.drawn, share.openingBalance]), [[50, 0, 0], [50, 0, 0]]);
   assert.equal(await cash(), initialCash);
   assert.deepEqual(await snapshot(), initialRecords);
-  checkpoints.push("Two founders are registered through the actual management page; the current month makes no allocation or accounting movement");
+  checkpoints.push("Two founders are registered through the actual management page; monthly shares are provisional and create no accounting movement");
 
   const selectOwner = name => evaluate(`(()=>{const button=[...document.querySelectorAll('.owners-list tbody button')].find(value=>value.textContent===${JSON.stringify(name)});button.click()})()`);
   await selectOwner(first.name);
@@ -59,9 +60,9 @@ export async function runOwnerAccountsScenarios({ cdp, origin, command, database
   assert.equal(recorded.total, 50);
   assert.equal(await cash(), initialCash - 50);
   const afterDraw = await report();
-  assert.equal(afterDraw.owners.find(owner => owner.id === first.id).balance, -50);
-  assert.equal(afterDraw.owners.find(owner => owner.id !== first.id).balance, 0);
-  const initialMonth = initial.months.find(row => row.month === initial.currentMonth), drawnMonth = afterDraw.months.find(row => row.month === afterDraw.currentMonth);
+  const drawnMonth = afterDraw.months.find(row => row.month === afterDraw.currentMonth);
+  assert.equal(drawnMonth.shares.find(share => share.ownerId === first.id).drawn, 50);
+  assert.equal(drawnMonth.shares.find(share => share.ownerId !== first.id).drawn, 0);
   assert.equal(drawnMonth.drawn, initialMonth.drawn + 50);
   if (initialMonth.costKnown) {
     assert(Math.abs(drawnMonth.profitBeforeDraws - initialMonth.profitBeforeDraws) < 1e-8);
@@ -83,8 +84,36 @@ export async function runOwnerAccountsScenarios({ cdp, origin, command, database
     await evaluate('document.querySelector(".owners-withdrawals tbody")?.textContent.includes("ملغى")'), "voided withdrawal");
   assert.equal(await cash(), initialCash);
   const afterVoid = await report();
-  assert.deepEqual(afterVoid.owners.map(owner => [owner.allocated, owner.drawn, owner.balance]), [[0, 0, 0], [0, 0, 0]]);
+  assert.deepEqual(afterVoid.months.find(row => row.month === afterVoid.currentMonth).shares, initialMonth.shares);
   assert.deepEqual(await snapshot(), initialRecords);
   checkpoints.push("A posted owner withdrawal is an actual expense, affects only the selected owner and store profit, and edit/void restore the exact cash and accounting effects");
+  await click(".owners-edit-shares");
+  const other = initial.owners.find(owner => owner.id !== first.id);
+  await fill('.owners-share-percent[data-owner-id="' + first.id + '"]', 70);
+  await fill('.owners-share-percent[data-owner-id="' + other.id + '"]', 30);
+  await click(".owners-save-shares");
+  await until(async () => {
+    const accounts = await report();
+    return accounts.months.find(row => row.month === accounts.currentMonth)?.shares.some(share => share.ownerId === first.id && share.percent === 70);
+  }, "saved current month percentages");
+  const lastDay = new Date(initial.currentMonth + "-01T12:00:00Z");
+  lastDay.setUTCDate(0);
+  const historicalDay = lastDay.toISOString().slice(0, 10);
+  const historicalMonth = historicalDay.slice(0, 7);
+  await command({ type: "expense.post", title: "مصروف سابق على تسجيل الملاك", amount: 2, paymentMethod: accountId, occurredAt: historicalDay });
+  await evaluate('window.__smokeSetView("expenses")');
+  await evaluate('window.__smokeSetView("owners")');
+  await until(() => evaluate(`[...document.querySelectorAll(".owners-month-select option")].some(option=>option.value===${JSON.stringify(historicalMonth)})`), "historical accounting month");
+  await fill(".owners-month-select", historicalMonth);
+  await until(() => evaluate('Boolean(document.querySelector(".owners-close-month:not([disabled])"))'), "close historical month");
+  await click(".owners-close-month");
+  await until(() => evaluate('Boolean(document.querySelector(".owners-close-dialog"))'), "review closing and carry choices");
+  const confirmClose = ".owners-close-dialog .owners-confirm-close";
+  await click(confirmClose);
+  await until(async () => (await report()).months.find(row => row.month === historicalMonth)?.closed === true, "closed zero-percent historical month");
+  await until(() => evaluate('!document.querySelector(".owners-edit-shares:not([disabled])")'), "closed percentage controls locked");
+  assert.equal(await cash(), initialCash - 2);
+  assert.deepEqual(await snapshot(), initialRecords);
+  checkpoints.push("Monthly shares are edited through the UI; a month before enrollment is selectable and closes with zero allocation without affecting cash");
   return { checkpoints, layouts, cashBefore: initialCash, cashAfterVoid: await cash(), withdrawalId: recorded.id };
 }

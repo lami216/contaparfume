@@ -5,7 +5,7 @@ import { projectActivity } from "../../../lib/activity.ts";
 import type { ActivityActor, ActivityRow } from "../../activity-types.ts";
 
 const integer=(raw:string|null,fallback:number,max=Number.MAX_SAFE_INTEGER)=>{if(raw===null||raw==="")return fallback;const value=Number(raw);if(!Number.isSafeInteger(value)||value<0||value>max)throw new Error("قيمة التصفح غير صالحة");return value;};
-const primarySearchFields = ["name", "title", "note", "partyName", "employeeName", "number"];
+const primarySearchFields = ["name", "title", "note", "partyName", "employeeName", "ownerName", "paymentAccountName", "fromAccountName", "toAccountName", "expenseCategoryName", "number"];
 
 /** Search only the details already projected for this viewer. */
 function matchesSearch(row: ActivityRow, search: string) {

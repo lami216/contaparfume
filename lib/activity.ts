@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { SqliteDatabase, SqliteSession, DbDocument } from "./sqlite.ts";
 import { getPrincipalFromRequest, hasCapability, type Principal, type Capability } from "./auth.ts";
 import { displayDocumentNumber, displayFinancialMovementDocumentNumber } from "./document-sequences.ts";
-import { canReadDocument } from "./document-read-model.ts";
+import { canReadDocument, financialDocumentNeedsLegacyNote, withLegacyFinancialDocumentNotes } from "./document-read-model.ts";
 import type { ActivityActor, ActivityChange, ActivityEntityType, ActivityRow, ActivityValues } from "../app/activity-types.ts";
 
 type Row = DbDocument;
@@ -23,9 +23,10 @@ const fields: Record<string, string[]> = {
   backup: ["createdAt","format","schemaVersion","appVersion","recordCount"],
   import: ["id","sourceType","state","phase","phaseIndex","fingerprint","createdAt","completedAt","processed","created","existing"],
   session: ["id","username","name"],
-  owner: ["id","name","activeFromMonth","revision","createdAt","updatedAt"],
+  owner: ["id","name","activeFromMonth","month","closedAt","revision","createdAt","updatedAt"],
 };
-fields.document.push("ownerId","ownerName","perfumeManagementType","perfumeConversionType","perfumeStockOperationType","perfumeSaleMode","perfumeStockTreatment","quantityUnit","sourceProductId","decantProductId","partialProductId","managementProductId","perfumeLotId","stockDelta","bookValueBefore","bookValueAfter","inventoryLoss","inventoryGain","openingBottleCost","openingBottleCostSource","bottleStockReason","bottleProductId","bottleQuantity","replacesDocumentId","replacedByDocumentId","supersededByCatalog");
+fields.document.push("ownerId","ownerName","paymentAccountName","fromAccountName","toAccountName","accountAdjustmentDirection","expenseCategoryName","perfumeManagementType","perfumeConversionType","perfumeStockOperationType","perfumeSaleMode","perfumeStockTreatment","quantityUnit","sourceProductId","decantProductId","partialProductId","managementProductId","perfumeLotId","stockDelta","bookValueBefore","bookValueAfter","inventoryLoss","inventoryGain","openingBottleCost","openingBottleCostSource","bottleStockReason","bottleProductId","bottleQuantity","replacesDocumentId","replacedByDocumentId","supersededByCatalog");
+fields.document.push("partyOpeningDirection");
 fields.product.push("perfumeForm","parentProductId","decantSizeMl","decantPriceBasisMl","perfumeStockUnit","perfumeVolumeVersion","legacyDecantUnitMl","partialVolumeMl","partialSourceProductId","partialCost","perfumeNote");
 fields.settings.push("fillMl","bottleProductId");
 const lineFields = ["id","productId","description","quantity","unitPrice","lineTotal","lineTotalMode","costAtSale","grossProfit","warehouseId"];
@@ -48,6 +49,8 @@ export function activityValues(kind: ActivityEntityType, row: Row | null | undef
   if(kind==="document")for(const field of ["perfumeLotBefore","perfumeLotAfter"])if(row[field]&&typeof row[field]==="object")value[field]=pick(row[field],lotFields);
   if(kind==="product"&&Array.isArray(row.perfumeLots))value.perfumeLots=row.perfumeLots.map((lot:Row)=>pick(lot,lotFields));
   if (kind === "employee" && Array.isArray(row.agreements)) value.agreements = row.agreements.map((agreement: Row) => pick(agreement, ["id","startDate","amount","intervalMonths","entitlement","canceledAt","endDate"]));
+  if (kind === "owner" && Array.isArray(row.percentages)) value.percentages = row.percentages.map((percentage: Row) => pick(percentage, ["ownerId","ownerName","basisPoints"]));
+  if (kind === "owner" && Array.isArray(row.carriedBalances)) value.carriedBalances = row.carriedBalances.map((entry: Row) => pick(entry, ["ownerName","carryAmount"]));
   if (kind === "warehouse" || kind === "settings") value.id = String(row.id ?? row._id ?? "");
   if(kind==="settings"&&row.storeLogoDataUrl!==undefined)value.logoPresent=Boolean(row.storeLogoDataUrl);
   return value;
@@ -65,16 +68,62 @@ function primaryTarget(action: string, input: Row): Target {
   const group = action.split(".")[0], create = /\.(?:post|create)$/.test(action);
   if(group==="perfume-bottle")return {collection:"products",entityType:"product",id:create?"":text(input.id??input.productId)};
   if(group==="owner")return {collection:"owners",entityType:"owner",id:create?"":text(input.id)};
+  if(group==="owner-month")return {collection:"appSettings",entityType:"owner",id:"owner-month-"+text(input.month)};
   if(group==="perfume-defaults")return {collection:"appSettings",entityType:"settings",id:"perfume-defaults"};
   if(group==="perfume-volume")return {collection:"products",entityType:"product",id:text(input.decantProductId)};
   const collection = group === "product" ? "products" : group === "product-category" ? "productCategories" : group === "warehouse" ? "warehouses" : ["party","trader"].includes(group) ? "parties" : group === "employee" ? "employees" : group === "payment-account" || group === "account-opening-balance-correction" ? "paymentAccounts" : group === "expense-category" ? "expenseCategories" : group === "users" ? "users" : action.startsWith("settings.") ? "appSettings" : "documents";
   return { collection, entityType: collectionTypes[collection], id: create && group!=="account-opening-balance-correction" ? "" : text(input.documentId ?? input.id ?? input.transferId ?? input.accountId ?? input.warehouseId) };
 }
-async function loadTarget(db: SqliteDatabase, target: Target) {
+async function loadTarget(db: SqliteDatabase, target: Target, action: string) {
   if (!target.id) return null;
-  const row=await db.collection(target.collection).findOne(target.collection === "warehouses" || target.collection === "appSettings" ? { $or: [{id:target.id},{_id:target.id}] } : {id:target.id});
-  if(row&&target.entityType==="document"&&row.partyId){const party=await db.collection("parties").findOne({id:row.partyId});return {...row,...(party?{partyType:party.partyType??"supplier"}:{})};}
-  return row;
+  const criteria = target.collection === "warehouses" || target.collection === "appSettings"
+    ? { $or: [{ id: target.id }, { _id: target.id }] } : { id: target.id };
+  const stored = await db.collection(target.collection).findOne(criteria);
+  if (stored && target.collection === "appSettings" && target.entityType === "owner" && Array.isArray(stored.percentages)) {
+    const owners = new Map((await db.collection("owners").find().toArray()).map(owner => [text(owner.id), text(owner.name)]));
+    const percentages = stored.percentages.map((entry: Row) => ({ ...entry, ownerName: owners.get(text(entry.ownerId)) }));
+    const carriedBalances = Array.isArray(stored.snapshot?.shares) ? stored.snapshot.shares
+      .filter((share: Row) => share.carryForward && share.carryAmount !== 0)
+      .map((share: Row) => ({ ownerName: owners.get(text(share.ownerId)), carryAmount: share.carryAmount })) : undefined;
+    return { ...stored, percentages, carriedBalances };
+  }
+  if (target.entityType !== "document") return stored;
+  const transfer = action.startsWith("account-transfer.") && (!stored || financialDocumentNeedsLegacyNote(stored))
+    ? await db.collection("accountTransfers").findOne({ $or: [{ id: target.id }, { documentId: target.id }] })
+    : undefined;
+  const adjustments = !stored && action.startsWith("account-adjustment.")
+    ? await db.collection("financialMovements").find({ documentId: target.id,
+      type: { $in: ["manual-deposit", "manual-withdrawal"] }, status: { $ne: "reversed" }, isReversal: { $ne: true },
+    }).limit(2).toArray() : [];
+  const adjustment = adjustments.length === 1 ? adjustments[0] : undefined;
+  let row = stored ?? (transfer && {
+    ...transfer, id: target.id, kind: "account-transfer", status: transfer.status ?? "posted",
+    paymentMethod: transfer.fromAccountId, total: transfer.amount,
+  }) ?? (adjustment && {
+    ...adjustment, id: target.id, kind: "account-adjustment", status: "posted",
+    number: adjustment.documentNumber, total: adjustment.amount,
+    accountAdjustmentDirection: adjustment.type === "manual-deposit" ? "deposit" : "withdrawal",
+  });
+  if (!row) return null;
+  if (financialDocumentNeedsLegacyNote(row)) {
+    const movements = await db.collection("financialMovements").find({ documentId: target.id }).toArray();
+    [row] = withLegacyFinancialDocumentNotes([row], movements, transfer ? [transfer] : []);
+  }
+  const accountNames = new Map<string, string>();
+  for (const reference of new Set([row.paymentMethod, row.fromAccountId, row.toAccountId].map(text))) {
+    if (!reference || reference === "note") continue;
+    const accounts = db.collection("paymentAccounts");
+    const account = await accounts.findOne({ id: reference }) ?? await accounts.findOne({ code: reference });
+    if (account && text(account.name)) accountNames.set(reference, text(account.name));
+  }
+  const party = row.partyId ? await db.collection("parties").findOne({ id: row.partyId }) : null;
+  return {
+    ...row,
+    ...(party ? { partyType: party.partyType ?? "supplier" } : {}),
+    paymentAccountName: accountNames.get(text(row.paymentMethod)),
+    fromAccountName: accountNames.get(text(row.fromAccountId)),
+    toAccountName: accountNames.get(text(row.toAccountId)),
+  };
 }
 export type ActivityCapture = { action: string; input: Row; primary: Target; targets: Target[]; before: Map<string, ActivityValues | null>; actor: ActivityActor; origin: "live" | "system"; auditCursor:number; productCursor?:number; documentCursor?:number };
 const targetKey = (target: Target) => `${target.collection}:${target.id}`;
@@ -82,7 +131,7 @@ const targetKey = (target: Target) => `${target.collection}:${target.id}`;
 export async function beginActivity(db: SqliteDatabase, action: string, input: Row, actor: ActivityActor, origin: "live" | "system" = "live"): Promise<ActivityCapture> {
   const primary = primaryTarget(action, input);
   if(action.startsWith("account-opening-balance-correction.")&&!input.accountId){const movement=await db.collection("financialMovements").findOne({$or:[{id:text(input.movementId??input.documentId)},{documentId:text(input.documentId)}]});if(movement){const account=await db.collection("paymentAccounts").findOne({$or:[{id:movement.paymentMethod},{code:movement.paymentMethod}]});if(account)primary.id=String(account.id);}}
-  const original = await loadTarget(db, primary), targets = new Map<string, Target>();
+  const original = await loadTarget(db, primary, action), targets = new Map<string, Target>();
   const add = (collection: string, value: unknown) => { const id = text(value); if (id) { const target={collection,entityType:collectionTypes[collection],id}; targets.set(targetKey(target),target); } };
   if (primary.id) targets.set(targetKey(primary), primary);
   if(action==="warehouse.default"){const previous=await db.collection("warehouses").findOne({isSalesDefault:true});if(previous)add("warehouses",previous.id??previous._id);}
@@ -98,7 +147,7 @@ export async function beginActivity(db: SqliteDatabase, action: string, input: R
     for (const value of [input[key],original?.[key]]) { if (!text(value) || value === "note") continue; const account=await db.collection("paymentAccounts").findOne({$or:[{id:text(value)},{code:text(value)}]}); if(account)add("paymentAccounts",account.id); }
   }
   const before = new Map<string, ActivityValues | null>();
-  for (const target of targets.values()) before.set(targetKey(target), activityValues(target.entityType, await loadTarget(db,target)));
+  for (const target of targets.values()) before.set(targetKey(target), activityValues(target.entityType, target === primary ? original : await loadTarget(db, target, action)));
   const auditCursor=Number((db.native.prepare("SELECT COALESCE(MAX(rowid),0) value FROM audit_events").get() as {value:number}).value);
   const perfume=action.startsWith("perfume-")||action.startsWith("decant-");
   return {action,input,primary,targets:[...targets.values()],before,actor,origin,auditCursor,...(perfume?{productCursor:Number((db.native.prepare("SELECT COALESCE(MAX(rowid),0) value FROM products").get() as {value:number}).value),documentCursor:Number((db.native.prepare("SELECT COALESCE(MAX(rowid),0) value FROM documents").get() as {value:number}).value)}:{})};
@@ -121,14 +170,14 @@ export async function finishActivity(db: SqliteDatabase, capture: ActivityCaptur
   const proofs=(db.native.prepare("SELECT data_json FROM audit_events WHERE rowid>? AND json_extract(data_json,'$.status')='committed' AND json_extract(data_json,'$.action')<>'activity.operation' ORDER BY rowid").all(capture.auditCursor) as Array<{data_json:string}>).map(row=>JSON.parse(row.data_json) as Row);
   for(const proof of proofs){const after=proof.afterDocument??proof.after,before=proof.beforeDocument??proof.before;if(!after?.id)continue;const collection=after.kind?"documents":String(proof.action).startsWith("payroll.")?"employees":null;if(!collection)continue;const target:Target={collection,entityType:collectionTypes[collection],id:String(after.id)},key=targetKey(target);if(!targetMap.has(key)){targetMap.set(key,target);capture.before.set(key,activityValues(target.entityType,before));}}
   const changes: ActivityChange[] = [];
-  for(const target of targetMap.values()) { const before=capture.before.get(targetKey(target))??null,after=activityValues(target.entityType,await loadTarget(db,target)); if(JSON.stringify(before)!==JSON.stringify(after))changes.push({entityType:target.entityType,entityId:target.id,before,after}); }
-  if(capture.primary.entityType==="user"&&capture.input.passwordChanged===true){let user=changes.find(change=>change.entityType==="user"&&change.entityId===primary.id);if(!user){user={entityType:"user",entityId:primary.id,before:capture.before.get(targetKey(primary))??null,after:activityValues("user",await loadTarget(db,primary))};changes.push(user);}if(user.after)user.after.passwordChanged=true;}
+  for(const target of targetMap.values()) { const before=capture.before.get(targetKey(target))??null,after=activityValues(target.entityType,await loadTarget(db,target,capture.action)); if(JSON.stringify(before)!==JSON.stringify(after))changes.push({entityType:target.entityType,entityId:target.id,before,after}); }
+  if(capture.primary.entityType==="user"&&capture.input.passwordChanged===true){let user=changes.find(change=>change.entityType==="user"&&change.entityId===primary.id);if(!user){user={entityType:"user",entityId:primary.id,before:capture.before.get(targetKey(primary))??null,after:activityValues("user",await loadTarget(db,primary,capture.action))};changes.push(user);}if(user.after)user.after.passwordChanged=true;}
   if(!changes.length)return null;
   const issued=changes.find(change=>change.entityType==="document"&&change.entityId===resultId&&change.before===null&&change.after);
   if(issued&&resultId!==capture.primary.id)primary={collection:"documents",entityType:"document",id:resultId};
   if(!primary.id||!changes.some(change=>change.entityType===primary.entityType&&change.entityId===primary.id)){const first=changes.find(change=>change.entityType==="document"&&change.before===null&&change.after)??changes[0];primary={collection:"",entityType:first.entityType,id:first.entityId};}
   const primaryChange=changes.find(change=>change.entityType===primary.entityType&&change.entityId===primary.id),value=primaryChange?.after??primaryChange?.before;
-  let reference=primary.entityType==="document"?displayDocumentNumber(value??{}):String(value?.name??value?.username??primary.id);
+  let reference=primary.entityType==="document"?displayDocumentNumber(value??{}):String(value?.name??value?.username??value?.month??primary.id);
   if(capture.action.startsWith("account-opening-balance-correction.")||capture.action==="payment-account.create"){const movement=await db.collection("financialMovements").findOne(capture.action==="payment-account.create"?{paymentMethod:primary.id,type:"opening-balance"}:{$or:[{id:resultId},{id:text(capture.input.movementId??capture.input.documentId)}]});if(movement)reference=displayFinancialMovementDocumentNumber(movement);}
   return appendActivity(db,{action:capture.action,entityType:primary.entityType,entityId:primary.id,reference,actor:capture.actor,origin:capture.origin,changes,...(value?.kind?{documentKind:String(value.kind)}:{}),...(value?.businessDate?{businessDate:String(value.businessDate)}:{}),...(text(capture.input.reason)?{reason:text(capture.input.reason)}:{})});
 }

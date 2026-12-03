@@ -8,14 +8,30 @@ export type OwnerAccount = {
   balance: number;
 };
 
+export type OwnerAccountSource = { ownerId: string; month: string };
+
 export type OwnerMonth = {
   month: string;
+  revision: number;
   closed: boolean;
+  canClose: boolean;
+  closedAt?: string;
   costKnown: boolean;
   profitBeforeDraws: number | null;
   drawn: number;
   availableProfit: number | null;
-  shares: { ownerId: string; allocated: number; drawn: number }[];
+  shares: OwnerMonthShare[];
+};
+
+export type OwnerMonthShare = {
+  ownerId: string;
+  percent: number;
+  allocated: number | null;
+  drawn: number;
+  openingBalance: number;
+  balance: number | null;
+  carryForward?: boolean;
+  carryAmount?: number;
 };
 
 export type OwnerWithdrawal = {

@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { DbDocument as Row, SqliteDatabase, SqliteSession } from "./sqlite.ts";
 import { expenseBusinessDate } from "../app/expense-date-time.ts";
+import { localShopDay } from "./invoice-dates.ts";
+import { loadOwnerAccounting, projectOwnerMonth } from "./owner-share-report.ts";
+import {
+  adjacentOwnerMonth, assertOwnerMonthOpen, defaultOwnerPercentages, inputOwnerPercentages, ownerCarryChoices,
+  ownerMonthId, validOwnerMonth, type StoredOwnerMonth,
+} from "./owner-months.ts";
 
 type Input = Record<string, unknown>;
 type ExpenseCommand = (db: SqliteDatabase, session: SqliteSession, input: Input) => Promise<unknown>;
@@ -32,7 +38,7 @@ async function ownerFor(db: SqliteDatabase, session: SqliteSession, id: string) 
 }
 function drawDay(value: unknown, owner: BusinessOwner, now: Date) {
   const day = expenseBusinessDate(value);
-  if (day > now.toISOString().slice(0, 10)) throw fail("لا يمكن تسجيل سحب مالك بتاريخ مستقبلي");
+  if (day > localShopDay(now)) throw fail("لا يمكن تسجيل سحب مالك بتاريخ مستقبلي");
   if (day < `${owner.activeFromMonth}-01`) throw fail("تاريخ السحب يسبق شهر انضمام المالك", 409);
   return day;
 }
@@ -54,6 +60,44 @@ async function attachDraw(db: SqliteDatabase, session: SqliteSession, documentId
   return after;
 }
 
+async function saveOwnerMonth(db: SqliteDatabase, session: SqliteSession, input: Input, now: Date) {
+  const month = input.month;
+  if (!validOwnerMonth(month)) throw fail("اختر شهرًا صالحًا للملاك");
+  const accounting = await loadOwnerAccounting(db, now);
+  if (month < accounting.firstMonth || month > accounting.currentMonth) throw fail("هذا الشهر خارج الفترة المحاسبية");
+  const closing = input.type === "owner-month.close";
+  const original = accounting.records.get(month), revision = original?.revision ?? 0;
+  if (original?.closedAt) throw fail("شهر الملاك مغلق ولا يمكن تغيير نسبه أو ترحيله مرة أخرى", 409);
+  if (input.expectedRevision !== revision) throw fail("تغيرت بيانات الشهر. حدّث الصفحة وأعد المحاولة", 409);
+  if (closing && month === accounting.currentMonth) throw fail("يمكن إقفال الشهر بعد انتهائه", 409);
+  const percentages = input.percentages === undefined && closing
+    ? original?.percentages ?? defaultOwnerPercentages(accounting.owners, month)
+    : inputOwnerPercentages(input.percentages, accounting.owners, month);
+  const id = ownerMonthId(month);
+  const settings = db.collection<StoredOwnerMonth>("appSettings");
+  const change: StoredOwnerMonth = { id, _id: id, month, revision: revision + 1, ownerMonthVersion: 1, percentages };
+  if (closing) {
+    const { costKnown, profitBeforeDraws, drawn, availableProfit, shares } = await projectOwnerMonth(db, accounting, month, percentages);
+    if (shares.some(share => share.balance === null)) throw fail("تعذر إقفال الشهر لأن تكلفة بعض المبيعات غير معروفة", 409);
+    const choices = ownerCarryChoices(input.carry, shares);
+    const approved = shares.map(share => {
+      const carryForward = choices.get(share.ownerId) === true;
+      return { ...share, carryForward, carryAmount: carryForward ? share.balance ?? 0 : 0 };
+    });
+    if (approved.some(share => share.carryAmount !== 0) && accounting.records.get(adjacentOwnerMonth(month, 1))?.closedAt) {
+      throw fail("الشهر التالي مغلق. يمكن قفل هذا الشهر بتصفير الأرصدة", 409);
+    }
+    change.closedAt = now.toISOString();
+    change.snapshot = { costKnown, profitBeforeDraws, drawn, availableProfit, shares: approved };
+  }
+  if (!original) await settings.insertOne(change, { session });
+  else {
+    const saved = await settings.updateOne({ _id: id, revision }, { $set: change }, { session });
+    if (!saved.matchedCount) throw fail("تغيرت بيانات الشهر. حدّث الصفحة وأعد المحاولة", 409);
+  }
+  return id;
+}
+
 /** Uses the existing expense writer inside the same command transaction. No
  * accrual, debt, balance on the owner card, or second cash movement is created. */
 export async function handleOwnerCommand(db: SqliteDatabase, session: SqliteSession, input: Input, expenseCommand: ExpenseCommand, options: { now?: Date } = {}) {
@@ -61,8 +105,9 @@ export async function handleOwnerCommand(db: SqliteDatabase, session: SqliteSess
   if (!Number.isFinite(now.valueOf())) throw fail("وقت العملية غير صالح");
   const work = async (activeSession: SqliteSession) => {
     const type = text(input.type);
+    if (type === "owner-month.update" || type === "owner-month.close") return saveOwnerMonth(db, activeSession, input, now);
     if (type === "owner.create") {
-      const owner: BusinessOwner = { id: `owner-${randomUUID()}`, name: nameInput(input.name), activeFromMonth: now.toISOString().slice(0, 7), revision: 0, createdAt: now.toISOString(), updatedAt: now.toISOString() };
+      const owner: BusinessOwner = { id: `owner-${randomUUID()}`, name: nameInput(input.name), activeFromMonth: localShopDay(now).slice(0, 7), revision: 0, createdAt: now.toISOString(), updatedAt: now.toISOString() };
       await db.collection("owners").insertOne(owner, { session: activeSession });
       await audit(db, activeSession, type, null, owner, now);
       return owner.id;
@@ -80,6 +125,7 @@ export async function handleOwnerCommand(db: SqliteDatabase, session: SqliteSess
     }
     if (type === "owner-draw.post") {
       const owner = await ownerFor(db, activeSession, text(input.ownerId)), occurredAt = drawDay(input.occurredAt, owner, now);
+      await assertOwnerMonthOpen(db, activeSession, occurredAt.slice(0, 7));
       await assertAccount(db, activeSession, text(input.paymentMethod));
       const note = Object.hasOwn(input, "note") ? noteInput(input.note) : null;
       const title = text(input.title) || `سحب مالك — ${owner.name}`;
@@ -93,6 +139,8 @@ export async function handleOwnerCommand(db: SqliteDatabase, session: SqliteSess
     const original = await db.collection("documents").findOne({ id: text(input.documentId), kind: "expense", status: "posted" }, { session: activeSession });
     if (!original || !text(original.ownerId)) throw fail("سند سحب المالك غير موجود أو ملغى", 404);
     assertRevision(original, input.expectedRevision);
+    const originalDay = original.businessDate ?? String(original.occurredAt).slice(0, 10);
+    await assertOwnerMonthOpen(db, activeSession, expenseBusinessDate(originalDay).slice(0, 7));
     if (Object.hasOwn(input, "ownerId") && input.ownerId !== original.ownerId) throw fail("لا يمكن تغيير مالك السحب المسجل", 409);
     const owner = await ownerFor(db, activeSession, original.ownerId);
     await assertAccount(db, activeSession, String(original.paymentMethod), original);
@@ -103,7 +151,8 @@ export async function handleOwnerCommand(db: SqliteDatabase, session: SqliteSess
       await audit(db, activeSession, type, original, after, now);
       return String(original.id);
     }
-    const occurredAt = drawDay(Object.hasOwn(input, "occurredAt") ? input.occurredAt : original.businessDate ?? String(original.occurredAt).slice(0, 10), owner, now);
+    const occurredAt = drawDay(Object.hasOwn(input, "occurredAt") ? input.occurredAt : originalDay, owner, now);
+    await assertOwnerMonthOpen(db, activeSession, occurredAt.slice(0, 7));
     const paymentMethod = Object.hasOwn(input, "paymentMethod") ? text(input.paymentMethod) : String(original.paymentMethod);
     await assertAccount(db, activeSession, paymentMethod, original);
     const note = Object.hasOwn(input, "note") ? noteInput(input.note) : original.note ?? null;
@@ -116,13 +165,20 @@ export async function handleOwnerCommand(db: SqliteDatabase, session: SqliteSess
   return db.native.inTransaction ? work(session) : db.transaction(work);
 }
 
+function matchesEnrollmentMonth(month: string, createdAt: string) {
+  const instant = Date.parse(createdAt);
+  // Preserve older UTC-based owner enrollments, including after a restore in
+  // a different timezone. The shop's calendar month can differ near midnight.
+  return [0, -86400000, 86400000].some(offset => new Date(instant + offset).toISOString().slice(0, 7) === month);
+}
+
 /** Opt-in validation: old backups without owners or tagged expenses are unchanged. */
 export function validateOwnerSnapshot(owners: Row[], documents: Row[], financialMovements: Row[], stockMovements: Row[] = []) {
   const byId = new Map<string, Row>();
   for (const owner of owners) {
     if (!text(owner.id) || owner.id !== text(owner.id) || byId.has(owner.id) || !text(owner.name) || owner.name.length > 120 ||
       !validMonth(owner.activeFromMonth) || !Number.isSafeInteger(owner.revision) || owner.revision < 0 || !validInstant(owner.createdAt) ||
-      !validInstant(owner.updatedAt) || Date.parse(owner.updatedAt) < Date.parse(owner.createdAt) || new Date(owner.createdAt).toISOString().slice(0, 7) !== owner.activeFromMonth) throw fail("بيانات الملاك غير صالحة");
+      !validInstant(owner.updatedAt) || Date.parse(owner.updatedAt) < Date.parse(owner.createdAt) || !matchesEnrollmentMonth(owner.activeFromMonth, owner.createdAt)) throw fail("بيانات الملاك غير صالحة");
     byId.set(owner.id, owner);
   }
   const tagged = documents.filter(document => document.ownerId != null || document.ownerName != null);

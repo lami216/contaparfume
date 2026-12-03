@@ -32,7 +32,7 @@ async function executePerfumeCommand(db: Db, session: ClientSession, body: Input
 
 async function executeCommand(db: Db, session: ClientSession, body: Input) {
   const type = text(body.type);
-  if(type.startsWith("owner.")||type.startsWith("owner-draw."))return handleOwnerCommand(db,session,body,executeCoreCommand);
+  if(type.startsWith("owner.")||type.startsWith("owner-draw.")||type.startsWith("owner-month."))return handleOwnerCommand(db,session,body,executeCoreCommand);
   if(["expense.post","expense.update","expense.void"].includes(type)){
     if(Object.hasOwn(body,"ownerId")||Object.hasOwn(body,"ownerName"))throw new CommandError("استخدم أوامر سحب الملاك لهذا السند",409);
     if(type!=="expense.post"){
@@ -128,7 +128,7 @@ async function executeAdmittedPost(request: Request, admission: CommandAdmission
     const body = await admission.readJson() as Input;
     type = text(body.type);
     const map: Record<string, Capability> = {
-      "owner.create":"owners.manage","owner.update":"owners.manage","owner-draw.post":"owners.draw","owner-draw.update":"owners.draw","owner-draw.void":"owners.draw",
+      "owner.create":"owners.manage","owner.update":"owners.manage","owner-month.update":"owners.manage","owner-month.close":"owners.manage","owner-draw.post":"owners.draw","owner-draw.update":"owners.draw","owner-draw.void":"owners.draw",
       "party-opening.post":"party.opening.manage","party-opening.update":"party.opening.manage","party-opening.void":"party.opening.manage",
       "employee.create":"employees.manage","employee.update":"employees.manage","employee.archive":"employees.manage","employee.restore":"employees.manage","employee.delete":"employees.manage","employee-opening.post":"employees.manage","employee-opening.update":"employees.manage","employee-opening.void":"employees.manage","employee-accrual.sync":"employees.manage","employee-accrual.update":"employees.manage","employee-accrual.void":"employees.manage",
       "employee-payment.post":"employees.pay","employee-payment.update":"employees.pay","employee-payment.void":"employees.pay",

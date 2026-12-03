@@ -108,6 +108,37 @@ test('a color-only payment account edit is recorded without changing its balance
   assert.equal((await read({action:update.type})).body.total,1);
 });
 
+test('bank transfer details retain original names, note and amount when editing a legacy movement without an invoice row', async () => {
+  await db.collection('paymentAccounts').insertOne({ id:'bank', code:'bank', name:'Synthetic bank', balance:100, openingBalance:100, isActive:true });
+  const transfer = { type:'account-transfer.post', fromAccountId:'cash', toAccountId:'bank', amount:30, note:'Older synthetic transfer' };
+  const documentId = await ok(transfer);
+  await db.collection('documents').deleteOne({ id:documentId });
+  await ok({ ...transfer, type:'account-transfer.update', transferId:documentId, amount:45, note:'Updated synthetic transfer' });
+  await db.collection('paymentAccounts').updateOne({ id:'bank' }, { $set:{ name:'Renamed bank' } });
+
+  const shown = await read({ action:'account-transfer.update', search:'Synthetic bank' });
+  assert.equal(shown.status, 200);
+  assert.equal(shown.body.total, 1);
+  const event = shown.body.rows[0];
+  const change = event.changes.find(item => item.entityId === event.entityId && item.entityType === 'document');
+  assert.deepEqual([change.before.total, change.after.total], [30,45]);
+  assert.deepEqual([change.before.note, change.after.note], ['Older synthetic transfer','Updated synthetic transfer']);
+  assert.deepEqual([change.before.fromAccountName, change.after.toAccountName], ['Synthetic cash','Synthetic bank']);
+});
+
+test('a legacy withdrawal without an invoice row still records both amounts and its direction when edited', async () => {
+  const documentId = await ok({ type:'account-adjustment.post', accountId:'cash', direction:'withdrawal', amount:19, note:'Legacy synthetic withdrawal' });
+  await db.collection('documents').deleteOne({ id:documentId });
+  await ok({ type:'account-adjustment.update', documentId, accountId:'cash', direction:'withdrawal', amount:20 });
+
+  const shown = await read({ action:'account-adjustment.update', search:'Legacy synthetic withdrawal' });
+  assert.equal(shown.status, 200);
+  assert.equal(shown.body.total, 1);
+  const change = shown.body.rows[0].changes.find(item => item.entityId === documentId && item.entityType === 'document');
+  assert.deepEqual([change.before.total, change.after.total], [19,20]);
+  assert.deepEqual([change.before.accountAdjustmentDirection, change.after.accountAdjustmentDirection], ['withdrawal','withdrawal']);
+});
+
 test('curated user/settings changes never contain password hashes, cookies, tokens or logo payloads',async()=>{
   const {POST:createUser}=await import('../app/api/settings/users/route.ts');
   const response=await createUser(new Request(origin+'/api/settings/users',{method:'POST',headers:{Origin:origin,Host:'127.0.0.1:3416',Cookie:cookie(),'Content-Type':'application/json'},body:JSON.stringify({username:'synthetic-staff',name:'Synthetic staff',password:'Do-not-copy-this-password',permissions:['pos.view']})}));
