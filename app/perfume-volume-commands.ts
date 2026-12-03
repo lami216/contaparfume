@@ -4,6 +4,7 @@ import { perfumeLotEquals } from "./perfume-stock-reconciliation.ts";
 import { resolvePerfumeDefaults, reconcileVolumeLot, roundMl, volumeMl } from "./perfume-volume.ts";
 import {assertPerfumeLotCanReopen,assertPerfumeProductLotBalance,laterLotDocuments,perfumeOperationBlocked,prepareLotDeltaUndo} from "./perfume-operation-guards.ts";
 import { nextStockSettlementSequence } from "../lib/document-sequences.ts";
+import { datedOperationFields, operationCreateDates } from "../lib/operation-dates.ts";
 
 type Delegate = (db: Db, session: Session, body: Row) => Promise<unknown>;
 const fail = (message: string) => Object.assign(new Error(message), { status: 409 });
@@ -15,7 +16,7 @@ async function move(db: Db, session: Session, product: Row, warehouse: Row, delt
   if (after < 0) throw fail("المخزون غير كافٍ");
   await db.collection("products").updateOne({ id: product.id }, { $set: { [`stocks.${wh}`]: after } }, { session });
   product.stocks = { ...product.stocks, [wh]: after };
-  await db.collection("stockMovements").insertOne({ id: id("mov"), documentId: document.id, documentNumber: document.number, warehouseId: wh, warehouseName: warehouse.name, productId: product.id, productName: product.name, type, quantityDelta: delta, balanceBefore: before, balanceAfter: after, quantityUnit: product.perfumeStockUnit === "ml" ? "ml" : "piece", occurredAt: document.occurredAt, createdAt:new Date().toISOString() }, { session });
+  await db.collection("stockMovements").insertOne({ id: id("mov"), documentId: document.id, documentNumber: document.number, warehouseId: wh, warehouseName: warehouse.name, productId: product.id, productName: product.name, type, quantityDelta: delta, balanceBefore: before, balanceAfter: after, quantityUnit: product.perfumeStockUnit === "ml" ? "ml" : "piece", occurredAt: document.occurredAt, ...datedOperationFields(document), createdAt:new Date().toISOString() }, { session });
   return { before, after };
 }
 
@@ -75,7 +76,7 @@ export async function handleVolumeCommand(db: Db, session: Session, body: Row, l
       for (const [wh,q] of Object.entries(lot.stocks)) stocks[wh] = roundMl((stocks[wh] ?? 0) + q);
     }
     for (const [wh,q] of Object.entries(product.stocks ?? {})) if (Math.abs(Number(q)*factor - Number(stocks[wh] ?? 0)) > 1e-6) throw fail("مخزون المنتج لا يطابق دفعاته؛ راجع الرصيد قبل التهيئة");
-    const document: Row = { id: id("adjustment"), number: `UNIT-${Date.now()}`, kind: "adjustment", status: "posted", occurredAt: new Date().toISOString(), title: "تهيئة رصيد التقسيمات بالمل", note: typeof body.note === "string" ? body.note.trim() || null : null, perfumeStockOperationType: "unit-conversion", quantityUnit: "ml", total: 0, paidTotal: 0, dueTotal: 0, legacyPortionMl: factor, unitConversionBefore: before, lines: [] };
+    const document: Row = { id: id("adjustment"), number: `UNIT-${Date.now()}`, kind: "adjustment", status: "posted", ...operationCreateDates(body.businessDate), title: "تهيئة رصيد التقسيمات بالمل", note: typeof body.note === "string" ? body.note.trim() || null : null, perfumeStockOperationType: "unit-conversion", quantityUnit: "ml", total: 0, paidTotal: 0, dueTotal: 0, legacyPortionMl: factor, unitConversionBefore: before, lines: [] };
     for (const [wh,actual] of Object.entries(stocks)) {
       const warehouse = await db.collection("warehouses").findOne({ _id: wh }, { session });
       if (!warehouse) { if (actual) throw fail("مخزن الدفعة غير موجود"); continue; }

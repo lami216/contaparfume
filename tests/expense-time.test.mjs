@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { expenseBusinessDate, expensePostDateTime, expenseEditDateTime } from '../app/expense-date-time.ts';
+import { formatDate, formatDateTime } from '../app/domain.ts';
+import { formatInvoiceDateTime, formatOperationDateTime, formatOperationDay } from '../app/invoice-date-display.ts';
 
 test('new expenses separate their selected accounting day from the real UTC recording instant', () => {
   const now = new Date('2026-11-19T18:23:45.678Z');
@@ -30,4 +32,23 @@ test('corrupt original times fail closed instead of inventing a recording time o
     assert.throws(() => expenseEditDateTime('2026-08-02', { occurredAt }), error => error.status === 409, String(occurredAt));
   }
   assert.throws(() => expensePostDateTime('2026-11-19', new Date('invalid')), error => error.status === 500);
+});
+
+test('accounting days and real recording clocks stay aligned across midnight and daylight saving time', t => {
+  const prior = process.env.TZ;
+  t.after(() => { if (prior === undefined) delete process.env.TZ; else process.env.TZ = prior; });
+  const dayOptions = { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' };
+  const timeOptions = { hour: '2-digit', minute: '2-digit' };
+  for (const [zone, day, instant] of [
+    ['Europe/Paris', '2026-07-01', '2026-12-01T23:30:00.000Z'],
+    ['America/New_York', '2026-12-01', '2026-12-02T02:30:00.000Z'],
+  ]) {
+    process.env.TZ = zone;
+    const document = { kind: 'expense', ...expensePostDateTime(day, new Date(instant)) };
+    const expectedDay = formatDate(day, dayOptions), time = formatDate(instant, timeOptions);
+    assert.notEqual(formatDateTime(document.occurredAt), `${expectedDay} ${time}`, 'Formatting the effective instant alone shifts the displayed day or time');
+    assert.equal(formatOperationDay(document), expectedDay);
+    assert.equal(formatOperationDateTime(document), `${expectedDay} ${time}`);
+    assert.equal(formatInvoiceDateTime(document), `${expectedDay} ${time}`);
+  }
 });

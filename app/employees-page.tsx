@@ -1,8 +1,10 @@
 "use client";
 import {useEffect,useId,useState} from "react";
 import {statementNote} from "../lib/movement-statement";
+import {operationDateSortKey,payrollOperationDates} from "../lib/operation-dates";
 import {Plus,PencilLine,X} from "lucide-react";
-import {activePaymentAccounts,displayDocumentNumber,formatDate,money,type BootstrapData,type DocumentRecord,type Employee} from "./domain";
+import {activePaymentAccounts,displayDocumentNumber,money,type BootstrapData,type DocumentRecord,type Employee} from "./domain";
+import {formatOperationDateTime,formatOperationDay} from "./invoice-date-display";
 import {localBusinessDay} from "./history-filters";
 import {canUseCapability} from "./transaction-ui";
 import {useAppConfirm} from "./app-confirm";
@@ -39,7 +41,7 @@ export default function EmployeesPage({data,run,openDoc,sourceId,clearSource,reg
   const [openingEnabled,setOpeningEnabled]=useState(false),[openingOpen,setOpeningOpen]=useState(false),[opening,setOpening]=useState<OpeningDraft>(initialOpening),[openingEditing,setOpeningEditing]=useState<DocumentRecord|null>(null);
   const [resumeDate,setResumeDate]=useState(""),[selected,setSelected]=useState(""),[profile,setProfile]=useState(initial),[profileEdit,setProfileEdit]=useState(false),[payment,setPayment]=useState(initialPayment),[editing,setEditing]=useState<DocumentRecord|null>(null),[accrualEdit,setAccrualEdit]=useState<DocumentRecord|null>(null),[accrualAmount,setAccrualAmount]=useState(""),[accrualDate,setAccrualDate]=useState(""),[reason,setReason]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false),[search,setSearch]=useState("");
   const workerRecords=[...new Map([...(data.employeeOpeningHistory??[]),...data.documents].map(document=>[document.id,document])).values()];
-  const employee=employees.find(e=>e.id===selected),documents=workerRecords.filter(d=>d.employeeId===selected&&["employee-accrual","employee-payment","employee-opening"].includes(d.kind)).sort((a,b)=>b.occurredAt.localeCompare(a.occurredAt)),accounts=activePaymentAccounts(data.paymentAccounts);
+  const employee=employees.find(e=>e.id===selected),documents=workerRecords.filter(d=>d.employeeId===selected&&["employee-accrual","employee-payment","employee-opening"].includes(d.kind)).sort((a,b)=>operationDateSortKey({...b,...payrollOperationDates(b)}).localeCompare(operationDateSortKey({...a,...payrollOperationDates(a)}))),accounts=activePaymentAccounts(data.paymentAccounts);
   const activeOpening=documents.find(document=>document.kind==="employee-opening"&&document.status==="posted");
   const openingMaxDate=earliestDay(localBusinessDay(),...documents.filter(document=>document.kind!=="employee-opening").map(document=>document.businessDate??document.occurredAt.slice(0,10)));
   const openingDefaultDate=earliestDay(openingMaxDate,employee?.startDate,employee?.accountStartDate);
@@ -146,11 +148,11 @@ export default function EmployeesPage({data,run,openDoc,sourceId,clearSource,reg
           const canChange=document.status==="posted"&&(isPayment?canPay:canManage);
           return <tr key={document.id} className={document.status==="voided"?"employee-history-voided":""}>
             <td><button type="button" className="source-link employee-source-link" dir="ltr" title={displayDocumentNumber(document)} onClick={()=>openDoc(document.id)}>{displayDocumentNumber(document)}</button></td>
-            <td>{formatDate(document.occurredAt)}</td>
+            <td>{formatOperationDateTime({...document,...payrollOperationDates(document)})}</td>
             <td className="employee-history-kind">{tr(isOpening?"workerOpening.title":isPayment?deposit?"إيداع العامل":"سحب العامل":"استحقاق عامل")}
               {statementNote(document)&&<small className="movement-statement-note" dir="auto">{statementNote(document)}</small>}
               {isOpening&&<small className="employee-period">{tr(document.employeeOpeningDirection==="receivable"?"workerOpening.receivable":"workerOpening.payable")} · {tr("workerOpening.nonCash")}</small>}
-              {document.periodStart&&<small className="employee-period">{formatDate(document.periodStart)} — {formatDate(document.periodEnd??document.periodStart)}</small>}
+              {document.periodStart&&<small className="employee-period">{formatOperationDay({occurredAt:document.periodStart,businessDate:document.periodStart})} — {formatOperationDay({occurredAt:document.periodEnd??document.periodStart,businessDate:document.periodEnd??document.periodStart})}</small>}
               {document.status==="voided"&&<small className="employee-period">{tr("pm.voided")}</small>}
             </td>
             <td className={`num-cell ${isOpening?"money-neutral":isPayment&&!deposit?"negative":"positive"}`} title={money(document.total)}>{money(document.total)}</td>

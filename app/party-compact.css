@@ -70,8 +70,8 @@
 }
 
 .parties-workspace .parties-create .party-opening-fields {
-  max-width: 420px;
-  grid-template-columns: minmax(110px, 160px) minmax(100px, 140px) max-content;
+  max-width: 560px;
+  grid-template-columns: minmax(100px, 150px) minmax(90px, 130px) minmax(140px, 155px) max-content;
   align-items: end;
   gap: 8px;
   margin: 0;
@@ -142,7 +142,7 @@
 }
 
 .party-detail .party-payment-row {
-  grid-template-columns: minmax(160px, 220px) minmax(100px, 140px) minmax(80px, 105px) minmax(100px, 1fr) minmax(100px, 150px) !important;
+  grid-template-columns: minmax(160px, 220px) minmax(100px, 140px) minmax(80px, 105px) minmax(130px, 155px) minmax(100px, 1fr) minmax(100px, 150px) !important;
   gap: 6px;
 }
 
@@ -177,9 +177,9 @@
   white-space: normal;
 }
 
-@container party-payment (max-width: 620px) {
+@container party-payment (max-width: 730px) {
   .party-detail .party-payment-row {
-    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
   }
 
   .party-detail .party-payment-row .party-cash-direction,
@@ -189,6 +189,12 @@
 
   .party-detail .party-payment-row .party-row-actions {
     justify-content: flex-start;
+  }
+}
+
+@container party-payment (max-width: 510px) {
+  .party-detail .party-payment-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
 }
 
@@ -228,8 +234,8 @@
 }
 
 .party-opening-editor .party-opening-fields {
-  max-width: 420px;
-  grid-template-columns: minmax(110px, 160px) minmax(100px, 140px) max-content;
+  max-width: 560px;
+  grid-template-columns: minmax(100px, 150px) minmax(90px, 130px) minmax(140px, 155px) max-content;
   align-items: end;
   gap: 7px;
   margin: 0;
@@ -420,7 +426,7 @@
 
   .parties-workspace .parties-create .party-opening-fields,
   .party-opening-editor .party-opening-fields {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) max-content;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .parties-workspace .parties-create .party-opening-fields > .party-opening-note,

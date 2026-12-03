@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { PencilLine, Plus, X } from "lucide-react";
 import { useAppConfirm } from "./app-confirm";
 import { readApiResponse } from "./api-response";
-import { activePaymentAccounts, formatDateTime, money, type BootstrapData } from "./domain";
+import { activePaymentAccounts, money, type BootstrapData } from "./domain";
+import { formatOperationDateTime } from "./invoice-date-display";
 import { useI18n } from "./i18n/provider";
 import { translateApiError } from "./i18n/api-errors";
 import type { OwnerAccountsResponse, OwnerWithdrawal } from "./owner-account-types";
@@ -199,7 +200,7 @@ export default function OwnersPage({ data, run, openDoc, sourceId, clearSource, 
           <thead><tr><th>{t("المستند")}</th><th>{t("التاريخ")}</th><th>{t("وسيلة الدفع")}</th><th>{t("ملاحظة")}</th><th>{t("المبلغ")}</th><th>{t("الحالة")}</th>{canDraw && <th>{t("إجراءات")}</th>}</tr></thead>
           <tbody>{withdrawals.map(draw => <tr key={draw.id}>
             <td><button type="button" className="source-link" onClick={() => openDoc(draw.id)}>{draw.sequence ?? draw.number}</button></td>
-            <td dir="ltr">{formatDateTime(draw.occurredAt)}</td>
+            <td dir="ltr">{formatOperationDateTime(draw)}</td>
             <td>{data.paymentAccounts.find(account => account.id === draw.paymentMethod || account.code === draw.paymentMethod)?.name ?? "—"}</td>
             <td title={draw.note ?? undefined}>{draw.note || "—"}</td>
             <td className="num-cell">{money(draw.total)}</td><td>{t(draw.status === "posted" ? "معتمد" : "ملغى")}</td>

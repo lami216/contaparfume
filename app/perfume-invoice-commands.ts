@@ -9,6 +9,7 @@ import { supportsPartyRole } from "./domain.ts";
 import {assertRemainderSaleReversible, parseRemainderSaleInput, prepareRemainderSale} from "./perfume-remainder-sale.ts";
 import {assertPerfumeLotCanReopen,assertPerfumeProductLotBalance} from "./perfume-operation-guards.ts";
 import {resolveBottledSaleVolume} from "./perfume-bottle-fill.ts";
+import { datedOperationFields, operationCreateDates, operationEditDates } from "../lib/operation-dates.ts";
 
 type Input = Record<string, unknown>;
 type ProductDoc = Record<string, unknown>;
@@ -67,6 +68,15 @@ function baseDocument(kind: string, prefix: string) {
 }
 async function numberedDocument(db: Db, session: ClientSession, kind: "decant-sale" | "decant-purchase", prefix: string) {
   return { ...baseDocument(kind, prefix), sequence: await nextDocumentSequence(db, kind, session) };
+}
+
+async function datedInvoice(db: Db, session: ClientSession, kind: "decant-sale" | "decant-purchase", prefix: string, businessDate: unknown, existing?: ProductDoc) {
+  if (!existing) return { ...await numberedDocument(db, session, kind, prefix), ...operationCreateDates(businessDate) };
+  return {
+    id: String(existing.id), number: String(existing.number), sequence: existing.sequence, kind, status: "posted", occurredAt: String(existing.occurredAt),
+    ...(existing.businessDate !== undefined ? { businessDate: existing.businessDate } : {}),
+    ...datedOperationFields(existing), ...operationEditDates(businessDate, existing),
+  };
 }
 
 async function paymentAccount(db: Db, session: ClientSession, value: unknown, active = true) {
@@ -144,7 +154,7 @@ async function changeStock(db: Db, session: ClientSession, product: ProductDoc, 
     id: movementId, documentId: document.id, documentNumber: document.number,
     warehouseId, warehouseName: warehouse.name, productId, productName: product.name,
     type, quantityDelta: delta, balanceBefore: before, balanceAfter: after, quantityUnit: product.perfumeStockUnit === "ml" ? "ml" : "piece", occurredAt: document.occurredAt,
-    documentRevision: revision, ...(original ? { reversalOfMovementId: original.id } : {}),
+    documentRevision: revision, ...datedOperationFields(document), ...(original ? { reversalOfMovementId: original.id } : {}),
   }, { session });
   if (original) await db.collection("stockMovements").updateOne({ _id: original._id }, { $set: { reversalMovementId: movementId } }, { session });
 }
@@ -315,9 +325,8 @@ async function postSale(db: Db, session: ClientSession, body: Input, existing?: 
   const products = new Map(found.map(product => [String(product.id), product]));
   if (products.size !== ids.length) throw new PerfumeInvoiceCommandError("أحد المنتجات غير موجود", 404);
   const doc = {
-    ...(existing ? { id: String(existing.id), number: String(existing.number), sequence: existing.sequence, kind: "decant-sale", status: "posted", occurredAt: String(existing.occurredAt) } : await numberedDocument(db, session, "decant-sale", "DCS")),
+    ...await datedInvoice(db, session, "decant-sale", "DCS", body.businessDate, existing),
     revision: existing ? Number(existing.revision ?? 0) + 1 : 0,
-    businessDate: existing?.businessDate ?? new Date().toISOString().slice(0, 10),
     partyId: partyId || null, partyName: party?.name ?? "بيع تقسيمات مباشر", warehouseId, warehouseName: warehouse.name,
     destinationWarehouseId: null, destinationWarehouseName: null, parentDocumentId: null, paymentMethod,
     title: "فاتورة التقسيمات", total: 0, dueTotal: 0, paidTotal: 0, cashAmount: 0, lines: [] as InvoiceLine[],
@@ -371,9 +380,8 @@ async function postRemainderSale(db: Db, session: ClientSession, body: Input, ex
   if (!product) throw new PerfumeInvoiceCommandError("عطر الدفعة غير موجود", 404);
   const liquid = prepareRemainderSale(product, input.lotId, warehouseId, input.quantityMl);
   const doc = {
-    ...(existing ? {id: String(existing.id), number: String(existing.number), sequence: existing.sequence, kind: "decant-sale", status: "posted", occurredAt: String(existing.occurredAt)} : await numberedDocument(db, session, "decant-sale", "DCS")),
+    ...await datedInvoice(db, session, "decant-sale", "DCS", body.businessDate, existing),
     revision: existing ? Number(existing.revision ?? 0) + 1 : 0,
-    businessDate: existing?.businessDate ?? new Date().toISOString().slice(0, 10),
     perfumeSaleMode: "remainder", perfumeSaleSource: "perfume-remainder", decantProductId: product.id,
     perfumeLotId: input.lotId, sourceProductId: liquid.lot.sourceProductId, remainderQuantityMl: input.quantityMl,
     perfumeLotBefore: liquid.before, perfumeLotAfter: structuredClone(liquid.lot),
@@ -397,7 +405,7 @@ async function postPurchase(db: Db, session: ClientSession, body: Input, existin
   const products = new Map(found.map(product => [String(product.id), product]));
   if (products.size !== input.length) throw new PerfumeInvoiceCommandError("فاتورة شراء زجاج التقسيمات تقبل زجاج التقسيمات فقط", 409);
   const doc = {
-    ...(existing ? { id: String(existing.id), number: String(existing.number), sequence: existing.sequence, kind: "decant-purchase", status: "posted", occurredAt: String(existing.occurredAt) } : await numberedDocument(db, session, "decant-purchase", "DCP")),
+    ...await datedInvoice(db, session, "decant-purchase", "DCP", body.businessDate, existing),
     revision: existing ? Number(existing.revision ?? 0) + 1 : 0,
     partyId: partyId || null,
     partyName: party?.name ?? "شراء زجاج مباشر", warehouseId, warehouseName: warehouse.name,

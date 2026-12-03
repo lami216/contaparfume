@@ -1,3 +1,5 @@
+import { invoiceEffectiveDay } from "../lib/invoice-dates.ts";
+
 export type StockMovementDocumentHint = {
   id?: unknown;
   number?: unknown;
@@ -153,9 +155,16 @@ export function stockMovementMatchesFilter(type: unknown, filter: string | null 
   return current === filter;
 }
 
+type StockMovementDates = { occurredAt?: unknown; operationDateVersion?: unknown; businessDate?: unknown };
+
+export function stockMovementInPeriod(movement: StockMovementDates, from?: string, to?: string) {
+  if (!from && !to) return true;
+  const day = invoiceEffectiveDay(movement);
+  return (!from || day >= from) && (!to || day <= to);
+}
 
 export function periodStockMovementQuantity(
-  movements: Array<{productId:string;warehouseId:string;type:string;quantityDelta:number;occurredAt:string}>,
+  movements: Array<StockMovementDates & {productId:string;warehouseId:string;type:string;quantityDelta:number;occurredAt:string}>,
   productId:string,
   warehouseIds:string|string[],
   kind:"purchase"|"sale",
@@ -164,6 +173,6 @@ export function periodStockMovementQuantity(
 ) {
   const ids=new Set(Array.isArray(warehouseIds)?warehouseIds:[warehouseIds]);
   return movements
-    .filter(movement=>movement.productId===productId&&ids.has(movement.warehouseId)&&stockMovementMatchesFilter(movement.type,kind)&&(!from||movement.occurredAt.slice(0,10)>=from)&&(!to||movement.occurredAt.slice(0,10)<=to))
+    .filter(movement=>movement.productId===productId&&ids.has(movement.warehouseId)&&stockMovementMatchesFilter(movement.type,kind)&&stockMovementInPeriod(movement,from,to))
     .reduce((sum,movement)=>sum+(kind==="sale"?-Number(movement.quantityDelta):Number(movement.quantityDelta)),0);
 }

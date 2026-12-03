@@ -11,11 +11,12 @@ import { productsWithCurrentCosts } from "../../../lib/product-cost.ts";
 import { getInvoiceBranding } from "../../../lib/invoice-branding";
 import { getCurrencySettings } from "../../../lib/currency-settings";
 import { classifyStockMovementType, collapseLegacyStockEditMovements } from "../../stock-movement";
-import { canReadOperationalDocument, isEffectiveFinancialMovement, resolveCurrentPartyName } from "../../../lib/document-read-model";
+import { accountTransferForMovement, accountTransfersByDocumentReference, canReadOperationalDocument, financialMovementStatement, financialTransferStatement, isAccountTransferMovement, isEffectiveFinancialMovement, resolveCurrentPartyName, withLegacyFinancialDocumentNotes } from "../../../lib/document-read-model";
 import { resolvePerfumeDefaults, presentVolumeMovement } from "../../perfume-volume";
 import { ensurePerfumeSystemCategories, perfumeSystemCategoryKind } from "../../../lib/perfume-system-categories.ts";
 
 import { accrueDueEmployees } from "../../../lib/payroll.ts";
+import { datedOperationFields, financialOperationDates, stockMovementOperationDates } from "../../../lib/operation-dates.ts";
 import { automaticActivity } from "../../../lib/activity.ts";
 export async function GET(request: Request) {const licenseDenied=await requireValidLicense();if(licenseDenied)return licenseDenied;
   const principal=await getPrincipalFromRequest(request);if(!principal)return Response.json({error:"غير مصرح"},{status:401});
@@ -44,10 +45,12 @@ export async function GET(request: Request) {const licenseDenied=await requireVa
     const productHints=new Map(products.map(product=>[String(product.id),product]));
     const cleanMovements = collapseLegacyStockEditMovements(clean(movements as Array<Record<string, unknown>>).map((input:Record<string,unknown>)=>{
       const movement=presentVolumeMovement(input,productHints.get(String(input.productId)));
-      return {...movement,documentReference:movement.documentNumber,documentNumber:displayStockMovementDocumentNumber(movement,documentHints.get(String(movement.documentId??""))),type:classifyStockMovementType(movement.type,documentHints.get(String(movement.documentId??"")))};
+      const document = documentHints.get(String(movement.documentId ?? ""));
+      return {...movement,...stockMovementOperationDates(movement,document),documentReference:movement.documentNumber,documentNumber:displayStockMovementDocumentNumber(movement,document),type:classifyStockMovementType(movement.type,document)};
     }));
     const effectiveFinancialMovements=(financialMovements as Array<Record<string,unknown>>).filter(isEffectiveFinancialMovement).map<Record<string, unknown>>(movement => ({
       ...movement, documentReference:movement.documentNumber,
+      ...financialOperationDates(movement,documentHints.get(String(movement.documentId??""))),
       documentNumber:displayFinancialMovementDocumentNumber(movement,documentHints.get(String(movement.documentId??""))),
     }));
     const partyMetricDocuments=(documents as Array<Record<string,unknown>>).filter(document=>["sale","decant-sale","return","purchase","decant-purchase"].includes(String(document.kind)));
@@ -90,12 +93,31 @@ export async function GET(request: Request) {const licenseDenied=await requireVa
     const currentPartyNames=new Map(cleanParties.map(party=>[String(party.id),String(party.name??"")] as const));
     const traderPartyIds=new Set(cleanParties.filter(party=>resolvePartyType(party)==="trader").map(party=>String(party.id)));
     const readAccess={can:(capability:string)=>hasCapability(principal,capability as Capability),customerPartyIds,supplierPartyIds,traderPartyIds};
-    const allowedDocuments=(clean(documents) as Array<Record<string,unknown>>).filter(document=>canReadOperationalDocument(document,readAccess)||(perfumeAccess&&(["decant-sale","decant-purchase"].includes(String(document.kind))||Boolean(managementKind(document))))).map(document=>resolveCurrentPartyName(document,currentPartyNames));
+    const visibleDocuments=(clean(documents) as Array<Record<string,unknown>>).filter(document=>canReadOperationalDocument(document,readAccess)||(perfumeAccess&&(["decant-sale","decant-purchase"].includes(String(document.kind))||Boolean(managementKind(document))))).map(document=>resolveCurrentPartyName(document,currentPartyNames));
+    const allowedDocuments = withLegacyFinancialDocumentNotes(visibleDocuments, effectiveFinancialMovements, accountTransfers);
     const exposedParties=(cleanParties as Array<Record<string,unknown>>).map(party=>(resolvePartyType(party)==="trader"?traderAccountAccess:hasCapability(principal,resolvePartyType(party)==="supplier"?"suppliers.view":"customers.view"))?party:{id:party.id,name:party.name,phone:party.phone,partyType:party.partyType,isArchived:party.isArchived,receivable:0,payable:0,net:0});
     const exposedProducts=inventoryCostAccess?cleanProducts:(cleanProducts as Array<Record<string,unknown>>).map(({id,name,sku,barcode,piecePrice,wholesalePrice,expiryDate,categoryId,stocks,isArchived})=>({id,name,sku,barcode,piecePrice,wholesalePrice,expiryDate,categoryId,stocks,isArchived,pieceCost:null,lastPurchaseCost:null}));
     const visiblePartyIds=new Set(cleanParties.filter(party=>(resolvePartyType(party)==="customer"&&hasCapability(principal,"customers.view"))||(resolvePartyType(party)==="supplier"&&hasCapability(principal,"suppliers.view"))||(resolvePartyType(party)==="trader"&&traderAccountAccess)).map(party=>String(party.id)));
     const partyFinancialSummaries=partyAdmin?calculatePartyFinancialSummaries(partyMetricDocuments as never[],effectivePartyMetricMovements as never[]).filter(summary=>visiblePartyIds.has(summary.partyId)):[];
-    const effectiveTransfers=(accountTransfers as Array<Record<string,unknown>>).filter(transfer=>transfer.status!=="voided");
-    return Response.json({ branding, currency, employeeOpeningHistory:hasCapability(principal,"employees.view")?clean(documents.filter(document=>document.kind==="employee-opening")):[], employees:hasCapability(principal,"employees.view")?clean(await db.collection("employees").find({isDeleted:{$ne:true}}).sort({name:1}).toArray()):[], perfumeDefaults, principal:{principalType:principal.principalType,name:principal.name,permissions:principal.permissions}, parties:exposedParties, warehouses:clean(warehouses), products:exposedProducts, categories:cleanCategories, expenseCategories:clean(await db.collection("expenseCategories").find().sort({name:1}).toArray()), documents:allowedDocuments, movements:hasCapability(principal,"warehouses.inventory.view")?cleanMovements:[], financialMovements:bankAccess?clean(effectiveFinancialMovements):[], partyFinancialSummaries, paymentAccounts:selectorAccounts, accountTransfers:bankAccess?clean(effectiveTransfers.map(transfer=>({...transfer,documentReference:transfer.number,number:displayFinancialMovementDocumentNumber({documentNumber:transfer.number},documentHints.get(String(transfer.documentId??transfer.id??"")))}))):[], nextProductCode, nextDocumentSequences:{sale:nextSale,purchase:nextPurchase,expense:nextExpense,decantSale:nextDecantSale,decantPurchase:nextDecantPurchase} });
+    const transfersByReference = accountTransfersByDocumentReference(accountTransfers);
+    const visibleDocumentsById = new Map(allowedDocuments.map(document => [String(document.id), document]));
+    const bankMovements = bankAccess ? effectiveFinancialMovements.map(movement => {
+      const transfer = accountTransferForMovement(movement, transfersByReference);
+      if (!isAccountTransferMovement(movement)) {
+        const document = visibleDocumentsById.get(String(movement.documentId ?? ""));
+        return { ...movement, note: financialMovementStatement(movement, document) || null };
+      }
+      const document = documentHints.get(String(movement.documentId ?? transfer?.documentId ?? transfer?.id ?? ""));
+      return { ...movement, note: financialTransferStatement(movement, transfer, document) || null };
+    }) : [];
+    const visibleTransfers = bankAccess ? accountTransfers.filter(transfer => transfer.status !== "voided").map(transfer => {
+      const document = documentHints.get(String(transfer.documentId ?? transfer.id ?? ""));
+      return {
+        ...transfer, note: financialTransferStatement(transfer, undefined, document) || null,
+        documentReference: transfer.number,
+        number: displayFinancialMovementDocumentNumber({ documentNumber: transfer.number }, document),
+      };
+    }) : [];
+    return Response.json({ branding, currency, employeeOpeningHistory:hasCapability(principal,"employees.view")?clean(documents.filter(document=>document.kind==="employee-opening")):[], employees:hasCapability(principal,"employees.view")?clean(await db.collection("employees").find({isDeleted:{$ne:true}}).sort({name:1}).toArray()):[], perfumeDefaults, principal:{principalType:principal.principalType,name:principal.name,permissions:principal.permissions}, parties:exposedParties, warehouses:clean(warehouses), products:exposedProducts, categories:cleanCategories, expenseCategories:clean(await db.collection("expenseCategories").find().sort({name:1}).toArray()), documents:allowedDocuments, movements:hasCapability(principal,"warehouses.inventory.view")?cleanMovements:[], financialMovements:clean(bankMovements), partyFinancialSummaries, paymentAccounts:selectorAccounts, accountTransfers:clean(visibleTransfers), nextProductCode, nextDocumentSequences:{sale:nextSale,purchase:nextPurchase,expense:nextExpense,decantSale:nextDecantSale,decantPurchase:nextDecantPurchase} });
   } catch (error) { log("error", "api.bootstrap.failed", { error }); return Response.json({ error: "تعذر تحميل البيانات" }, { status: 500 }); }
 }

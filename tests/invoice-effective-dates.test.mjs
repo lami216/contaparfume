@@ -265,26 +265,29 @@ async function perfumeFixture() {
   return { conversionId, productId, lotId, product, lots, stock, cash };
 }
 
-test('pooled reports use the selected day only for ordinary invoices and preserve decant FIFO, saved COGS and partial-edit refunds', async () => {
+test('pooled reports include dated decant sales while preserving FIFO, saved COGS and partial-edit refunds', async () => {
   await command(purchase({ businessDate: '2025-01-01' }));
   await command(sale({ businessDate: '2025-01-02', paymentMethod: 'note', partyId: 'c' }));
   const f = await perfumeFixture(), order = await f.lots(), startCash = await f.cash();
   const id = await ok({ type: 'decant-sale.post', businessDate: '2025-01-02', warehouseId: 'w', paymentMethod: 'cash', lines: [{ productId: f.productId, quantity: 2, bottleProductId: 'bottle', unitPrice: 200 }] });
   const saved = await document(id), actualDay = saved.occurredAt.slice(0, 10);
-  assert.equal(Object.hasOwn(saved, 'invoiceDateVersion'), false); assert.equal(Object.hasOwn(saved, 'recordedAt'), false);
-  assert.equal(invoiceEffectiveDay(saved), actualDay); assert.notEqual(actualDay, '2025-01-02');
+  assert.equal(Object.hasOwn(saved, 'invoiceDateVersion'), false);
+  assert.equal(saved.operationDateVersion, 1); assert.equal(saved.recordedAt, saved.occurredAt);
+  assert.equal(invoiceEffectiveDay(saved), '2025-01-02'); assert.notEqual(actualDay, '2025-01-02');
   assert.deepEqual([saved.total, saved.lines[0].costAtSale], [400, 102]); assert.equal(await f.stock(), 80); assert.equal(await f.cash(), startCash + 400); assert.deepEqual(await f.lots(), order);
   const prior = await report('sales', '2025-01-02'), current = await report('sales', actualDay);
-  assert.deepEqual([prior.summary.netSales, prior.summary.cost], [40, 20]);
-  assert.deepEqual([current.summary.netSales, current.summary.cost], [400, 204]);
-  assert.equal(Object.hasOwn(current.rows[0], 'invoiceDateVersion'), false);
-  assert.equal((await report('overview', actualDay)).summary.ownerAvailableProfit, 196);
-  const filters = reports.parseReportFilters(new URL(`${origin}/api/reports?type=overview&from=${actualDay}&to=${actualDay}`));
-  assert.equal((await reports.buildReport(db, filters, { overviewPerformanceOnly: true })).summary.ownerAvailableProfit, 196, 'Owner fast basis uses the same mixed-document period');
+  assert.deepEqual([prior.summary.netSales, prior.summary.cost], [440, 224]);
+  assert.deepEqual([current.summary.netSales, current.summary.cost], [0, 0]);
+  assert.equal(prior.rows.find(row => row.documentId === id).operationDateVersion, 1);
+  assert.equal((await report('overview', '2025-01-02')).summary.ownerAvailableProfit, 216);
+  const filters = reports.parseReportFilters(new URL(`${origin}/api/reports?type=overview&from=2025-01-02&to=2025-01-02`));
+  assert.equal((await reports.buildReport(db, filters, { overviewPerformanceOnly: true })).summary.ownerAvailableProfit, 216, 'Owner fast basis uses the same mixed-document period');
+  assert.equal((await report('stock', '2025-01-02')).rows.some(row => row.documentId === id && row.occurredAt === saved.occurredAt), true);
   const all = await report('sales', actualDay, actualDay, { allTime: true }); assert.deepEqual([all.summary.netSales, all.summary.cost], [440, 224]);
   const allocations = structuredClone(saved.lines[0].perfumeAllocations);
   await ok({ type: 'decant-sale.update', documentId: id, expectedRevision: saved.revision, businessDate: '2020-01-01', warehouseId: 'w', paymentMethod: 'cash', lines: [{ productId: f.productId, quantity: 2, bottleProductId: 'bottle', unitPrice: 210 }] });
-  const priceEdit = await document(id); assert.equal(priceEdit.occurredAt, saved.occurredAt); assert.equal(priceEdit.businessDate, saved.businessDate); assert.deepEqual(priceEdit.lines[0].perfumeAllocations, allocations); assert.equal(priceEdit.lines[0].costAtSale, 102); assert.equal(await f.stock(), 80);
+  const priceEdit = await document(id); assert.equal(priceEdit.occurredAt, saved.occurredAt); assert.equal(priceEdit.recordedAt, saved.recordedAt); assert.equal(priceEdit.businessDate, '2020-01-01'); assert.deepEqual(priceEdit.lines[0].perfumeAllocations, allocations); assert.equal(priceEdit.lines[0].costAtSale, 102); assert.equal(await f.stock(), 80);
+  assert.equal((await report('sales', '2020-01-01')).summary.netSales, 420);
   await ok({ type: 'decant-sale.update', documentId: id, expectedRevision: priceEdit.revision, warehouseId: 'w', paymentMethod: 'cash', lines: [{ productId: f.productId, quantity: 1, bottleProductId: 'bottle', unitPrice: 220 }] });
   const reduced = await document(id); assert.equal(reduced.occurredAt, saved.occurredAt); assert.equal(reduced.lines[0].costAtSale, 102); assert.equal(await f.stock(), 90); assert.equal(await f.cash(), startCash + 220); assert.deepEqual(await f.lots(), order);
   await ok({ type: 'decant-sale.void', documentId: id }); assert.equal(await f.stock(), 100); assert.equal(await f.cash(), startCash); assert.deepEqual(await f.lots(), order);
@@ -292,24 +295,24 @@ test('pooled reports use the selected day only for ordinary invoices and preserv
   assert.deepEqual([(await report('sales', '2025-01-02')).summary.netSales, (await document(id)).lines[0].costAtSale], [40, 102]);
 });
 
-test('remainder sales retain their existing date policy, valuation and refund after reducing the sold liquid', async () => {
+test('remainder sale date changes preserve its original recording, valuation and refund', async () => {
   const f = await perfumeFixture(), order = await f.lots(), startCash = await f.cash();
   const body = { type: 'perfume-remainder-sale.post', businessDate: '2025-02-01', productId: f.productId, lotId: f.lotId, warehouseId: 'w', quantityMl: 20.5, totalPrice: 410, paymentMethod: 'cash' };
   const id = await ok(body), saved = await document(id), actualDay = saved.occurredAt.slice(0, 10);
-  assert.equal(Object.hasOwn(saved, 'invoiceDateVersion'), false); assert.equal(Object.hasOwn(saved, 'recordedAt'), false); assert.equal(invoiceEffectiveDay(saved), actualDay);
+  assert.equal(saved.recordedAt, saved.occurredAt); assert.equal(saved.operationDateVersion, 1); assert.equal(invoiceEffectiveDay(saved), '2025-02-01');
   assert.deepEqual([saved.total, saved.lines[0].costAtSale, await f.stock(), await f.cash()], [410, 205, 79.5, startCash + 410]);
-  assert.equal((await report('sales', '2025-02-01')).summary.netSales, 0); assert.equal((await report('sales', actualDay)).summary.cost, 205);
+  assert.equal((await report('sales', '2025-02-01')).summary.netSales, 410); assert.equal((await report('sales', actualDay)).summary.cost, 0);
   await ok({ ...body, type: 'perfume-remainder-sale.update', documentId: id, expectedRevision: saved.revision, quantityMl: 12.5, totalPrice: 250, businessDate: '2020-01-01' });
-  const reduced = await document(id); assert.equal(reduced.occurredAt, saved.occurredAt); assert.equal(reduced.businessDate, saved.businessDate); assert.deepEqual([reduced.lines[0].costAtSale, await f.stock(), await f.cash()], [125, 87.5, startCash + 250]); assert.deepEqual(await f.lots(), order);
+  const reduced = await document(id); assert.equal(reduced.occurredAt, saved.occurredAt); assert.equal(reduced.recordedAt, saved.recordedAt); assert.equal(reduced.businessDate, '2020-01-01'); assert.deepEqual([reduced.lines[0].costAtSale, await f.stock(), await f.cash()], [125, 87.5, startCash + 250]); assert.deepEqual(await f.lots(), order);
   await ok({ type: 'decant-sale.void', documentId: id, expectedRevision: reduced.revision }); assert.equal(await f.stock(), 100); assert.equal(await f.cash(), startCash); assert.deepEqual(await f.lots(), order); assert.equal((await report('sales', actualDay)).summary.netSales, 0);
 });
 
-test('bottle purchase clocks and native accounting stay on the existing policy across edit and void', async () => {
+test('bottle purchases are counted on the chosen day and keep stock and recording clocks correct through edit and void', async () => {
   await perfumeFixture();
   const body = { type: 'decant-purchase.post', businessDate: '2025-03-01', warehouseId: 'w', paymentMethod: 'cash', lines: [{ productId: 'bottle', quantity: 5, unitPrice: 4 }] };
   const id = await ok(body), saved = await document(id), actualDay = saved.occurredAt.slice(0, 10);
-  assert.equal(Object.hasOwn(saved, 'invoiceDateVersion'), false); assert.equal(Object.hasOwn(saved, 'recordedAt'), false); assert.equal(Object.hasOwn(saved, 'businessDate'), false);
-  assert.equal((await report('purchases', '2025-03-01')).summary.total, 0); assert.equal((await report('purchases', actualDay)).summary.total, 20);
+  assert.equal(saved.operationDateVersion, 1); assert.equal(saved.recordedAt, saved.occurredAt); assert.equal(saved.businessDate, '2025-03-01');
+  assert.equal((await report('purchases', '2025-03-01')).summary.total, 20); assert.equal((await report('purchases', actualDay)).summary.total, 0);
   await ok({ ...body, type: 'decant-purchase.update', documentId: id, expectedRevision: saved.revision, lines: [{ productId: 'bottle', quantity: 4, unitPrice: 3 }] });
   const revised = await document(id); assert.equal(revised.occurredAt, saved.occurredAt); assert.equal(Object.hasOwn(revised, 'invoiceDateVersion'), false); assert.equal(revised.total, 12); assert.equal((await db.collection('products').findOne({ id: 'bottle' })).stocks.w, 24);
   await ok({ type: 'decant-purchase.void', documentId: id }); assert.equal((await db.collection('products').findOne({ id: 'bottle' })).stocks.w, 20); assert.equal((await db.collection('paymentAccounts').findOne({ id: 'cash' })).balance, 1000); assert.equal((await report('purchases', actualDay)).summary.total, 0);

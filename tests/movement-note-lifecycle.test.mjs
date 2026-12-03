@@ -4,10 +4,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { filterTransfers } from '../app/bank-filters.ts';
 
 const origin = 'http://127.0.0.1:3297', environment = new Map();
 const statement = 'بيان تجريبي — Client & Co. <texte>\nسطر ثانٍ / deuxième ligne';
 let directory, sqlite, db, auth, backup, POST, backupGET, restorePOST;
+let historyGET, bootstrapGET, reportGET;
 before(async () => {
   directory = await mkdtemp(join(tmpdir(), 'alkarna-movement-notes-'));
   for (const [key, value] of Object.entries({ NODE_ENV: 'test', ALKARNA_DESKTOP: '1', ALKARNA_USER_DATA: join(directory, 'profile'), ALKARNA_DATABASE_PATH: join(directory, 'data.sqlite'), ALKARNA_LICENSE_STATE_PATH: join(directory, 'license-state.json'), ALKARNA_LICENSE_DISABLE_REGISTRY: '1', ALKARNA_TEST_LICENSE_BYPASS: '1' })) {
@@ -18,6 +20,9 @@ before(async () => {
   ({ POST } = await import('../app/api/command/route.ts'));
   ({ GET: backupGET } = await import('../app/api/settings/backup/route.ts'));
   ({ POST: restorePOST } = await import('../app/api/settings/restore/route.ts'));
+  ({ GET: historyGET } = await import('../app/api/history/route.ts'));
+  ({ GET: bootstrapGET } = await import('../app/api/bootstrap/route.ts'));
+  ({ GET: reportGET } = await import('../app/api/reports/route.ts'));
 });
 after(async () => {
   sqlite?.closeDatabase();
@@ -43,6 +48,12 @@ beforeEach(async () => {
 });
 const cookie = () => 'conta_session=' + auth.createSession({ principalType: 'owner' });
 const headers = () => ({ Origin: origin, Host: '127.0.0.1:3297', 'Content-Type': 'application/json', Cookie: cookie() });
+const get = async (handler, path) => {
+  const response = await handler(new Request(origin + path, { headers: headers() }));
+  const data = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(data));
+  return data;
+};
 const post = async (body, key = randomUUID()) => {
   const response = await POST(new Request(origin + '/api/command', { method: 'POST', headers: { ...headers(), 'Idempotency-Key': key }, body: JSON.stringify(body) }));
   return { status: response.status, body: await response.json() };
@@ -104,6 +115,113 @@ test('transfer document, both cash legs and transfer history keep the same omitt
   await once({ type: 'account-transfer.void', transferId: id });
   assert.deepEqual(await moneyState(), initial); assert.equal((await document(id)).note, null);
   for (const source of originalLegs) assert.equal((await db.collection('financialMovements').findOne({ id: source.id })).note, statement);
+});
+
+test('opening legacy financial records recovers the current statement without rewriting the original', async () => {
+  const transferId = await ok(transfer());
+  const adjustmentId = await ok(adjustment());
+  // Older exports may keep a statement only on the transfer register or cash movement.
+  await db.collection('documents').updateMany({ id: { $in: [transferId, adjustmentId] } }, { $unset: { note: '' } });
+  await db.collection('financialMovements').updateMany({ documentId: transferId }, { $unset: { note: '' } });
+  await db.collection('financialMovements').insertOne({
+    id: 'old-adjustment-reversal', documentId: adjustmentId, type: 'manual-withdrawal',
+    note: 'An audit reason is not a statement', occurredAt: '2026-12-01T11:00:00Z', isReversal: true,
+  });
+  const historyOf = async id => (await get(historyGET, '/api/history?resource=documents&id=' + id)).rows[0];
+  assert.equal((await historyOf(transferId)).note, statement);
+  assert.equal((await historyOf(adjustmentId)).note, statement);
+  const initial = await get(bootstrapGET, '/api/bootstrap');
+  assert.equal(initial.documents.find(row => row.id === transferId).note, statement);
+  assert.equal(initial.documents.find(row => row.id === adjustmentId).note, statement);
+  assert.deepEqual(initial.financialMovements.filter(row => row.documentId === transferId).map(row => row.note), [statement, statement]);
+  assert.equal(Object.hasOwn(await document(transferId), 'note'), false);
+  assert.equal((await active(transferId)).some(row => Object.hasOwn(row, 'note')), false);
+
+  const financialReport = () => get(reportGET, '/api/reports?type=financial&allTime=true&movementSource=transfer');
+  await db.collection('documents').updateOne({ id: transferId }, { $set: { note: null } });
+  assert.equal((await historyOf(transferId)).note, null);
+  const cleared = await get(bootstrapGET, '/api/bootstrap');
+  assert.equal(cleared.accountTransfers.find(row => row.id === transferId).note, null);
+  assert.deepEqual(cleared.financialMovements.filter(row => row.documentId === transferId).map(row => row.note), [null, null]);
+  assert.deepEqual((await financialReport()).rows.map(row => row.description), ['', '']);
+
+  const balances = await moneyState();
+  await db.collection('documents').deleteOne({ id: transferId });
+  assert.equal(await historyOf(transferId), undefined);
+  const orphaned = (await financialReport()).rows;
+  assert.equal(orphaned.length, 2);
+  for (const row of orphaned) {
+    assert.deepEqual([row.documentId, row.description, row.note, row.fromAccountId, row.toAccountId],
+      [transferId, statement, statement, 'cash', 'bank']);
+  }
+  assert.deepEqual(await moneyState(), balances);
+});
+
+test('bank transfers and cash movements post and edit the accounting day without moving the real clock or balances', async () => {
+  const firstDay = '2025-02-10', secondDay = '2025-03-14';
+  const before = await moneyState();
+  const transferId = await ok(transfer({ businessDate: firstDay }));
+  const withdrawalId = await ok(adjustment('withdrawal', { businessDate: firstDay }));
+  const depositId = await ok(adjustment('deposit', { amount: 12, businessDate: firstDay }));
+  const ids = [transferId, withdrawalId, depositId];
+  const originals = new Map(await Promise.all(ids.map(async id => [id, await document(id)])));
+  const reportOf = day => get(reportGET, '/api/reports?type=financial&from=' + day + '&to=' + day);
+  const firstReport = await reportOf(firstDay);
+  assert.equal(firstReport.rows.filter(row => ids.includes(row.documentId)).length, 4);
+  assert.equal((await reportOf(secondDay)).rows.some(row => ids.includes(row.documentId)), false);
+  const posted = await moneyState();
+  await ok(changeTransfer(transferId, { businessDate: secondDay }));
+  await ok(adjust(withdrawalId, 'withdrawal', { businessDate: secondDay }));
+  await ok(adjust(depositId, 'deposit', { amount: 12, businessDate: secondDay }));
+  await ok(changeTransfer(transferId));
+  assert.deepEqual(await moneyState(), posted);
+  assert.equal((await reportOf(firstDay)).rows.some(row => ids.includes(row.documentId)), false);
+  const secondReport = await reportOf(secondDay);
+  assert.equal(secondReport.rows.filter(row => ids.includes(row.documentId)).length, 4);
+  for (const id of ids) {
+    const original = originals.get(id), saved = await document(id);
+    assert.equal(original.createdAt, original.occurredAt);
+    assert.equal(original.recordedAt, original.occurredAt);
+    const linked = [saved, ...await active(id)];
+    for (const row of linked) {
+      assert.deepEqual([row.operationDateVersion, row.businessDate, row.occurredAt, row.recordedAt],
+        [1, secondDay, original.occurredAt, original.recordedAt]);
+    }
+  }
+  const register = await db.collection('accountTransfers').findOne({ id: transferId });
+  assert.deepEqual([register.businessDate, register.recordedAt], [secondDay, originals.get(transferId).recordedAt]);
+  const accountTransfers = (await get(bootstrapGET, '/api/bootstrap')).accountTransfers;
+  assert.equal(filterTransfers(accountTransfers, { from: firstDay, to: firstDay }).some(row => row.id === transferId), false);
+  assert.equal(filterTransfers(accountTransfers, { from: secondDay, to: secondDay }, 'cash', 'bank').find(row => row.id === transferId)?.amount, 30);
+  assert.equal((await post(changeTransfer(transferId, { businessDate: '2025-02-30' }))).status, 400);
+  assert.deepEqual(await moneyState(), posted);
+  await ok({ type: 'account-transfer.void', transferId });
+  await ok({ type: 'account-adjustment.void', documentId: withdrawalId });
+  await ok({ type: 'account-adjustment.void', documentId: depositId });
+  assert.deepEqual(await moneyState(), before);
+});
+
+test('bank opening amounts and corrections report by accounting day without changing the correction stack', async () => {
+  const accountId = await ok({ type: 'payment-account.create', name: 'Dated opening', openingBalance: 70, businessDate: '2025-06-01' });
+  const ledger = () => db.collection('financialMovements');
+  const account = () => db.collection('paymentAccounts').findOne({ id: accountId });
+  const opening = await ledger().findOne({ paymentMethod: accountId, type: 'opening-balance' });
+  assert.deepEqual([opening.businessDate, opening.recordedAt, opening.occurredAt, (await account()).balance],
+    ['2025-06-01', opening.occurredAt, opening.occurredAt, 70]);
+  const correct = (amount, day) => ok({ type: 'account-opening-balance-correction.post', accountId, newOpeningBalance: amount, reason: 'Synthetic opening check', businessDate: day });
+  const first = await correct(100, '2025-06-02'), second = await correct(110, '2025-05-01');
+  assert.equal((await post({ type: 'account-opening-balance-correction.void', movementId: first })).status, 409);
+  const secondOriginal = await ledger().findOne({ id: second });
+  const newId = await ok({ type: 'account-opening-balance-correction.update', accountId, movementId: second, newOpeningBalance: 110,
+    reason: 'Revised day only', businessDate: '2025-04-20' });
+  const edited = await ledger().findOne({ id: newId });
+  assert.deepEqual([edited.businessDate, edited.occurredAt, edited.recordedAt, edited.replacesMovementId, (await account()).balance],
+    ['2025-04-20', secondOriginal.occurredAt, secondOriginal.recordedAt, second, 110]);
+  const report = await get(reportGET, '/api/reports?type=financial&from=2025-04-20&to=2025-04-20&movementSource=opening-balance');
+  assert.equal(report.rows.find(row => row.id === newId)?.incoming, 10);
+  assert.equal(report.summary.businessIncoming, 0);
+  await ok({ type: 'account-opening-balance-correction.void', movementId: newId });
+  assert.deepEqual([(await account()).openingBalance, (await account()).balance], [100, 100]);
 });
 
 test('both directions on customer and supplier cash retain statements during omitted-note edits and keep party/account effects unchanged', async () => {

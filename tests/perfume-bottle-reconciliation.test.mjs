@@ -92,7 +92,8 @@ test('a correction increase cannot be reversed after its stock has been consumed
  await f.run({type:'decant-sale.void',documentId:sale});await f.run({type:'perfume-management.void',documentId:id,expectedRevision:0});assert.equal((await f.product('b5')).stocks.w,20);
 });
 test('loss filters by bottle, category and reporting period agree without cross-contaminating perfume',async t=>{
- const f=await fixture(t),id=await f.count('breakage');await f.db.collection('documents').updateOne({id},{$set:{occurredAt:'2026-01-03T12:00:00.000Z'}});
+ const f=await fixture(t),id=await f.count('breakage',18,{businessDate:'2026-01-03'});
+ assert.equal((await f.doc(id)).businessDate,'2026-01-03');
  const categoryId=(await f.product('b5')).categoryId;assert.equal(categoryId,'system:perfume:bottles');assert.equal((await f.db.collection('productCategories').findOne({id:'glass'})).name,'Glass');
  for(const params of [{productId:'b5'},{categoryId},{allTime:'false',from:'2026-01-01',to:'2026-01-31'}])assert.equal((await f.report('profit',params)).summary.inventoryLoss,40);
  for(const params of [{productId:'b10'},{categoryId:'glass'},{categoryId:'perfume'},{allTime:'false',from:'2026-02-01',to:'2026-02-28'}])assert.equal((await f.report('profit',params)).summary.inventoryLoss,0);

@@ -38,6 +38,43 @@ async function insertCustomer(net = 100) {
   await db.collection("parties").insertOne({ id: "c", name: "Customer", phone: "", partyType: "customer", receivable: Math.max(net, 0), payable: Math.max(-net, 0), net });
 }
 
+test("warehouse dates can change without backdating recorded movements or replaying stock", async () => {
+  await insertProduct();
+  await establishOpeningCost();
+  const documents = db.collection("documents"), movements = db.collection("stockMovements");
+  const transfer = { fromWarehouseId: "a", toWarehouseId: "b", lines: [{ productId: "p", quantity: 4 }] };
+  const started = Date.now();
+  const transferId = await command({ ...transfer, type: "transfer.post", businessDate: "2026-08-10" });
+  const original = await documents.findOne({ id: transferId });
+  const originalRows = await movements.find({ documentId: transferId }).toArray();
+  assert.equal(original.businessDate, "2026-08-10");
+  assert.equal(original.recordedAt, original.occurredAt);
+  assert(Date.parse(original.recordedAt) >= started && Date.parse(original.recordedAt) <= Date.now());
+  assert.equal(originalRows.length, 2);
+  assert(originalRows.every(row => row.occurredAt === original.occurredAt && row.businessDate === original.businessDate));
+
+  const adjust = { warehouseId: "b", reason: "Count", lines: [{ productId: "p", actualQuantity: 1 }] };
+  const adjustmentId = await command({ ...adjust, type: "adjustment.post", businessDate: "2026-08-11" });
+  const postedAdjustment = await documents.findOne({ id: adjustmentId });
+  assert.equal(postedAdjustment.businessDate, "2026-08-11");
+  assert.equal(postedAdjustment.occurredAt, postedAdjustment.recordedAt);
+  const revisionCount = await movements.countDocuments();
+  await command({ ...transfer, type: "transfer.update", documentId: transferId, businessDate: "2026-08-02" });
+  await command({ ...adjust, type: "adjustment.update", documentId: adjustmentId, businessDate: "2026-08-03" });
+  const revised = await documents.findOne({ id: transferId }), revisedAdjustment = await documents.findOne({ id: adjustmentId });
+  assert.deepEqual([revised.businessDate, revised.occurredAt], ["2026-08-02", original.occurredAt]);
+  assert.deepEqual([revisedAdjustment.businessDate, revisedAdjustment.occurredAt], ["2026-08-03", postedAdjustment.occurredAt]);
+  assert.equal(await movements.countDocuments(), revisionCount);
+  assert.deepEqual((await db.collection("products").findOne({ id: "p" })).stocks, { a: 6, b: 1 });
+  await assert.rejects(command({ ...transfer, type: "transfer.update", documentId: transferId, businessDate: "2026-02-30" }), /تاريخ الحركة/);
+  assert.deepEqual(await documents.findOne({ id: transferId }), revised);
+
+  await command({ type: "adjustment.void", documentId: adjustmentId });
+  await command({ type: "transfer.void", documentId: transferId });
+  assert.deepEqual((await db.collection("products").findOne({ id: "p" })).stocks, { a: 10, b: 0 });
+  assert.equal((await documents.findOne({ id: transferId })).recordedAt, original.recordedAt);
+});
+
 test("party cash update and void keep one document identity and reconcile party plus accounts", async () => {
   await insertCustomer(100);
   const documentId = await command({ type: "party-cash.post", partyId: "c", direction: "receive", amount: 40, paymentMethod: "cash", note: "first" });

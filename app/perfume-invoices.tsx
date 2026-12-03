@@ -19,6 +19,7 @@ import {
 } from "./domain";
 import { tr } from "./i18n/messages";
 import { filterDocumentsByDate, localBusinessDay } from "./history-filters";
+import { invoiceHistoryDisplayDay } from "./invoice-date-display";
 import { SortableTableHeader, useSortableRows } from "./table-sorting";
 import { canUseCapability } from "./transaction-ui";
 import { useAppConfirm } from "./app-confirm";
@@ -262,6 +263,7 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
   const [paymentMethod, setPaymentMethod] = useDecantSessionDraft("sale-payment", "");
   const [partyId, setPartyId] = useDecantSessionDraft("sale-party", "");
   const [lines, setLines] = useDecantSessionDraft<DraftLine[]>("sale-lines", []);
+  const [businessDate, setBusinessDate] = useDecantSessionDraft("sale-business-date", localBusinessDay());
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
   const [printAfterSave, setPrintAfterSave] = useState(false);
@@ -282,13 +284,14 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
     disabled: stockInWarehouse(product, warehouseId) + restoredStock(product.id) <= 0,
   }));
 
-  const reset = () => { setLines([]); setPartyId(""); setPaymentMethod(""); setEditingDocumentId(null); setLocalError(""); };
+  const reset = () => { setLines([]); setPartyId(""); setPaymentMethod(""); setBusinessDate(localBusinessDay()); setEditingDocumentId(null); setLocalError(""); };
   const newInvoice = async () => { if ((!editingDocumentId && !lines.length && !partyId && !paymentMethod) || await confirmAction({message:tr("لديك تغييرات غير محفوظة. هل تريد بدء فاتورة جديدة؟")})) reset(); };
   const loadDocument = async (document: DocumentRecord) => {
     if ((editingDocumentId || lines.length || partyId || paymentMethod) &&
       !await confirmAction({ message: tr("لديك تغييرات غير محفوظة. هل تريد تجاهلها وفتح الفاتورة الأخرى؟") })) return;
     if(document.perfumeSaleMode==="remainder"){reset();onRemainderEdit?.(document.id);return;}
     setEditingDocumentId(document.id);
+    setBusinessDate(invoiceHistoryDisplayDay(document));
     setPartyId(document.partyId ?? "");
     setPaymentMethod(data.paymentAccounts.find(account=>account.id===document.paymentMethod||account.code===document.paymentMethod)?.id??document.paymentMethod??"");
     setLines(document.lines.map(line => ({
@@ -366,6 +369,7 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
         type: editingDocument ? "decant-sale.update" : "decant-sale.post",
         documentId: editingDocument?.id,
         expectedRevision: editingDocument?.revision ?? 0,
+        businessDate: editingDocument && businessDate === invoiceHistoryDisplayDay(editingDocument) ? undefined : businessDate,
         paymentMethod,
         partyId: partyId || null,
         cashAmount: paymentMethod === "note" ? 0 : total,
@@ -431,6 +435,7 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
               </div>}
               <InvoicePartyPicker partyId={partyId} onChange={setPartyId} parties={customers} isCustomer={true} note={paymentMethod === "note"} run={run} canCreate={canUseCapability(data.principal, "customers.create")}/>
             </div>
+            <label className="invoice-accounting-date"><span>{tr("invoice.accountingDate")}</span><input type="date" dir="ltr" value={businessDate} onChange={event=>setBusinessDate(event.target.value)} required/></label>
             <div className="checkout-invoice-actions">
               <button type="button" className="print-toggle" aria-pressed={printAfterSave} onClick={() => setPrintAfterSave(value => !value)}><span>{printAfterSave && <i/>}</span>{tr("طباعة")}</button>
               <button type="button" className="invoice-void" disabled={busy || (!lines.length && !editingDocument)} onClick={() => { void (async () => { if (editingDocument) { await voidInvoice(editingDocument); return; } if (await confirmAction({message:tr("هل تريد حذف مسودة الفاتورة؟"),confirmLabel:tr("حذف المسودة"),tone:"danger"})) reset(); })(); }}>{editingDocument ? tr("حذف الفاتورة") : tr("حذف المسودة")}</button>
@@ -439,7 +444,7 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
           </div>
           <div className="checkout-footer">
             <div className="total invoice-total"><span>{tr("الإجمالي")}</span><strong>{money(total)}</strong></div>
-            <button className="primary wide" type="button" disabled={busy || !canUseCapability(data.principal, "perfume.divisions.manage") || (!defaultWarehouse && !editingDocument) || !lines.length || (paymentMethod === "note" ? !partyId : !paymentMethod)} onClick={() => void submit()}>{busy ? tr("جاري الحفظ…") : editingDocument ? tr("حفظ التعديلات") : tr("إتمام البيع")}</button>
+            <button className="primary wide" type="button" disabled={busy || !canUseCapability(data.principal, "perfume.divisions.manage") || (!defaultWarehouse && !editingDocument) || !businessDate || !lines.length || (paymentMethod === "note" ? !partyId : !paymentMethod)} onClick={() => void submit()}>{busy ? tr("جاري الحفظ…") : editingDocument ? tr("حفظ التعديلات") : tr("إتمام البيع")}</button>
           </div>
         </div>
       </InvoicePanel>
@@ -459,6 +464,7 @@ export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, 
   const [paymentMethod, setPaymentMethod] = useDecantSessionDraft("purchase-payment", "");
   const [partyId, setPartyId] = useDecantSessionDraft("purchase-party", "");
   const [lines, setLines] = useDecantSessionDraft<DraftLine[]>("purchase-lines", []);
+  const [businessDate, setBusinessDate] = useDecantSessionDraft("purchase-business-date", localBusinessDay());
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
   const [printAfterSave, setPrintAfterSave] = useState(false);
@@ -474,12 +480,13 @@ export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, 
     available: stockInWarehouse(product, purchaseWarehouseId),
   }));
 
-  const reset = () => { setLines([]); setPartyId(""); setPaymentMethod(""); setEditingDocumentId(null); setLocalError(""); };
+  const reset = () => { setLines([]); setPartyId(""); setPaymentMethod(""); setBusinessDate(localBusinessDay()); setEditingDocumentId(null); setLocalError(""); };
   const newInvoice = async () => { if ((!editingDocumentId && !lines.length && !partyId && !paymentMethod) || await confirmAction({message:tr("لديك تغييرات غير محفوظة. هل تريد بدء فاتورة جديدة؟")})) reset(); };
   const loadDocument = async (document: DocumentRecord) => {
     if ((editingDocumentId || lines.length || partyId || paymentMethod) &&
       !await confirmAction({ message: tr("لديك تغييرات غير محفوظة. هل تريد تجاهلها وفتح الفاتورة الأخرى؟") })) return;
     setEditingDocumentId(document.id);
+    setBusinessDate(invoiceHistoryDisplayDay(document));
     setPartyId(document.partyId ?? "");
     setPaymentMethod(document.paymentMethod ?? "");
     setLines(document.lines.map(line => ({
@@ -520,6 +527,7 @@ export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, 
         type: editingDocument ? "decant-purchase.update" : "decant-purchase.post",
         documentId: editingDocument?.id,
         expectedRevision: editingDocument?.revision ?? 0,
+        businessDate: editingDocument && businessDate === invoiceHistoryDisplayDay(editingDocument) ? undefined : businessDate,
         paymentMethod,
         partyId: partyId || null,
         cashAmount: paymentMethod === "note" ? 0 : total,
@@ -583,6 +591,7 @@ export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, 
               </div>}
               <InvoicePartyPicker partyId={partyId} onChange={setPartyId} parties={suppliers} isCustomer={false} note={paymentMethod === "note"} run={run} canCreate={canUseCapability(data.principal, "suppliers.create")}/>
             </div>
+            <label className="invoice-accounting-date"><span>{tr("invoice.accountingDate")}</span><input type="date" dir="ltr" value={businessDate} onChange={event=>setBusinessDate(event.target.value)} required/></label>
             <div className="checkout-invoice-actions">
               <button type="button" className="print-toggle" aria-pressed={printAfterSave} onClick={() => setPrintAfterSave(value => !value)}><span>{printAfterSave && <i/>}</span>{tr("طباعة")}</button>
               <button type="button" className="invoice-void" disabled={busy || (!lines.length && !editingDocument)} onClick={() => { void (async () => { if (editingDocument) { await voidInvoice(editingDocument); return; } if (await confirmAction({message:tr("هل تريد حذف مسودة الفاتورة؟"),confirmLabel:tr("حذف المسودة"),tone:"danger"})) reset(); })(); }}>{editingDocument ? tr("حذف الفاتورة") : tr("حذف المسودة")}</button>
@@ -591,7 +600,7 @@ export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, 
           </div>
           <div className="checkout-footer">
             <div className="total invoice-total"><span>{tr("الإجمالي")}</span><strong>{money(total)}</strong></div>
-            <button className="primary wide" type="button" disabled={busy || !canUseCapability(data.principal, "perfume.divisions.manage") || (!defaultWarehouse && !editingDocument) || !lines.length || (paymentMethod === "note" ? !partyId : !paymentMethod)} onClick={() => void submit()}>{busy ? tr("جاري الحفظ…") : editingDocument ? tr("حفظ التعديلات") : tr("إتمام الشراء")}</button>
+            <button className="primary wide" type="button" disabled={busy || !canUseCapability(data.principal, "perfume.divisions.manage") || (!defaultWarehouse && !editingDocument) || !businessDate || !lines.length || (paymentMethod === "note" ? !partyId : !paymentMethod)} onClick={() => void submit()}>{busy ? tr("جاري الحفظ…") : editingDocument ? tr("حفظ التعديلات") : tr("إتمام الشراء")}</button>
           </div>
         </div>
       </InvoicePanel>

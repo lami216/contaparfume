@@ -12,6 +12,7 @@ import { invoiceAmountNumber, resolveInvoiceLineTotal, sumInvoiceLineTotals } fr
 import { validateOwnerSnapshot } from "./owners.ts";
 import { activityAuditCursor, activityForRestore, systemActivityAfter, validateActivityRecords } from "./activity.ts";
 import { assertInvoiceDateSnapshot } from "./invoice-dates.ts";
+import { assertOperationDateSnapshot } from "./operation-dates.ts";
 import { validateVoucherNumberingSnapshot } from "./document-sequences.ts";
 
 export const BACKUP_SCHEMA_VERSION = 1;
@@ -63,6 +64,9 @@ export function validateInvariants(b: ContaBackup) {
   validateActivityRecords(b.collections.auditEvents);
   validateVoucherNumberingSnapshot(b.collections.documents,b.collections.financialMovements);
   for(const document of b.collections.documents)assertInvoiceDateSnapshot(document);
+  for (const name of ["documents", "stockMovements", "financialMovements", "accountTransfers"] as const) {
+    for (const row of b.collections[name]) assertOperationDateSnapshot(row);
+  }
   validateOwnerSnapshot(b.collections.owners??[], b.collections.documents, b.collections.financialMovements, b.collections.stockMovements);
   validatePayrollSnapshot(b.collections.employees??[], b.collections.documents, b.collections.financialMovements, b.collections.auditEvents);
   const products=unique(b.collections.products,"id","معرف المنتج"),categories=unique(b.collections.productCategories??[],"id","معرف الفئة"),warehouses=new Set(b.collections.warehouses.map(w=>String(w._id??w.id))),accounts=unique(b.collections.paymentAccounts,"id","معرف الحساب");

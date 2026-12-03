@@ -58,7 +58,9 @@ export async function buildOwnerAccountsReport(db: SqliteDatabase, now = new Dat
       id: String(document.id), number: String(displayDocumentNumber(document)),
       ...(Number.isSafeInteger(document.sequence) && document.sequence > 0 ? { sequence: Number(document.sequence) } : {}),
       ownerId, ownerName: String(document.ownerName ?? owner.name), note: typeof document.note === "string" ? document.note : null,
-      total: document.total, occurredAt, businessDate, paymentMethod: String(document.paymentMethod ?? ""),
+      total: document.total, occurredAt, businessDate,
+      ...(typeof document.recordedAt === "string" ? { recordedAt: document.recordedAt } : {}),
+      paymentMethod: String(document.paymentMethod ?? ""),
       status: document.status as "posted" | "voided", revision: Number(document.revision ?? 0),
     };
   }).sort((left, right) => right.occurredAt.localeCompare(left.occurredAt) || right.id.localeCompare(left.id));

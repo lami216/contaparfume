@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { after, before, beforeEach } from "node:test";
-import { classifyStockMovementType, isOpeningStockCorrectionDocument, isOpeningStockDocument, optionalFiniteNumber, stockMovementMatchesFilter } from "../app/stock-movement.ts";
+import { classifyStockMovementType, isOpeningStockCorrectionDocument, isOpeningStockDocument, optionalFiniteNumber, periodStockMovementQuantity, stockMovementInPeriod, stockMovementMatchesFilter } from "../app/stock-movement.ts";
 import { buildReport } from "../lib/reports.ts";
+import { markedStockDocumentIds } from "../lib/operation-dates.ts";
 import { sqliteHarness } from "./sqlite-harness.mjs";
 
 let harness, db;
@@ -52,6 +53,45 @@ test("stock report finds historical opening edits even when their stored movemen
   assert.equal(report.meta.totalRows, 2);
   assert.deepEqual(report.rows.map(row => row.movementType), ["opening-correction", "opening-correction"]);
   assert.equal(report.summary.netChange, 3);
+});
+
+test("stock date filters retain the corrected accounting day and report each movement's own real time", async () => {
+  const day = "2026-08-05", initial = "2026-12-01T10:00:00.000Z", edited = "2026-12-02T17:00:00.000Z", reversed = "2026-12-03T12:00:00.000Z";
+  const otherDocuments = Array.from({ length: 1000 }, (_, index) => ({
+    id: `unused-${index}`, kind: "transfer", operationDateVersion: 1, businessDate: day,
+  }));
+  await db.collection("documents").insertMany([
+    ...otherDocuments,
+    { id: "cash-entry", kind: "account-adjustment", operationDateVersion: 1, businessDate: day },
+    { id: "stock-entry", kind: "adjustment", number: "ST-1", operationDateVersion: 1, businessDate: day, occurredAt: initial, recordedAt: initial },
+    { id: "same-day-stock", kind: "transfer", number: "ST-2", operationDateVersion: 1, businessDate: day },
+  ]);
+  await db.collection("products").insertOne({ id: "dated-p", name: "Stock", sku: "DATE-1" });
+  const movement = { documentId: "stock-entry", productId: "dated-p", warehouseId: "wh", warehouseName: "Warehouse", quantityUnit: "piece" };
+  await db.collection("stockMovements").insertMany([
+    { ...movement, id: "initial-stock", type: "adjustment", occurredAt: initial, operationDateVersion: 1, businessDate: "2026-08-04", recordedAt: initial, balanceBefore: 0, quantityDelta: 6, balanceAfter: 6 },
+    { ...movement, id: "edited-stock", type: "adjustment-edit", occurredAt: initial, createdAt: edited, balanceBefore: 6, quantityDelta: -1, balanceAfter: 5 },
+    { ...movement, id: "voided-stock", type: "adjustment-void", occurredAt: reversed, balanceBefore: 5, quantityDelta: -5, balanceAfter: 0 },
+    { ...movement, id: "same-day-movement", documentId: "same-day-stock", type: "transfer-in", occurredAt: day + "T09:00:00.000Z", balanceBefore: 0, quantityDelta: 2, balanceAfter: 2 },
+  ]);
+  const candidates = await markedStockDocumentIds(db, day, day);
+  assert.equal(candidates.length, 1002);
+  assert(!candidates.includes("cash-entry"));
+  const read = date => buildReport(db, { type: "stock", from: date, to: date, productId: "dated-p", page: 1, pageSize: 10 });
+  const report = await read(day);
+  assert.equal(report.meta.totalRows, 4, "Overlapping actual and selected-day candidates appear only once");
+  const row = id => report.rows.find(item => item.id === id);
+  assert.deepEqual([row("initial-stock").businessDate, row("initial-stock").recordedAt], [day, initial]);
+  assert.deepEqual([row("edited-stock").businessDate, row("edited-stock").recordedAt], [day, edited]);
+  assert.deepEqual([row("voided-stock").businessDate, row("voided-stock").recordedAt], [day, reversed]);
+  assert.equal((await read("2026-08-04")).meta.totalRows, 0);
+  assert.equal((await read("2026-12-03")).meta.totalRows, 0);
+
+  const savedSale = { ...movement, type: "decant-sale", occurredAt: initial, operationDateVersion: 1, businessDate: day, quantityDelta: -3 };
+  const legacySale = { ...movement, type: "sale", occurredAt: initial, quantityDelta: -5 };
+  assert.equal(stockMovementInPeriod(savedSale, day, day), true);
+  assert.equal(stockMovementInPeriod(legacySale, day, day), false);
+  assert.equal(periodStockMovementQuantity([savedSale, legacySale], "dated-p", "wh", "sale", day, day), 3);
 });
 
 test("bootstrap, reports, UI history and official records share the opening-stock classifier", () => {

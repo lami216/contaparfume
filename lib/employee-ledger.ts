@@ -2,6 +2,7 @@ import type { ReportRow } from "../app/report-types.ts";
 import { displayDocumentNumber } from "./document-sequences.ts";
 import { movementStatement, statementNote } from "./movement-statement.ts";
 import { employeePaymentDirection } from "./payroll.ts";
+import { payrollOperationDates } from "./operation-dates.ts";
 
 type Stored = Record<string, unknown>;
 type Period = { from?: string; to?: string };
@@ -73,7 +74,7 @@ export function buildEmployeeLedger(employee: Stored, documents: Stored[], perio
     const note = statementNote(document);
     rows.push({
       id: String(document.id), documentId: String(document.id), partyId: employeeId, employeeId, partyType: "employee",
-      occurredAt: String(document.occurredAt), movementType, movementCode,
+      occurredAt: String(document.occurredAt), ...payrollOperationDates(document), movementType, movementCode,
       documentNumber: displayDocumentNumber(document), note, description: movementStatement(document, movementType),
       descriptionCode: movementCode, debit: Math.max(delta, 0) / 100, credit: Math.max(-delta, 0) / 100,
       party: String(employee.name ?? ""), balanceBefore: before / 100, balanceChange: delta / 100, balanceAfter: running / 100,

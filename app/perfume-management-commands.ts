@@ -8,6 +8,7 @@ import { splitReversalEvidence } from "./perfume-split-reversal.ts";
 import { currentProductCost } from "../lib/product-cost.ts";
 import { openingLiquidValue, resolveOpeningBottleCost } from "./perfume-opening-valuation.ts";
 import {assertSourceCleared, prepareLotDeltaUndo} from "./perfume-operation-guards.ts";
+import { datedOperationFields, operationCreateDates, operationEditDates } from "../lib/operation-dates.ts";
 
 type Row = Record<string, unknown>;
 type Delegate = (db: Db, session: Session, body: Row) => Promise<unknown>;
@@ -134,6 +135,13 @@ export async function handlePerfumeManagementCommand(db: Db, session: Session, b
       const originalLines=rows(previous.lines);
       added.lines=rows(d.lines).map((line,index)=>{const copy={...line},original=originalLines[index];for(const key of ["inventoryLoss","inventoryGain"]){if(original&&Object.hasOwn(original,key))copy[key]=original[key];else delete copy[key];}return copy;});
       if(Object.keys(unset).length)await documents.updateOne({id:d.id},{$unset:unset},{session});
+    }
+    const dates = previous
+      ? { ...datedOperationFields(previous), ...operationEditDates(input.businessDate, previous) }
+      : operationCreateDates(input.businessDate, new Date(String(d.occurredAt)));
+    Object.assign(added, dates);
+    if (dates.operationDateVersion === 1) {
+      await db.collection("stockMovements").updateMany({ documentId: d.id }, { $set: datedOperationFields(dates) }, { session });
     }
     await documents.updateOne({id:d.id},{$set:added},{session});return {result,documentId:String(d.id)};
   }

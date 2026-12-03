@@ -1,11 +1,13 @@
 import { requireValidLicense } from "../../../lib/license.ts";
 import { getDatabase } from "../../../lib/sqlite.ts";
 import { getPrincipalFromRequest, hasCapability, type Capability } from "../../../lib/auth.ts";
-import { canReadDocument, canReadDocumentKind, resolveCurrentPartyName } from "../../../lib/document-read-model.ts";
+import { accountTransferForMovement, accountTransfersByDocumentReference, canReadDocument, canReadDocumentKind, financialDocumentNeedsLegacyNote, financialTransferStatement, isAccountTransferMovement, isEffectiveFinancialMovement, resolveCurrentPartyName, withLegacyFinancialDocumentNotes } from "../../../lib/document-read-model.ts";
 import { invoiceEffectiveDay } from "../../../lib/invoice-dates.ts";
+import { financialMovementDateCondition, financialOperationDates, markedStockDocumentIds, stockMovementCandidates, stockMovementOperationDates } from "../../../lib/operation-dates.ts";
+import { accountingDatedFinancialKinds } from "../../bank-filters";
 import { resolvePartyType } from "../../domain.ts";
 import { validateRequiredDateRange } from "../../date-range-validation.ts";
-import { classifyStockMovementType, collapseLegacyStockEditMovements } from "../../stock-movement.ts";
+import { classifyStockMovementType, collapseLegacyStockEditMovements, stockMovementInPeriod } from "../../stock-movement.ts";
 import { presentVolumeMovement } from "../../perfume-volume.ts";
 import { isPerfumeBusinessDocument, isPerfumeCatalogDocument, relatedPerfumeDocuments, currentPerfumeOperations } from "../../perfume-activity.ts";
 import {managementKind} from "../../perfume-management.ts";
@@ -34,15 +36,21 @@ export async function GET(request:Request){
  const coarseAccess={can:(capability:string)=>hasCapability(principal,capability as Capability)};
  if(resource==="documents"&&kind&&!reportDocumentLookup&&!canReadDocumentKind(kind,coarseAccess))return Response.json({error:"غير مصرح"},{status:403});
  const query:Record<string,unknown>={};
+ let stockActualDate:Record<string,unknown>={},stockDatedDocumentIds:string[]=[];
+ const db=await getDatabase(),collection=db.collection(resource);
  if(id)query.id=id;
  if(kind)query[resource==="documents"?"kind":"type"]=kind;
  if(from||to){
    const start=from?.slice(0,10)??to!.slice(0,10),end=to?.slice(0,10)??from!.slice(0,10);
    if(validateRequiredDateRange(start,end))return Response.json({error:"الفترة غير صالحة"},{status:400});
    const actual = { occurredAt: { ...(from ? { $gte: `${start}T00:00:00.000Z` } : {}), ...(to ? { $lte: `${end}T23:59:59.999Z` } : {}) } };
-   Object.assign(query, resource === "documents" ? { $or: [actual, { invoiceDateVersion: 1, businessDate: { ...(from ? { $gte: start } : {}), ...(to ? { $lte: end } : {}) } }] } : actual);
+   const businessDate = { ...(from ? { $gte: start } : {}), ...(to ? { $lte: end } : {}) };
+   if (resource === "documents") query.$or = [actual, { invoiceDateVersion: 1, businessDate }, { operationDateVersion: 1, businessDate }];
+   else if (resource === "stockMovements") {
+     stockActualDate = actual;
+     stockDatedDocumentIds = await markedStockDocumentIds(db, from, to);
+   } else Object.assign(query, financialMovementDateCondition(from ? start : undefined, to ? end : undefined, accountingDatedFinancialKinds));
  }
- const db=await getDatabase(),collection=db.collection(resource);
  await ensureStockSettlementNumberingReady(db);
  const perfumeOnly=url.searchParams.get("scope")==="perfume",productId=url.searchParams.get("productId")??"",lotId=url.searchParams.get("lotId")??"",status=url.searchParams.get("status");
  if(resource==="documents"){
@@ -66,15 +74,23 @@ export async function GET(request:Request){
    if(operation){if(!["opening","consumption","yield-correction"].includes(operation))return Response.json({error:"نوع حركة المخزون غير صالح"},{status:400});authorized=authorized.filter(d=>managementKind(d)===operation)}
    const visible=authorized.filter(document=>(!from||invoiceEffectiveDay(document)>=from.slice(0,10))&&(!to||invoiceEffectiveDay(document)<=to.slice(0,10))&&(!search||[...documentReferenceSearchValues(document),document.partyName,document.title,document.note,document.warehouseName,(document.perfumeLotBefore as {sourceProductName?:unknown}|undefined)?.sourceProductName,(document.perfumeLotAfter as {sourceProductName?:unknown}|undefined)?.sourceProductName,...(Array.isArray(document.lines)?document.lines:[]).map((l:Record<string,unknown>)=>l.description),document.kind,document.status].map(value=>String(value??"")).join(" ").toLocaleLowerCase().includes(search)));
    const total=visible.length,rows=visible.slice((page-1)*pageSize,page*pageSize);
-   return Response.json({resource,page,pageSize,total,totalPages:Math.ceil(total/pageSize),rows:rows.map(({_id,...row})=>({id:row.id??String(_id),...row}))});
+   const missingNotes = rows.filter(financialDocumentNeedsLegacyNote);
+   const missingNoteIds = missingNotes.map(row => String(row.id ?? row._id ?? "")).filter(Boolean);
+   const transferNoteIds = missingNotes.filter(row => row.kind === "account-transfer").map(row => String(row.id ?? row._id ?? "")).filter(Boolean);
+   const [noteMovements, transferNotes] = await Promise.all([
+     missingNoteIds.length ? db.collection("financialMovements").find({ documentId: { $in: missingNoteIds }, status: { $ne: "reversed" }, isReversal: { $ne: true } }).toArray() : [],
+     transferNoteIds.length ? db.collection("accountTransfers").find({ $or: [{ documentId: { $in: transferNoteIds } }, { id: { $in: transferNoteIds } }, { _id: { $in: transferNoteIds } }] }).toArray() : [],
+   ]);
+   const documents = withLegacyFinancialDocumentNotes(rows, noteMovements, transferNotes);
+   return Response.json({resource,page,pageSize,total,totalPages:Math.ceil(total/pageSize),rows:documents.map(({_id,...row})=>({id:row.id??String(_id),...row}))});
  }
  if(resource==="stockMovements"){
-   const [candidates,products,documents]=await Promise.all([collection.find(query).sort({occurredAt:-1,id:-1}).toArray(),db.collection("products").find().toArray(),db.collection("documents").find().toArray()]);
+   const [candidates,products,documents]=await Promise.all([stockMovementCandidates(db,query,stockActualDate,stockDatedDocumentIds),db.collection("products").find().toArray(),db.collection("documents").find().toArray()]);
    const productMap=new Map(products.map(p=>[p.id,p])),documentMap=new Map(documents.map(d=>[d.id,d]));
    const presented=collapseLegacyStockEditMovements(candidates.filter(row=>!perfumeOnly||["decant","bottle","partial"].includes(String(productMap.get(row.productId)?.perfumeForm))||isPerfumeBusinessDocument(documentMap.get(row.documentId)??{},products)).map(({_id,...row})=>{
      const product=productMap.get(row.productId),normalized:Record<string,unknown>=presentVolumeMovement({id:row.id??String(_id),...row},product);
-     return {...normalized,documentReference:row.documentNumber,documentNumber:displayStockMovementDocumentNumber(row,documentMap.get(row.documentId)),quantityUnit:normalized.quantityUnit??(product?.perfumeForm==="decant"?"portion":"piece"),type:classifyStockMovementType(row.type,documentMap.get(row.documentId))};
-   }));
+     return {...normalized,occurredAt:row.occurredAt,...stockMovementOperationDates(row,documentMap.get(row.documentId)),documentReference:row.documentNumber,documentNumber:displayStockMovementDocumentNumber(row,documentMap.get(row.documentId)),quantityUnit:normalized.quantityUnit??(product?.perfumeForm==="decant"?"portion":"piece"),type:classifyStockMovementType(row.type,documentMap.get(row.documentId))};
+   }).filter(row => stockMovementInPeriod(row,from?.slice(0,10),to?.slice(0,10))));
    const total=presented.length,rows=presented.slice((page-1)*pageSize,page*pageSize);
    return Response.json({resource,page,pageSize,total,totalPages:Math.ceil(total/pageSize),rows});
  }
@@ -86,7 +102,20 @@ export async function GET(request:Request){
  }
  const total=await collection.countDocuments(query),rows=await collection.find(query).sort({occurredAt:-1,id:-1}).skip((page-1)*pageSize).limit(pageSize).toArray();
  const linkedIds = [...new Set(rows.map(row => String(row.documentId ?? "")).filter(Boolean))];
- const linked = linkedIds.length ? await db.collection("documents").find({ id: { $in: linkedIds } }).project({id:1,kind:1,number:1,sequence:1,voucherPrefix:1,voucherSequence:1}).toArray() : [];
+ const linked = linkedIds.length ? await db.collection("documents").find({ id: { $in: linkedIds } }).project({id:1,kind:1,number:1,sequence:1,voucherPrefix:1,voucherSequence:1,operationDateVersion:1,businessDate:1,occurredAt:1,recordedAt:1,createdAt:1,note:1}).toArray() : [];
  const linkedById = new Map(linked.map(row => [String(row.id), row]));
- return Response.json({resource,page,pageSize,total,totalPages:Math.ceil(total/pageSize),rows:rows.map(({_id,...row})=>({id:row.id??String(_id),...row,documentReference:row.documentNumber,documentNumber:displayFinancialMovementDocumentNumber(row,linkedById.get(String(row.documentId)))}))});
+ const transferReferences = [...new Set(rows.filter(isAccountTransferMovement)
+   .flatMap(row => [row.documentId, row.transferId]).filter(Boolean).map(String))];
+ const transfers = transferReferences.length ? await db.collection("accountTransfers").find({
+   $or: [{ documentId: { $in: transferReferences } }, { id: { $in: transferReferences } }, { _id: { $in: transferReferences } }],
+ }).toArray() : [];
+ const transfersByReference = accountTransfersByDocumentReference(transfers);
+ return Response.json({resource,page,pageSize,total,totalPages:Math.ceil(total/pageSize),rows:rows.map(({ _id, ...row }) => {
+   const document = linkedById.get(String(row.documentId));
+   const transfer = accountTransferForMovement(row, transfersByReference);
+   const note = isEffectiveFinancialMovement(row) && isAccountTransferMovement(row)
+     ? financialTransferStatement(row, transfer, document) || null : row.note;
+   return { id: row.id ?? String(_id), ...row, note, ...financialOperationDates(row, document),
+     documentReference: row.documentNumber, documentNumber: displayFinancialMovementDocumentNumber(row, document) };
+ })});
 }

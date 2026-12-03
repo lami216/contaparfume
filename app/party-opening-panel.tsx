@@ -5,12 +5,15 @@ import type { EditorReplacementGuard } from "./editor-replacement";
 import type { DocumentRecord, Party } from "./domain";
 import { money } from "./domain";
 import { partyNet } from "./party-balance";
+import { localBusinessDay } from "./history-filters";
+import { invoiceHistoryDisplayDay } from "./invoice-date-display";
+import { validInvoiceDay } from "../lib/invoice-dates";
 import { useAppConfirm } from "./app-confirm";
 import { useI18n } from "./i18n/provider";
 
 type Direction = "receivable" | "payable";
-export type PartyOpeningDraft = { enabled: boolean; direction: Direction; amount: string; note: string };
-export const emptyPartyOpeningDraft = (): PartyOpeningDraft => ({ enabled: false, direction: "receivable", amount: "", note: "" });
+export type PartyOpeningDraft = { enabled: boolean; direction: Direction; amount: string; note: string; businessDate: string };
+export const emptyPartyOpeningDraft = (): PartyOpeningDraft => ({ enabled: false, direction: "receivable", amount: "", note: "", businessDate: localBusinessDay() });
 type OpeningDocument = DocumentRecord & {
   partyOpeningAmount?: number;
   partyOpeningDirection?: Direction;
@@ -20,7 +23,7 @@ type Run = (body: Record<string, unknown>, message: string, afterSuccess?: () =>
 const copies = {
   ar: {
     title: "رصيد بداية الحساب", optional: "إضافة رصيد بداية", receivable: "مستحق لنا", payable: "مستحق علينا", shortReceivable: "لنا", shortPayable: "علينا",
-    direction: "الاتجاه", amount: "المبلغ", note: "ملاحظة", add: "إضافة رصيد البداية", edit: "تعديل رصيد البداية", save: "حفظ رصيد البداية",
+    direction: "الاتجاه", amount: "المبلغ", date: "التاريخ المحتسب", note: "ملاحظة", add: "إضافة رصيد البداية", edit: "تعديل رصيد البداية", save: "حفظ رصيد البداية",
     cancel: "إلغاء التعديل", withoutOpening: "بدون رصيد بداية",
     additive: "هذا مبلغ سابق لم يُسجّل، وسيُضاف إلى الرصيد الحالي.",
     current: "الرصيد الحالي", result: "الرصيد بعد العملية", change: "التغيير", balanced: "الحساب متوازن",
@@ -30,7 +33,7 @@ const copies = {
   },
   fr: {
     title: "Solde initial du compte", optional: "Ajouter un solde initial", receivable: "À nous devoir", payable: "À payer au tiers", shortReceivable: "À recevoir", shortPayable: "À payer",
-    direction: "Sens", amount: "Montant", note: "Note", add: "Ajouter le solde initial", edit: "Modifier le solde initial", save: "Enregistrer le solde initial",
+    direction: "Sens", amount: "Montant", date: "Date comptable", note: "Note", add: "Ajouter le solde initial", edit: "Modifier le solde initial", save: "Enregistrer le solde initial",
     cancel: "Annuler la modification", withoutOpening: "Sans solde initial",
     additive: "Ce montant antérieur non enregistré sera ajouté au solde actuel.",
     current: "Solde actuel", result: "Solde après l’opération", change: "Variation", balanced: "Compte équilibré",
@@ -52,6 +55,8 @@ function OpeningFields({ value, onChange, disabled = false }: {
     </select></label>
     <label>{copy.amount}<input type="number" inputMode="decimal" step="any" min="0" required value={value.amount}
       disabled={disabled} onChange={event => onChange({ ...value, amount: event.target.value })}/></label>
+    <label>{copy.date}<input type="date" dir="ltr" required value={value.businessDate} disabled={disabled}
+      onChange={event => onChange({ ...value, businessDate: event.target.value })}/></label>
     <button type="button" className="soft party-opening-note-toggle" disabled={disabled} aria-expanded={noteExpanded} aria-controls={noteId}
       onClick={() => setNoteExpanded(current => !current)}>{copy.note}</button>
     {noteExpanded && <label id={noteId} className="party-opening-note">{copy.note}<input value={value.note} maxLength={1000} disabled={disabled}
@@ -76,11 +81,11 @@ export function PartyOpeningPanel({ party, documents, canManage, run, registerGu
 }) {
   const { locale } = useI18n(), copy = copies[locale], confirm = useAppConfirm();
   const [expanded, setExpanded] = useState(false), [draft, setDraft] = useState(emptyPartyOpeningDraft);
-  const [editing, setEditing] = useState<{ id: string; revision: number; baseline: string } | null>(null);
+  const [editing, setEditing] = useState<{ id: string; revision: number; baseline: string; businessDate: string } | null>(null);
   const [pending, setPending] = useState(false);
   const opening = documents.find(document => document.kind === "party-opening" && document.status === "posted" && document.partyId === party.id) as OpeningDocument | undefined;
   const current = partyNet(party), permitted = canManage && party.isArchived !== true;
-  const amount = Number(draft.amount), valid = draft.amount.trim() !== "" && Number.isFinite(amount) && amount > 0;
+  const amount = Number(draft.amount), valid = draft.amount.trim() !== "" && Number.isFinite(amount) && amount > 0 && Boolean(validInvoiceDay(draft.businessDate));
   const signed = draft.direction === "receivable" ? amount : -amount;
   const originalContribution = editing ? Number(opening?.partyOpeningContribution ?? 0) : 0;
   const result = current + signed - originalContribution;
@@ -88,14 +93,15 @@ export function PartyOpeningPanel({ party, documents, canManage, run, registerGu
   const summary = (value: number) => value === 0 ? copy.balanced : money(Math.abs(value)) + " · " + (value > 0 ? copy.receivable : copy.payable);
   const reset = () => { setExpanded(false); setEditing(null); setDraft(emptyPartyOpeningDraft()); };
   const load = (document: OpeningDocument) => {
+    const businessDate = invoiceHistoryDisplayDay(document);
     const value: PartyOpeningDraft = { enabled: true, direction: document.partyOpeningDirection ?? "receivable",
-      amount: String(document.partyOpeningAmount ?? document.total), note: document.note ?? "" };
-    setDraft(value); setEditing({ id: document.id, revision: document.revision ?? 0, baseline: JSON.stringify(value) }); setExpanded(true);
+      amount: String(document.partyOpeningAmount ?? document.total), note: document.note ?? "", businessDate };
+    setDraft(value); setEditing({ id: document.id, revision: document.revision ?? 0, baseline: JSON.stringify(value), businessDate }); setExpanded(true);
   };
   useEffect(() => {
     registerGuard({
       isEditing: () => expanded,
-      isDirty: () => expanded && (editing ? JSON.stringify(draft) !== editing.baseline : Boolean(draft.amount || draft.note || draft.direction !== "receivable")),
+      isDirty: () => expanded && (editing ? JSON.stringify(draft) !== editing.baseline : Boolean(draft.amount || draft.note || draft.direction !== "receivable" || draft.businessDate !== localBusinessDay())),
       discard: reset,
     });
     return () => registerGuard(null);
@@ -124,6 +130,7 @@ export function PartyOpeningPanel({ party, documents, canManage, run, registerGu
     try {
       await run({ type: editing ? "party-opening.update" : "party-opening.post",
         ...(editing ? { documentId: editing.id, expectedRevision: editing.revision } : { partyId: party.id }),
+        ...(draft.businessDate !== editing?.businessDate ? { businessDate: draft.businessDate } : {}),
         direction: draft.direction, amount, note: draft.note }, copy.saved, reset);
     } catch {
       // The shared runner displays the error and the draft stays available.

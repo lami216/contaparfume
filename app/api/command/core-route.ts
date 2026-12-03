@@ -20,6 +20,7 @@ import { nextOpeningCorrectionSequence, selectLatestOpeningCorrection } from "..
 import { resolveInvoiceLineTotal, sumInvoiceLineTotals } from "../../invoice-line-amount.ts";
 import { expenseBusinessDate, expenseEditDateTime, expensePostDateTime } from "../../expense-date-time.ts";
 import { assertInvoiceDateUnchanged, invoiceCreateDateTime } from "../../../lib/invoice-dates.ts";
+import { datedOperationFields, operationCreateDates, operationEditDates } from "../../../lib/operation-dates.ts";
 
 type Input = Record<string, unknown>;
 type Line = { id?: string; productId: string; quantity: number; description?: string; piecePrice?: number; unitPrice?: number; lineTotal?: unknown; lineTotalMode?: "exact"; actualQuantity?: number; costAtSale?: number | null; grossProfit?: number | null; perfumeAllocations?: PerfumeAllocation[]; saleCostRecovery?: Record<string, unknown> };
@@ -108,7 +109,7 @@ async function financialMovement(db: Db, session: ClientSession, document: Recor
     { $inc: { balance: delta } }, { session },
   );
   if (!result.matchedCount) throw new CommandError(`الرصيد غير كافٍ في ${account.name}`);
-  await db.collection("financialMovements").insertOne({ id: id("fin"), paymentMethod: account.id, paymentCode: account.code, direction, amount, documentId: document.id, documentNumber: document.number, partyId: document.partyId ?? null, partyName: document.partyName ?? null, type, occurredAt: document.occurredAt, transferId: document.transferId ?? null, note: document.note ?? null, status: "posted", revision: Number(document.revision ?? 0) }, { session });
+  await db.collection("financialMovements").insertOne({ id: id("fin"), paymentMethod: account.id, paymentCode: account.code, direction, amount, documentId: document.id, documentNumber: document.number, partyId: document.partyId ?? null, partyName: document.partyName ?? null, type, occurredAt: document.occurredAt, ...datedOperationFields(document), transferId: document.transferId ?? null, note: document.note ?? null, status: "posted", revision: Number(document.revision ?? 0) }, { session });
 }
 async function authoritativeCost(db: Db, session: ClientSession, product: Record<string, unknown>, warehouseId?: string) {
   return currentProductCost(db, session, product, warehouseId);
@@ -161,17 +162,17 @@ async function latestOpeningCorrection(db: Db, session: ClientSession, account: 
   const rows=await db.collection("financialMovements").find({paymentMethod:{$in:[account.id,account.code]},type:"opening-balance-correction",status:{$ne:"reversed"},isReversal:{$ne:true}},{session}).toArray();
   return selectLatestOpeningCorrection(rows,await accountOpeningBasis(db,session,account));
 }
-async function postOpeningCorrection(db: Db, session: ClientSession, account: Record<string, unknown>, newOpening: number, reason: string, replacesMovementId?: string, revision=0) {
+async function postOpeningCorrection(db: Db, session: ClientSession, account: Record<string, unknown>, newOpening: number, reason: string, dates: Record<string, unknown>, replacesMovementId?: string, revision=0) {
   const currentBalance=Number(account.balance??0),oldOpening=await accountOpeningBasis(db,session,account);
   if(!Number.isFinite(currentBalance)||!Number.isFinite(oldOpening))throw new CommandError("بيانات رصيد الحساب غير صالحة",409);
   const delta=newOpening-oldOpening;
   if(delta===0)throw new CommandError("رصيد البداية الجديد يطابق الرصيد الحالي.");
-  const newCurrentBalance=currentBalance+delta,occurredAt=new Date().toISOString(),movementId=id("fin"),reference=`OPEN-COR-${Date.now()}-${crypto.randomUUID().slice(0,6)}`;
+  const newCurrentBalance=currentBalance+delta,movementId=id("fin"),reference=`OPEN-COR-${Date.now()}-${crypto.randomUUID().slice(0,6)}`;
   const history=await db.collection("financialMovements").find({paymentMethod:{$in:[account.id,account.code]},type:"opening-balance-correction",isReversal:{$ne:true}},{session}).toArray();
   const openingCorrectionSequence=nextOpeningCorrectionSequence(history);
   const updated=await db.collection("paymentAccounts").updateOne({id:account.id,balance:currentBalance},{$set:{openingBalance:newOpening,balance:newCurrentBalance,updatedAt:new Date()}},{session});
   if(!updated.matchedCount)throw new CommandError("تغير الرصيد أثناء العملية، أعد المحاولة",409);
-  await db.collection("financialMovements").insertOne({id:movementId,paymentMethod:account.id,paymentCode:account.code,direction:delta>=0?"in":"out",amount:Math.abs(delta),delta,openingBalanceBefore:oldOpening,openingBalanceAfter:newOpening,balanceBefore:currentBalance,balanceAfter:newCurrentBalance,reason,note:reason,type:"opening-balance-correction",openingCorrectionSequence,occurredAt,documentId:movementId,documentNumber:reference,partyId:null,partyName:null,transferId:null,status:"posted",revision,replacesMovementId:replacesMovementId??null},{session});
+  await db.collection("financialMovements").insertOne({id:movementId,paymentMethod:account.id,paymentCode:account.code,direction:delta>=0?"in":"out",amount:Math.abs(delta),delta,openingBalanceBefore:oldOpening,openingBalanceAfter:newOpening,balanceBefore:currentBalance,balanceAfter:newCurrentBalance,reason,note:reason,type:"opening-balance-correction",openingCorrectionSequence,...dates,documentId:movementId,documentNumber:reference,partyId:null,partyName:null,transferId:null,status:"posted",revision,replacesMovementId:replacesMovementId??null},{session});
   return movementId;
 }
 async function requireLatestOpeningCorrection(db: Db, session: ClientSession, movementId: string) {
@@ -248,7 +249,7 @@ async function changeStock(db: Db, session: ClientSession, product: Record<strin
     await warehouses(db).updateOne({ _id: warehouseId, isArchived: true }, { $set: { isArchived: false, archivedAt: null, updatedAt: new Date() } }, { session });
     warehouse.isArchived = false;
   }
-  await db.collection("stockMovements").insertOne({ id: id("mov"), documentId: document.id, documentNumber: document.number, warehouseId, warehouseName: warehouse.name, productId, productName: product.name, type, quantityDelta, balanceBefore: before, balanceAfter: after, quantityUnit:product.perfumeStockUnit==="ml"?"ml":"piece", occurredAt: document.occurredAt, documentRevision: Number(document.revision ?? 0) }, { session });
+  await db.collection("stockMovements").insertOne({ id: id("mov"), documentId: document.id, documentNumber: document.number, warehouseId, warehouseName: warehouse.name, productId, productName: product.name, type, quantityDelta, balanceBefore: before, balanceAfter: after, quantityUnit:product.perfumeStockUnit==="ml"?"ml":"piece", occurredAt: document.occurredAt, documentRevision: Number(document.revision ?? 0), ...datedOperationFields(document) }, { session });
   return { before, after };
 }
 
@@ -519,6 +520,7 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
   }
   if (type === "opening-stock-correction.update") {
     const documentId = text(body.documentId), context = await requireLatestProductOpeningCorrection(db, session, documentId);
+    const dates = operationEditDates(body.businessDate, context.original);
     const desiredTotal = num(body.newOpeningStock ?? body.openingStock);
     if (!Number.isInteger(desiredTotal) || desiredTotal < 0) throw new CommandError("رصيد البداية غير صالح");
     const desiredCost = desiredTotal > 0 ? (body.openingCost === "" || body.openingCost == null ? context.state.cost : optionalNumber(body.openingCost, "تكلفة رصيد البداية")) : null;
@@ -545,13 +547,17 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
     }
     const costChanged = Number(context.state.cost ?? 0) !== Number(desiredCost ?? 0);
     const warehouseChanged = relocateOpeningStock && targetWarehouseId !== context.state.warehouseId;
-    if (!preview.deltas.length && !costChanged && !warehouseChanged) throw new CommandError("لا توجد تغييرات على تصحيح رصيد البداية");
     const revision = Number(context.original.revision ?? 0) + 1;
+    if (!preview.deltas.length && !costChanged && !warehouseChanged) {
+      if (!dates.businessDate) throw new CommandError("لا توجد تغييرات على تصحيح رصيد البداية");
+      await db.collection("documents").updateOne({ id: documentId, status: "posted" }, { $set: { ...dates, revision } }, { session });
+      return documentId;
+    }
     const applied = await applyProductOpeningTarget(db, session, context, desiredTotal, desiredCost, targetWarehouseId, relocateOpeningStock, "opening-correction-edit", revision);
     const revisedLines = await currentOpeningCorrectionLines(db, session, documentId, context.productId, String(context.product.name ?? context.productId), desiredCost);
     await db.collection("documents").updateOne(
       { id: documentId, status: "posted" },
-      { $set: { openingCorrection: true, title: "تصحيح رصيد البداية", openingStockBefore: context.before, openingStockAfter: desiredTotal, openingCostBefore: context.beforeCost, openingCostAfter: desiredCost, destinationWarehouseId: applied.targetWarehouse?._id ?? targetWarehouseId ?? null, destinationWarehouseName: applied.targetWarehouse?.name ?? null, lines: revisedLines, updatedAt: new Date(), revision } },
+      { $set: { openingCorrection: true, title: "تصحيح رصيد البداية", openingStockBefore: context.before, openingStockAfter: desiredTotal, openingCostBefore: context.beforeCost, openingCostAfter: desiredCost, destinationWarehouseId: applied.targetWarehouse?._id ?? targetWarehouseId ?? null, destinationWarehouseName: applied.targetWarehouse?.name ?? null, lines: revisedLines, updatedAt: new Date(), ...dates, revision } },
       { session },
     );
     return documentId;
@@ -713,7 +719,7 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
       const sku = await nextProductCode(db, session), now = new Date(), product = { id: id("product"), sku, ...values, openingStock, openingCost: openingStock > 0 ? pieceCost : null, openingWarehouseId, ...(openingStock > 0 ? { lastPurchaseCost: pieceCost, lastPurchaseAt: null, lastPurchaseCostSource: "opening" } : { lastPurchaseCost: null, lastPurchaseAt: null, lastPurchaseCostSource: null }), stocks: {}, createdAt: now };
       await db.collection("products").insertOne(product, { session });
       if (openingStock > 0 && warehouse) {
-        const doc = { ...baseDocument("adjustment", "OPEN"), partyId: null, partyName: null, warehouseId: warehouse._id, warehouseName: warehouse.name, destinationWarehouseId: null, destinationWarehouseName: null, parentDocumentId: null, paymentMethod: null, title: "رصيد بداية", openingStockAfter: openingStock, openingCostAfter: pieceCost, total: 0, dueTotal: 0, paidTotal: 0, lines: [{ id: id("line"), productId: product.id, description: name, quantity: openingStock, unitPrice: pieceCost, lineTotal: 0 }] };
+        const doc = { ...baseDocument("adjustment", "OPEN"), ...operationCreateDates(body.businessDate, now), partyId: null, partyName: null, warehouseId: warehouse._id, warehouseName: warehouse.name, destinationWarehouseId: null, destinationWarehouseName: null, parentDocumentId: null, paymentMethod: null, title: "رصيد بداية", openingStockAfter: openingStock, openingCostAfter: pieceCost, total: 0, dueTotal: 0, paidTotal: 0, lines: [{ id: id("line"), productId: product.id, description: name, quantity: openingStock, unitPrice: pieceCost, lineTotal: 0 }] };
         await changeStock(db, session, product, warehouse, openingStock, doc, "opening");
         await db.collection("documents").insertOne(doc, { session });
       }
@@ -743,7 +749,7 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
     const costChanged = Number(state.cost ?? 0) !== Number(openingCost ?? 0);
     const warehouseChanged = Boolean(relocateOpeningStock && openingStock > state.consumed && openingWarehouseId !== state.warehouseId);
     if (plan.deltas.length || costChanged || warehouseChanged || !Number.isFinite(Number(product.openingStock))) {
-      const correction = { ...baseDocument("adjustment", "OPEN-COR"), openingCorrection: true, openingStockBefore: state.total, openingStockAfter: openingStock, openingCostBefore: state.cost, openingCostAfter: openingCost, partyId: null, partyName: null, warehouseId: state.warehouseId, warehouseName: state.warehouseId ? (await warehouses(db).findOne({ _id: state.warehouseId }, { session }))?.name ?? null : null, destinationWarehouseId: targetWarehouse?._id ?? null, destinationWarehouseName: targetWarehouse?.name ?? null, parentDocumentId: null, paymentMethod: null, title: "تصحيح رصيد البداية", total: 0, dueTotal: 0, paidTotal: 0, lines: [] as Record<string, unknown>[] };
+      const correction = { ...baseDocument("adjustment", "OPEN-COR"), ...operationCreateDates(body.businessDate), openingCorrection: true, openingStockBefore: state.total, openingStockAfter: openingStock, openingCostBefore: state.cost, openingCostAfter: openingCost, partyId: null, partyName: null, warehouseId: state.warehouseId, warehouseName: state.warehouseId ? (await warehouses(db).findOne({ _id: state.warehouseId }, { session }))?.name ?? null : null, destinationWarehouseId: targetWarehouse?._id ?? null, destinationWarehouseName: targetWarehouse?.name ?? null, parentDocumentId: null, paymentMethod: null, title: "تصحيح رصيد البداية", total: 0, dueTotal: 0, paidTotal: 0, lines: [] as Record<string, unknown>[] };
       for (const item of plan.deltas) {
         const warehouse = item.delta > 0 ? await warehouses(db).findOne({ _id: item.warehouseId, isArchived: { $ne: true } }, { session }) : await warehouses(db).findOne({ _id: item.warehouseId }, { session });
         if (!warehouse || String(warehouse._id) !== item.warehouseId) throw new CommandError(item.delta > 0 ? "مخزن رصيد البداية غير متاح" : "تعذر تحديد مخزن رصيد البداية", 409);
@@ -879,7 +885,7 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
     if (!from || !to) throw new CommandError("أحد المخازن غير موجود", 404);
     const map = await products(db, session, input);
     const doc = {
-      ...baseDocument("transfer", "TRF"), revision: 0, partyId: null, partyName: null,
+      ...baseDocument("transfer", "TRF"), ...operationCreateDates(body.businessDate), revision: 0, partyId: null, partyName: null,
       warehouseId: fromId, warehouseName: from.name, destinationWarehouseId: toId, destinationWarehouseName: to.name,
       parentDocumentId: null, paymentMethod: null, title: null, total: 0, dueTotal: 0, paidTotal: 0,
       lines: input.map(line => ({ id: id("line"), productId: line.productId, description: map.get(line.productId)!.name, quantity: line.quantity, unitPrice: 0, lineTotal: 0 })) as Array<Record<string, unknown>>,
@@ -932,7 +938,7 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
     }
     const effectiveInput = input.filter(line => line.actualQuantity !== Number((map.get(line.productId)!.stocks as Record<string, number> | undefined)?.[warehouseId] ?? 0));
     if (!effectiveInput.length) throw new CommandError("لا يوجد تغيير في المخزون لاعتماده", 409);
-    const doc = { ...baseDocument("adjustment", "ADJ"), settlementSequence: await nextStockSettlementSequence(db, session), revision: 0, partyId: null, partyName: null, warehouseId, warehouseName: warehouse.name, destinationWarehouseId: null, destinationWarehouseName: null, parentDocumentId: null, paymentMethod: null, title: reason, total: 0, dueTotal: 0, paidTotal: 0, lines: [] as Record<string, unknown>[] };
+    const doc = { ...baseDocument("adjustment", "ADJ"), ...operationCreateDates(body.businessDate), settlementSequence: await nextStockSettlementSequence(db, session), revision: 0, partyId: null, partyName: null, warehouseId, warehouseName: warehouse.name, destinationWarehouseId: null, destinationWarehouseName: null, parentDocumentId: null, paymentMethod: null, title: reason, total: 0, dueTotal: 0, paidTotal: 0, lines: [] as Record<string, unknown>[] };
     for (const line of effectiveInput) {
       const p = map.get(line.productId)!, before = Number((p.stocks as Record<string, number> | undefined)?.[warehouseId] ?? 0), after = line.actualQuantity!;
       await changeStock(db, session, p, warehouse, after - before, doc, "adjustment");
@@ -984,11 +990,11 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
     await db.collection("documents").updateOne({id:documentId,kind:"expense",status:"posted"},{$set:{status:"voided",voidedAt:new Date(),updatedAt:new Date()},$inc:{revision:1}},{session});
     return documentId;
   }
-  if (type === "payment-account.create") { const name = text(body.name), openingBalance = num(body.openingBalance ?? 0); if (!name) throw new CommandError("اسم البنك أو وسيلة الدفع مطلوب");if(!Number.isFinite(openingBalance))throw new CommandError("رصيد البداية غير صالح"); const account = { id: id("account"), code: id("custom"), name, color: "#1677c8", icon: "wallet", isActive: true, allowNegativeBalance: true, openingBalance, balance: 0, createdAt: new Date() }; await db.collection("paymentAccounts").insertOne(account, { session }); if (openingBalance !== 0) { const doc = { ...baseDocument("opening-balance", "OPEN"), revision: 0, paymentMethod: account.id, partyId: null, partyName: null, note: "رصيد بداية" }; await financialMovement(db, session, doc, openingBalance>=0?"in":"out", Math.abs(openingBalance), "opening-balance"); } return account.id; }
+  if (type === "payment-account.create") { const name = text(body.name), openingBalance = num(body.openingBalance ?? 0); if (!name) throw new CommandError("اسم البنك أو وسيلة الدفع مطلوب");if(!Number.isFinite(openingBalance))throw new CommandError("رصيد البداية غير صالح"); const dates = openingBalance !== 0 ? operationCreateDates(body.businessDate) : null; const account = { id: id("account"), code: id("custom"), name, color: "#1677c8", icon: "wallet", isActive: true, allowNegativeBalance: true, openingBalance, balance: 0, createdAt: new Date() }; await db.collection("paymentAccounts").insertOne(account, { session }); if (dates) { const doc = { ...baseDocument("opening-balance", "OPEN"), ...dates, revision: 0, paymentMethod: account.id, partyId: null, partyName: null, note: "رصيد بداية" }; await financialMovement(db, session, doc, openingBalance>=0?"in":"out", Math.abs(openingBalance), "opening-balance"); } return account.id; }
   if(type==="payment-account.delete"){const account=await paymentAccount(db,session,body.accountId,false);if(account.code==="cash")throw new CommandError("لا يمكن حذف وسيلة الدفع النقدية الأساسية",409);if(Number(account.balance??0)!==0)throw new CommandError("لا يمكن حذف أو أرشفة وسيلة الدفع ورصيدها غير صفري. صفّر أو سوِّ الرصيد أولًا.",409);const key=[account.id,account.code], [movement,document,transfer]=await Promise.all([db.collection("financialMovements").findOne({paymentMethod:{$in:key}},{session}),db.collection("documents").findOne({paymentMethod:{$in:key}},{session}),db.collection("accountTransfers").findOne({$or:[{fromAccountId:{$in:key}},{toAccountId:{$in:key}}]},{session})]);if(movement||document||transfer){await db.collection("paymentAccounts").updateOne({id:account.id},{$set:{isActive:false,isArchived:true,archivedAt:new Date(),updatedAt:new Date()}},{session});return {id:String(account.id),disposition:"archived"}}await db.collection("paymentAccounts").deleteOne({id:account.id},{session});return {id:String(account.id),disposition:"deleted"}}
   if(type==="payment-account.restore"){const account=await paymentAccount(db,session,body.accountId,false);if(account.code==="cash"||account.isArchived!==true)throw new CommandError("وسيلة الدفع غير مؤرشفة",409);await db.collection("paymentAccounts").updateOne({id:account.id,isArchived:true},{$set:{isArchived:false,isActive:true,archivedAt:null,updatedAt:new Date()}},{session});return String(account.id)}
-  if(type==="account-opening-balance-correction.post"){const account=await paymentAccount(db,session,body.accountId,false),newOpening=num(body.newOpeningBalance),reason=text(body.reason);if(!Number.isFinite(newOpening))throw new CommandError("رصيد البداية الصحيح غير صالح");if(!reason)throw new CommandError("سبب التصحيح مطلوب");return postOpeningCorrection(db,session,account,newOpening,reason)}
-  if(type==="account-opening-balance-correction.update"){const movementId=text(body.movementId??body.documentId),newOpening=num(body.newOpeningBalance),reason=text(body.reason);if(!movementId||!Number.isFinite(newOpening))throw new CommandError("بيانات تصحيح رصيد البداية غير صالحة");if(!reason)throw new CommandError("سبب التصحيح مطلوب");const {original,account,before,after}=await requireLatestOpeningCorrection(db,session,movementId);await reverseFinancialMovement(db,session,original,"تعديل تصحيح رصيد البداية");const reset=await db.collection("paymentAccounts").updateOne({id:account.id,openingBalance:after},{$set:{openingBalance:before,updatedAt:new Date()}},{session});if(!reset.matchedCount)throw new CommandError("تغير رصيد البداية أثناء العملية، أعد المحاولة",409);const fresh=await paymentAccount(db,session,account.id,false);return postOpeningCorrection(db,session,fresh,newOpening,reason,String(original.id),Number(original.revision??0)+1)}
+  if(type==="account-opening-balance-correction.post"){const account=await paymentAccount(db,session,body.accountId,false),newOpening=num(body.newOpeningBalance),reason=text(body.reason);if(!Number.isFinite(newOpening))throw new CommandError("رصيد البداية الصحيح غير صالح");if(!reason)throw new CommandError("سبب التصحيح مطلوب");return postOpeningCorrection(db,session,account,newOpening,reason,operationCreateDates(body.businessDate))}
+  if(type==="account-opening-balance-correction.update"){const movementId=text(body.movementId??body.documentId),newOpening=num(body.newOpeningBalance),reason=text(body.reason);if(!movementId||!Number.isFinite(newOpening))throw new CommandError("بيانات تصحيح رصيد البداية غير صالحة");if(!reason)throw new CommandError("سبب التصحيح مطلوب");const {original,account,before,after}=await requireLatestOpeningCorrection(db,session,movementId);const now=new Date(),dates={occurredAt:original.occurredAt,createdAt:original.createdAt,...datedOperationFields(original),updatedAt:now.toISOString(),...operationEditDates(body.businessDate,original,now)};await reverseFinancialMovement(db,session,original,"تعديل تصحيح رصيد البداية");const reset=await db.collection("paymentAccounts").updateOne({id:account.id,openingBalance:after},{$set:{openingBalance:before,updatedAt:now}},{session});if(!reset.matchedCount)throw new CommandError("تغير رصيد البداية أثناء العملية، أعد المحاولة",409);const fresh=await paymentAccount(db,session,account.id,false);return postOpeningCorrection(db,session,fresh,newOpening,reason,dates,String(original.id),Number(original.revision??0)+1)}
   if(type==="account-opening-balance-correction.void"){const movementId=text(body.movementId??body.documentId);if(!movementId)throw new CommandError("تصحيح رصيد البداية غير صالح");const {original,account,before,after}=await requireLatestOpeningCorrection(db,session,movementId);await reverseFinancialMovement(db,session,original,"إلغاء تصحيح رصيد البداية");const reset=await db.collection("paymentAccounts").updateOne({id:account.id,openingBalance:after},{$set:{openingBalance:before,updatedAt:new Date()}},{session});if(!reset.matchedCount)throw new CommandError("تغير رصيد البداية أثناء العملية، أعد المحاولة",409);return movementId}
   throw new CommandError("العملية غير مدعومة");
 }

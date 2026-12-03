@@ -1,7 +1,7 @@
 export type StockOperationMode = "transfer" | "adjust";
 
 export function stockOperationDraftKeys(mode: StockOperationMode) {
-  return [`${mode}-from`, `${mode}-to`, `${mode}-reason`, `${mode}-lines`] as const;
+  return [`${mode}-from`, `${mode}-to`, `${mode}-reason`, `${mode}-lines`, `${mode}-business-date`] as const;
 }
 
 /** A historical edit must never survive as a new-operation draft after cancel,

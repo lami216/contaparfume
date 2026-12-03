@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { normalizePartyNet } from "../app/party-balance.ts";
 import { resolvePartyType } from "../app/domain.ts";
 import { numberVoucherDocument } from "./document-sequences.ts";
+import { operationCreateDates, operationEditDates } from "./operation-dates.ts";
 import { reportCostNumber } from "./report-commerce.ts";
 import type { DbDocument, SqliteDatabase, SqliteSession } from "./sqlite.ts";
 
@@ -137,14 +138,17 @@ async function atomic<T>(db: SqliteDatabase, work: () => Promise<T>) {
 /** Called inside the command transaction, including after full-form party creation. */
 export function postPartyOpening(db: SqliteDatabase, session: SqliteSession, body: Input) {
   return atomic(db, async () => {
-    const input = values(body), detail = note(body.note), now = new Date().toISOString();
-    const occurredAt = openingDate(body.occurredAt, now), owner = await party(db, session, body.partyId);
+    const input = values(body), detail = note(body.note), recorded = new Date(), now = recorded.toISOString();
+    const dates = body.businessDate === undefined && body.occurredAt !== undefined
+      ? { occurredAt: openingDate(body.occurredAt, now), createdAt: now }
+      : operationCreateDates(body.businessDate, recorded);
+    const owner = await party(db, session, body.partyId);
     if (owner.value.isArchived === true) throw new PartyOpeningError("استعد الطرف المؤرشف قبل إضافة رصيد بداية", 409);
     if (await activeOpening(db, session, owner.value.id)) throw new PartyOpeningError("رصيد البداية موجود؛ عدّل مستنده الحالي بدل إضافته مرة أخرى", 409);
     const effect = applyContribution(db, owner, input.contribution, now);
     const source = {
       id: "party-opening-" + randomUUID(), number: "POB-" + Date.now() + "-" + randomUUID().slice(0, 8),
-      kind: "party-opening", status: "posted", revision: 0, occurredAt, createdAt: now,
+      kind: "party-opening", status: "posted", revision: 0, ...dates,
       partyId: owner.value.id, partyName: owner.value.name, partyType: resolvePartyType(owner.value),
       warehouseId: null, warehouseName: null, destinationWarehouseId: null, destinationWarehouseName: null,
       parentDocumentId: null, paymentMethod: null, title: "رصيد بداية الحساب", note: detail,
@@ -162,11 +166,12 @@ export function postPartyOpening(db: SqliteDatabase, session: SqliteSession, bod
 
 export function updatePartyOpening(db: SqliteDatabase, session: SqliteSession, body: Input) {
   return atomic(db, async () => {
-    const input = values(body), reason = note(body.reason), now = new Date().toISOString();
+    const input = values(body), reason = note(body.reason), recorded = new Date(), now = recorded.toISOString();
     const current = await original(db, session, body), before = current.stored.value;
+    const dates = operationEditDates(body.businessDate, before, recorded);
     const effect = applyContribution(db, current.party, input.contribution - current.contribution, now);
     const after = {
-      ...before, partyName: current.party.value.name, total: input.amount,
+      ...before, ...dates, partyName: current.party.value.name, total: input.amount,
       note: body.note === undefined ? before.note : note(body.note),
       partyOpeningDirection: input.direction, partyOpeningAmount: input.amount,
       partyOpeningContribution: input.contribution, partyBalanceDelta: input.contribution,

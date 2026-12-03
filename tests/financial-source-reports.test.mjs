@@ -3,6 +3,7 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 import { SqliteDatabase, ensureDatabaseSchema } from '../lib/sqlite.ts';
 import { buildReport, parseReportFilters } from '../lib/reports.ts';
+import { filterFinancialMovements, filterTransfers } from '../app/bank-filters.ts';
 
 function fixture(t) {
   const db = new SqliteDatabase(new Database(':memory:'));
@@ -31,8 +32,17 @@ function movement(id, type, direction, amount, time, extra = {}) {
 
 const ids = report => report.rows.map(row => row.id);
 const totals = report => [report.summary.incoming, report.summary.outgoing, report.summary.net, report.meta.totalRows];
+function withTimezone(t, timezone) {
+  const previous = process.env.TZ;
+  process.env.TZ = timezone;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+}
 
 test('selecting sale and purchase sources includes both and intersects with the existing date, account and direction filters', async t => {
+  withTimezone(t, 'UTC');
   const db = fixture(t);
   const movements = db.collection('financialMovements');
   await movements.insertMany([
@@ -84,6 +94,35 @@ test('selecting sale and purchase sources includes both and intersects with the 
   const oldTypeFilter = await buildReport(db, reportParams([], { movementType: 'sale' }));
   assert.deepEqual(ids(oldTypeFilter), ids(incoming));
   assert.deepEqual(await movements.find().toArray(), before);
+});
+
+test('bank movements and financial reports use the visible local day for actual timestamps while retaining an expense or payroll accounting day', async t => {
+  withTimezone(t, 'Europe/Paris');
+  const db = fixture(t);
+  const rows = [
+    movement('sale-at-local-midnight', 'sale', 'in', 40, '23:00', { occurredAt: '2026-11-01T23:00:00.000Z' }),
+    movement('transfer-before-local-midnight', 'transfer-in', 'in', 20, '22:59', { occurredAt: '2026-11-02T22:59:59.999Z' }),
+    movement('purchase-at-next-local-midnight', 'purchase', 'out', 70, '23:00'),
+    movement('expense-on-selected-day', 'expense', 'out', 10, '23:20', { businessDate: '2026-11-02' }),
+    movement('payroll-on-selected-day', 'employee-payment', 'out', 25, '23:45', { businessDate: '2026-11-02' }),
+    movement('legacy-expense-on-prior-day', 'expense', 'out', 5, '23:45', { occurredAt: '2026-11-01T23:45:00.000Z' }),
+  ];
+  await db.collection('financialMovements').insertMany(rows);
+  const period = { from: '2026-11-02', to: '2026-11-02' };
+  const expected = ['sale-at-local-midnight', 'transfer-before-local-midnight', 'expense-on-selected-day', 'payroll-on-selected-day'].sort();
+  assert.deepEqual(filterFinancialMovements(rows, period, 'cash').map(row => row.id).sort(), expected);
+  assert.equal(filterTransfers([
+    { occurredAt: rows[1].occurredAt, fromAccountId: 'source', toAccountId: 'cash' },
+    { occurredAt: rows[2].occurredAt, fromAccountId: 'source', toAccountId: 'cash' },
+  ], period, 'source', 'cash').length, 1);
+
+  const all = await buildReport(db, reportParams([], { ...period, paymentAccountId: 'cash' }));
+  assert.deepEqual(ids(all).sort(), expected);
+  assert.deepEqual(totals(all), [60, 35, 25, 4]);
+  const selected = await buildReport(db, reportParams(['sale', 'purchase'], { ...period, paymentAccountId: 'cash', direction: 'in', movementType: 'sale' }));
+  assert.deepEqual(ids(selected), ['sale-at-local-midnight']);
+  const next = await buildReport(db, reportParams([], { from: '2026-11-03', to: '2026-11-03' }));
+  assert.deepEqual(ids(next), ['purchase-at-next-local-midnight']);
 });
 
 test('party, owner, employee, manual and transfer sources use movement provenance without counting overlapping selections twice', async t => {

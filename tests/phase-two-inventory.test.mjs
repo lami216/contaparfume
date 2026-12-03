@@ -13,7 +13,7 @@ test("inventory product details are driven by stock movements so operation names
   assert.match(panel,/data\.movements\.filter/);
   assert.match(panel,/stockMovementPresentationType\(type,delta\)/);
   assert.match(panel,/movementLabel\(movement\.type,movement\.quantityDelta\)/);
-  assert.match(panel,/formatDateTime\(movement\.occurredAt\)/);
+  assert.match(panel,/formatOperationDateTime\(movement\)/);
   assert.doesNotMatch(panel,/filteredMovementDocs|fallbackMovements|operationLabel\(document\)/);
 });
 

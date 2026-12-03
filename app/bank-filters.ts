@@ -1,8 +1,23 @@
 import { resolvePartyType, type FinancialMovement, type Party, type PaymentAccount } from "./domain";
+import { validInvoiceDay } from "../lib/invoice-dates";
+import { localBusinessDay } from "./history-filters";
 
 export type CommittedPeriod = { from: string; to: string } | null;
-export const inCommittedPeriod = (occurredAt: string, period: CommittedPeriod) => !period || ((!period.from || occurredAt.slice(0, 10) >= period.from) && (!period.to || occurredAt.slice(0, 10) <= period.to));
+export function inCommittedPeriod(occurredAt: string, period: CommittedPeriod, businessDate?: string | null) {
+  if (!period) return true;
+  const day = validInvoiceDay(businessDate) ?? validInvoiceDay(occurredAt) ?? localBusinessDay(occurredAt);
+  return (!period.from || day >= period.from) && (!period.to || day <= period.to);
+}
 export function financialMovementKind(type: unknown) { const value=String(type??""); if(value==="decant-sale"||value.startsWith("sale:"))return "sale"; if(value==="decant-purchase"||value.startsWith("purchase:"))return "purchase"; return value; }
+export const accountingDatedFinancialKinds = ["expense", "employee-payment"] as const;
+type DatedFinancialMovement = Pick<FinancialMovement, "type" | "occurredAt" | "operationDateVersion"> & { businessDate?: string | null };
+function movementAccountingDay(row: DatedFinancialMovement) {
+  if (row.operationDateVersion === 1) return validInvoiceDay(row.businessDate);
+  // Legacy expenses and employee payments encoded the chosen business day in their UTC timestamp.
+  return accountingDatedFinancialKinds.some(kind => kind === row.type)
+    ? validInvoiceDay(row.businessDate) ?? row.occurredAt.slice(0, 10)
+    : null;
+}
 export function paymentAccountsByReference<Account extends { id?: unknown; code?: unknown }>(accounts: readonly Account[]) {
   const byReference = new Map<string, Account>();
   // An old code can collide with another account's ID. Always reserve IDs first.
@@ -18,11 +33,16 @@ export function paymentAccountsByReference<Account extends { id?: unknown; code?
 }
 export function filterFinancialMovements(rows: FinancialMovement[], period: CommittedPeriod, accountId = "", type = "", accountsByReference?: ReadonlyMap<string, Pick<PaymentAccount, "id">>) {
   const selectedId = accountsByReference?.get(accountId)?.id ?? accountId;
-  return rows.filter(row => inCommittedPeriod(row.occurredAt, period) &&
+  return rows.filter(row => (!period || inCommittedPeriod(row.occurredAt, period, movementAccountingDay(row))) &&
     (!selectedId || (accountsByReference?.get(row.paymentMethod)?.id ?? row.paymentMethod) === selectedId) &&
     (!type || financialMovementKind(row.type) === type));
 }
-export function filterTransfers<T extends { occurredAt: string; fromAccountId: string; toAccountId: string }>(rows: T[], period: CommittedPeriod, fromAccountId = "", toAccountId = "") { return rows.filter(row => inCommittedPeriod(row.occurredAt, period) && (!fromAccountId || row.fromAccountId === fromAccountId) && (!toAccountId || row.toAccountId === toAccountId)); }
+export function filterTransfers<T extends { occurredAt: string; businessDate?: string; operationDateVersion?: number; fromAccountId: string; toAccountId: string }>(
+  rows: T[], period: CommittedPeriod, fromAccountId = "", toAccountId = "",
+) {
+  return rows.filter(row => inCommittedPeriod(row.occurredAt, period, row.operationDateVersion === 1 ? row.businessDate : null) &&
+    (!fromAccountId || row.fromAccountId === fromAccountId) && (!toAccountId || row.toAccountId === toAccountId));
+}
 const nonOperatingMovementTypes = new Set(["transfer-in", "transfer-out", "opening-balance", "opening-balance-correction", "balance-correction"]);
 export function countsTowardBankIncomeOrExpenses(kind: string) {
   return !nonOperatingMovementTypes.has(kind);

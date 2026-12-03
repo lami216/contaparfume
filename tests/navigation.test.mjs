@@ -109,7 +109,8 @@ test("traceable records open details first and expose a source-navigation action
     /document\.kind==="account-adjustment"[\s\S]*?setBankTab\("adjustment"\)/,
   ]) assert.match(source,mapping);
   assert.match(source,/stockRows\.map\(row=><tr key=\{row\.id\} onClick=\{\(\)=>row\.documentId&&openDoc\(row\.documentId\)\}/);
-  assert.match(source,/financialRows\.map\(row=><tr key=\{row\.id\} onClick=\{\(\)=>row\.documentId&&openDoc\(row\.documentId\)\}/);
+  assert.match(source,/financialRows\.map\(row=><tr key=\{row\.id\} onClick=\{\(\)=>openFinancialRow\(row\)\}/);
+  assert.match(source,/function openFinancialRow[\s\S]*?if \(row\.documentId\) openDoc\(row\.documentId, show\);\s*else show\(\);/);
   assert.match(source,/movementRows\.map\(movement=>[\s\S]*?<tr key=\{movement\.id\} onClick=\{\(\)=>movement\.documentId&&openDoc\(movement\.documentId\)\}/);
 });
 

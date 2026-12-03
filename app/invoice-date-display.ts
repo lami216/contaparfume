@@ -1,12 +1,13 @@
-import { invoiceEffectiveDay } from "../lib/invoice-dates";
+import { invoiceEffectiveDay, validInvoiceDay } from "../lib/invoice-dates";
+import { isPayrollDocumentKind, payrollOperationDates } from "../lib/operation-dates";
 import { formatDate, formatDateTime, type DocumentRecord } from "./domain";
 import { localBusinessDay } from "./history-filters";
 
 const formatCalendarDay = (day: string) => formatDate(day, { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC" });
-type InvoiceDisplayDates = Pick<DocumentRecord, "kind" | "invoiceDateVersion" | "businessDate" | "occurredAt">;
+type InvoiceDisplayDates = Pick<DocumentRecord, "kind" | "invoiceDateVersion" | "operationDateVersion" | "businessDate" | "occurredAt" | "recordedAt" | "createdAt">;
 
 function displayedAccountingDay(document: InvoiceDisplayDates) {
-  return (document.kind === "sale" || document.kind === "purchase") && document.invoiceDateVersion === 1
+  return document.operationDateVersion === 1 || ((document.kind === "sale" || document.kind === "purchase") && document.invoiceDateVersion === 1)
     ? invoiceEffectiveDay(document)
     : null;
 }
@@ -30,11 +31,35 @@ export function formatAccountingDateTime(day: string, savedAt: string) {
   return dayLabel + " " + timeLabel;
 }
 
+type OperationDates = { occurredAt: string; businessDate?: unknown; recordedAt?: unknown; operationDateVersion?: unknown };
+
+export function formatOperationDay(source: OperationDates) {
+  const day = validInvoiceDay(source.businessDate);
+  return day ? formatCalendarDay(day) : formatDate(source.occurredAt);
+}
+
+export function formatOperationDateTime(source: OperationDates) {
+  const day = validInvoiceDay(source.businessDate);
+  const recordedAt = source.recordedAt === undefined && source.operationDateVersion === 1 ? source.occurredAt : source.recordedAt;
+  if (!day || recordedAt === undefined) return formatDateTime(source.occurredAt);
+  if (typeof recordedAt === "string" && Number.isFinite(Date.parse(recordedAt))) {
+    return formatAccountingDateTime(day, recordedAt);
+  }
+  return formatCalendarDay(day);
+}
+
 export function formatInvoiceDateTime(document: InvoiceDisplayDates) {
+  if (isPayrollDocumentKind(document.kind)) return formatOperationDateTime({ ...document, ...payrollOperationDates(document) });
+  if (document.kind === "expense") return formatOperationDateTime(document);
+  if (document.kind === "party-opening" && document.operationDateVersion === 1) {
+    return formatOperationDateTime({ ...document, recordedAt: document.recordedAt ?? document.createdAt ?? null });
+  }
   const day = displayedAccountingDay(document);
   return day ? formatAccountingDateTime(day, document.occurredAt) : formatDateTime(document.occurredAt);
 }
 
-export function formatInvoiceReportDay(row: { occurredAt: string; businessDate?: unknown; invoiceDateVersion?: unknown }) {
-  return row.invoiceDateVersion === 1 && typeof row.businessDate === "string" ? formatCalendarDay(row.businessDate) : formatDate(row.occurredAt);
+export function formatInvoiceReportDay(row: OperationDates & { kind?: unknown; invoiceDateVersion?: unknown }) {
+  return row.invoiceDateVersion === 1 || row.operationDateVersion === 1 || row.kind === "expense" || isPayrollDocumentKind(row.kind)
+    ? formatOperationDay(row)
+    : formatDate(row.occurredAt);
 }

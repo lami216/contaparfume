@@ -7,6 +7,7 @@ import { accrueDueEmployees, handlePayrollCommand, nextPayrollAgreementStart, pa
 import { buildReport, parseReportFilters } from '../lib/reports.ts';
 import { createNativeBackup, parseAndValidateBackup, restoreNativeBackup, stringifyBackup } from '../lib/backup.ts';
 import { execute } from '../app/api/command/route.ts';
+import { formatOperationDateTime } from '../app/invoice-date-display.ts';
 
 const clock = day => new Date(`${day}T15:00:00.000Z`);
 async function fixture(t) {
@@ -25,6 +26,73 @@ async function fixture(t) {
   const snapshot = () => Promise.all(['employees', 'documents', 'financialMovements', 'paymentAccounts', 'auditEvents', 'products', 'stockMovements'].map(name => db.collection(name).find().toArray()));
   return { db, run, sync, create, employee, docs, cash, snapshot };
 }
+
+test('worker records retain the selected accounting day, the actual local clock and the original creation instant after edits', async t => {
+  const originalZone = process.env.TZ;
+  process.env.TZ = 'Europe/Paris';
+  t.after(() => { if (originalZone === undefined) delete process.env.TZ; else process.env.TZ = originalZone; });
+  const f = await fixture(t);
+  const employeeId = await f.create({}, '2026-11-02');
+  const recorded = new Date('2026-11-30T23:47:27.123Z');
+  const edited = new Date('2026-12-02T11:12:05.000Z');
+  const run = (body, now = recorded) => handlePayrollCommand(f.db, {}, body, now);
+  const openings = { type: 'employee-opening.post', employeeId, direction: 'payable', amount: 30, occurredAt: '2026-11-25' };
+  const openingId = await run(openings);
+  await accrueDueEmployees(f.db, {}, { asOf: '2026-11-30', now: recorded });
+  const [accrual] = (await f.docs()).filter(document => document.kind === 'employee-accrual');
+  assert.equal(accrual.businessDate, '2026-11-30');
+  assert.equal(accrual.recordedAt, recorded.toISOString());
+  assert.equal(await f.cash(), 10000);
+
+  // 23:47 UTC is already 00:47 on December 1 at the shop.
+  const paymentId = await run({ type: 'employee-payment.post', employeeId, direction: 'withdraw', paymentMethod: 'cash', amount: 20, occurredAt: '2026-12-01' });
+  const depositId = await run({ type: 'employee-payment.post', employeeId, direction: 'deposit', paymentMethod: 'cash', amount: 5, occurredAt: '2026-11-30' }, new Date('2026-11-30T12:20:00.000Z'));
+  const report = (day, type = 'financial') => buildReport(f.db, parseReportFilters(new URL(`http://localhost/api/reports?type=${type}&from=${day}&to=${day}&partyType=employee`)));
+  const paymentReport = await report('2026-12-01');
+  const [payment] = paymentReport.rows;
+  assert.deepEqual([payment.documentId, payment.businessDate, payment.occurredAt, payment.recordedAt], [paymentId, '2026-12-01', '2026-12-01T23:47:27.123Z', recorded.toISOString()]);
+  assert.equal(formatOperationDateTime(payment), '01/12/2026 00:47');
+  assert.deepEqual([paymentReport.summary.incoming, paymentReport.summary.outgoing], [0, 20]);
+
+  await run({ type: 'employee-payment.update', documentId: paymentId, expectedRevision: 0, direction: 'withdraw', occurredAt: '2026-11-30', amount: 25, reason: 'Synthetic correction' }, edited);
+  const revised = (await f.docs()).find(document => document.id === paymentId);
+  assert.deepEqual([revised.businessDate, revised.createdAt, revised.recordedAt, revised.updatedAt], ['2026-11-30', recorded.toISOString(), recorded.toISOString(), edited.toISOString()]);
+  assert.equal((await report('2026-12-01')).rows.length, 0);
+  const backdated = await report('2026-11-30');
+  assert.deepEqual(backdated.rows.map(row => row.documentId), [depositId, paymentId]);
+  assert.deepEqual(backdated.rows.map(formatOperationDateTime), ['30/11/2026 13:20', '30/11/2026 00:47']);
+  assert.deepEqual([backdated.summary.incoming, backdated.summary.outgoing, await f.cash()], [5, 25, 9980]);
+  const [opening] = (await report('2026-11-25', 'party-ledger')).rows;
+  assert.deepEqual([opening.documentId, opening.businessDate, opening.recordedAt], [openingId, '2026-11-25', recorded.toISOString()]);
+  assert.equal(formatOperationDateTime(opening), '25/11/2026 00:47');
+});
+
+test('a restored payroll movement uses genuine old creation time when available and a date only when it is missing', async t => {
+  const f = await fixture(t);
+  const employeeId = await f.create({}, '2026-11-02');
+  const payrollPayment = { type: 'employee-payment.post', employeeId, direction: 'withdraw', paymentMethod: 'cash', amount: 20, occurredAt: '2026-11-16' };
+  const withTime = await f.run(payrollPayment, '2026-11-17');
+  const withoutTime = await f.run(payrollPayment, '2026-11-18');
+  const backup = await createNativeBackup(f.db);
+  backup.collections.warehouses[0].isSalesDefault = true;
+  for (const document of backup.collections.documents) {
+    document.occurredAt = '2026-11-16T12:00:00.000Z';
+    delete document.recordedAt;
+    if (document.id === withoutTime) delete document.createdAt;
+  }
+  for (const movement of backup.collections.financialMovements) movement.occurredAt = '2026-11-16T12:00:00.000Z';
+  await f.db.transaction(session => restoreNativeBackup(f.db, parseAndValidateBackup(stringifyBackup(backup)), session));
+  const read = () => buildReport(f.db, parseReportFilters(new URL('http://localhost/api/reports?type=financial&from=2026-11-16&to=2026-11-16')));
+  const report = await read();
+  const legacy = report.rows.find(row => row.documentId === withoutTime);
+  assert.equal(report.rows.find(row => row.documentId === withTime).recordedAt, '2026-11-17T15:00:00.000Z');
+  assert.equal(legacy.recordedAt, null);
+  assert.equal(formatOperationDateTime(legacy), '16/11/2026');
+  assert.equal(report.summary.outgoing, 40);
+  await f.run({ type: 'employee-payment.update', documentId: withoutTime, expectedRevision: 0, amount: 25, reason: 'Synthetic revision' }, '2026-11-20');
+  assert.equal((await read()).rows.find(row => row.documentId === withoutTime).recordedAt, null);
+  assert.equal((await read()).summary.outgoing, 45);
+});
 
 test('employee card and future entitlement never post salary or cash before the agreed due day', async t => {
   const f = await fixture(t), employeeId = await f.create({}, '2026-11-01');

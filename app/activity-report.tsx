@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { Printer } from "lucide-react";
 import type { ActivityActor, ActivityEntityType, ActivityResult, ActivityRow } from "./activity-types";
+import { isPayrollDocumentKind, payrollOperationDates } from "../lib/operation-dates";
 import { readApiResponse } from "./api-response";
 import { documentKindLabel, type DocumentKind } from "./domain";
 import { localBusinessDay } from "./history-filters";
@@ -180,7 +181,13 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
   }
   function changes(row: ActivityRow) {
     return row.changes.flatMap((change, index) => {
-      const before = change.before ?? {}, after = change.after ?? {};
+      const displaySnapshot = (snapshot?: Record<string, unknown> | null) => {
+        if (!snapshot) return {};
+        if (isPayrollDocumentKind(snapshot.kind)) return { ...snapshot, occurredAt: payrollOperationDates(snapshot).recordedAt };
+        if (snapshot.kind === "expense" && typeof snapshot.businessDate === "string") return { ...snapshot, occurredAt: snapshot.recordedAt };
+        return snapshot;
+      };
+      const before = displaySnapshot(change.before), after = displaySnapshot(change.after);
       const who = [after.name ?? before.name ?? after.partyName ?? before.partyName ?? after.employeeName ?? before.employeeName, t(entityLabels[change.entityType])].filter(Boolean).join(" · ");
       return Array.from(new Set([...Object.keys(before), ...Object.keys(after)]))
         .filter(key => !presentationMetadata.has(key) && !(emptyField(before[key]) && emptyField(after[key])) && stableField(before[key]) !== stableField(after[key]))

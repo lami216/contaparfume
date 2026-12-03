@@ -101,8 +101,8 @@ test('neutral edits keep historical loss and gain in their original report perio
  for(const [actual,loss,gain,businessDate] of [[80,100,0,'2001-07-14'],[95,0,50,undefined]]){
   const id=await f.count(actual),fresh=await f.doc(id),set={occurredAt:historicalAt,inventoryLoss:loss,inventoryGain:gain,lines:fresh.lines.map(line=>({...line,inventoryLoss:loss,inventoryGain:gain}))};
   if(businessDate!==undefined)set.businessDate=businessDate;
-  await f.db.collection('documents').updateOne({id},{$unset:{perfumeStockTreatment:1,...(businessDate===undefined?{businessDate:1}:{})},$set:set});
-  await f.db.collection('stockMovements').updateMany({documentId:id},{$set:{occurredAt:historicalAt}});
+  await f.db.collection('documents').updateOne({id},{$unset:{perfumeStockTreatment:1,operationDateVersion:1,recordedAt:1,...(businessDate===undefined?{businessDate:1}:{})},$set:set});
+  await f.db.collection('stockMovements').updateMany({documentId:id},{$set:{occurredAt:historicalAt},$unset:{operationDateVersion:1,businessDate:1,recordedAt:1}});
   const original=await f.doc(id),historicBefore=await period('2001-07-15'),currentBefore=await period(today),money=await f.money(),started=Date.now();
   assert.equal(historicBefore.summary.inventoryLoss,loss);assert.equal(historicBefore.summary.inventoryGain,gain);assert.equal(currentBefore.summary.inventoryLoss,0);assert.equal(currentBefore.summary.inventoryGain,0);
   const revised=await f.run({type:'perfume-management.update',documentId:id,expectedRevision:0,...managementInputFor(original,[]),note:'Synthetic historical note edit'}),next=await f.doc(revised),source=await f.doc(id);

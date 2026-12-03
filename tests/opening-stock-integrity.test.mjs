@@ -30,6 +30,31 @@ const updateOpening = (id, quantity, cost, warehouse, relocateOpeningStock = fal
   replaceOpeningStock: true, relocateOpeningStock, openingStock: quantity, openingCost: cost, openingWarehouseId: warehouse,
 });
 
+test("opening inventory and its correction accept independent accounting days without changing physical chronology", async () => {
+  const productId = await command({ type: "product.create", name: "Dated opening", pieceCost: 45, piecePrice: 90,
+    openingStock: 10, openingWarehouseId: "wh-a", businessDate: "2026-08-01" });
+  const documents = db.collection("documents"), movements = db.collection("stockMovements");
+  const opening = await documents.findOne({ kind: "adjustment", "lines.productId": productId });
+  assert.equal(opening.businessDate, "2026-08-01");
+  assert.equal(opening.recordedAt, opening.occurredAt);
+  assert.equal((await movements.findOne({ documentId: opening.id })).occurredAt, opening.occurredAt);
+
+  await command({ type: "product.update", id: productId, name: "Dated opening", pieceCost: 45, piecePrice: 90,
+    replaceOpeningStock: true, openingStock: 8, openingCost: 45, openingWarehouseId: "wh-a", businessDate: "2026-08-05" });
+  const correction = await documents.findOne({ openingCorrection: true, "lines.productId": productId });
+  assert.equal(correction.businessDate, "2026-08-05");
+  assert.equal(correction.recordedAt, correction.occurredAt);
+  const originalMovements = await movements.find({ documentId: correction.id }).toArray();
+  await command({ type: "opening-stock-correction.update", documentId: correction.id, newOpeningStock: 8,
+    openingCost: 45, openingWarehouseId: "wh-a", businessDate: "2026-08-04" });
+  const revised = await documents.findOne({ id: correction.id });
+  assert.equal(revised.businessDate, "2026-08-04");
+  assert.equal(revised.recordedAt, correction.recordedAt);
+  assert.equal(revised.occurredAt, correction.occurredAt);
+  assert.deepEqual(await movements.find({ documentId: correction.id }).toArray(), originalMovements);
+  assert.equal((await db.collection("products").findOne({ id: productId })).stocks["wh-a"], 8);
+});
+
 test("opening correction replaces the original balance while preserving consumed sales", async () => {
   const productId = await createOpened(10, 50, "wh-a");
   const saleId = await command({ type: "sale.post", warehouseId: "wh-a", partyId: "customer", paymentMethod: "note", lines: [{ productId, quantity: 3, piecePrice: 100 }] });

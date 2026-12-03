@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DbDocument as Row, SqliteDatabase, SqliteSession } from "./sqlite.ts";
 import { findActiveFinancialMovement, postFinancialMovement, reverseFinancialMovement } from "./transaction-lifecycle.ts";
 import { numberVoucherDocument } from "./document-sequences.ts";
+import { localShopDay } from "./invoice-dates.ts";
+import { payrollSaveDates } from "./operation-dates.ts";
 
 export class PayrollError extends Error {
   constructor(message: string, public status = 400, public blockers: Array<{ documentId: string; number: string }> = []) {
@@ -51,8 +53,7 @@ function day(value: unknown) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input) || !Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== input || Number(input.slice(0, 4)) < 1900) throw fail("التاريخ غير صالح");
   return input;
 }
-const today = (now: Date) => day(now.toISOString().slice(0, 10));
-const iso = (date: string) => `${date}T12:00:00.000Z`;
+const today = (now: Date) => day(localShopDay(now));
 function interval(value: unknown) {
   const months = Number(value ?? 1);
   if (!Number.isSafeInteger(months) || months < 1 || months > 12) throw fail("فترة الراتب يجب أن تكون بين شهر واحد و12 شهرًا");
@@ -186,8 +187,8 @@ async function accrueEmployee(db: SqliteDatabase, employee: Employee, asOf: stri
     const cents = money(period.agreement.amount);
     const document = { id: documentId, number: `EMP-${period.startDate}-${documentId.slice("employee-accrual-".length)}`, kind: "employee-accrual", status: "posted", revision: 0,
       employeeId: employee.id, employeeName: employee.name, periodStart: period.startDate, periodEnd: period.endDate, dueDate: period.dueDate,
-      businessDate: period.dueDate, occurredAt: iso(period.dueDate), total: amount(cents), amount: amount(cents), balanceDelta: amount(cents),
-      agreementSnapshot: structuredClone(period.agreement), lines: [], createdAt: now.toISOString(), context };
+      ...payrollSaveDates(period.dueDate, now), total: amount(cents), amount: amount(cents), balanceDelta: amount(cents),
+      agreementSnapshot: structuredClone(period.agreement), lines: [], context };
     Object.assign(document, await numberVoucherDocument(db, document));
     await db.collection("documents").insertOne(document);
     await changeBalance(db, employee, cents, now);
@@ -320,8 +321,8 @@ async function saveEmployeeOpening(db: SqliteDatabase, employee: Employee, input
   const document = { id: previous?.id ?? id("employee-opening"), number: previous?.number ?? `EMP-OPEN-${randomUUID()}`, kind: "employee-opening", status: "posted", revision: Number(previous?.revision ?? -1) + 1,
     employeeId: employee.id, employeeName: employee.name, employeeOpeningDirection: direction,
     employeeAccountOrder: previous?.employeeAccountOrder ?? Math.max(0, ...ledger.documents.map(row => Number(row.employeeAccountOrder ?? 0))) + 1,
-    total: amount(cents), amount: amount(cents), balanceDelta: amount(delta), businessDate: date, occurredAt: iso(date),
-    paymentMethod: null, cashAmount: 0, paidTotal: 0, dueTotal: 0, lines: [], note, createdAt: previous?.createdAt ?? now.toISOString(), ...(previous ? { updatedAt: now.toISOString(), correctionReason: reason(input) } : {}) };
+    total: amount(cents), amount: amount(cents), balanceDelta: amount(delta), ...payrollSaveDates(date, now, previous),
+    paymentMethod: null, cashAmount: 0, paidTotal: 0, dueTotal: 0, lines: [], note, ...(previous ? { createdAt: previous.createdAt, correctionReason: reason(input) } : {}) };
   Object.assign(document, await numberVoucherDocument(db, { ...previous, ...document }));
   await changeBalance(db, employee, delta - (previous ? accountSign(previous) * money(previous.total) : 0), now);
   if (previous) {
@@ -471,7 +472,7 @@ async function postPayment(db: SqliteDatabase, session: SqliteSession, employee:
     employeeAccountOrder: previous?.employeeAccountOrder ?? Math.max(0, ...ledger.documents.map(row => Number(row.employeeAccountOrder ?? 0))) + 1,
     paymentMethod: account.id, total: amount(cents), amount: amount(cents), paidTotal: amount(cents), dueTotal: 0,
     employeePaymentDirection: direction, ...(independent ? { employeePaymentVersion: 2 } : {}), ...(historicalRepayment ? { employeeHistoricalRepayment: historicalRepayment } : {}), ...(openingAnchor ? { employeeOpeningAnchor: openingAnchor } : {}), balanceDelta: (direction === "deposit" ? 1 : -1) * amount(cents),
-    businessDate: date, occurredAt: iso(date), allocations: independent ? [] : allocations, note: text(input.note), lines: [], ...(previous ? { updatedAt: now.toISOString() } : { createdAt: now.toISOString() }) };
+    ...payrollSaveDates(date, now, previous), allocations: independent ? [] : allocations, note: text(input.note), lines: [] };
   if (!openingAnchor) delete document.employeeOpeningAnchor;
   Object.assign(document, await numberVoucherDocument(db, document, session));
   const movement = await postFinancialMovement(db, session, document, direction === "deposit" ? "in" : "out", amount(cents), "employee-payment");
@@ -531,8 +532,8 @@ async function correctEmployeeSchedule(db: SqliteDatabase, employee: Employee, i
     const current = await db.collection("documents").findOne({ id: documentId });
     const document: Row = { ...(current ?? {}), id: documentId, number: original?.number ?? `EMP-${period.startDate}-${documentId.slice("employee-accrual-".length)}`, kind: "employee-accrual", status: "posted", revision: current ? Number(current.revision) + 1 : 0,
       employeeId: employee.id, employeeName: employee.name, periodStart: period.startDate, periodEnd: period.endDate, dueDate: period.dueDate,
-      businessDate: period.dueDate, occurredAt: iso(period.dueDate), total: amount(cents), amount: amount(cents), balanceDelta: amount(cents),
-      agreementSnapshot: structuredClone(period.agreement), lines: [], createdAt: original?.createdAt ?? now.toISOString(), updatedAt: now.toISOString(), context: "profile-correction", employeeScheduleRecomputed: true };
+      ...payrollSaveDates(period.dueDate, now, current), total: amount(cents), amount: amount(cents), balanceDelta: amount(cents),
+      agreementSnapshot: structuredClone(period.agreement), lines: [], updatedAt: now.toISOString(), context: "profile-correction", employeeScheduleRecomputed: true };
     delete document.voidedAt; delete document.voidReason;
     Object.assign(document, await numberVoucherDocument(db, document));
     if (current) await db.collection("documents").updateOne({ id: documentId }, { $set: document, $unset: { voidedAt: "", voidReason: "" } });
@@ -593,7 +594,7 @@ export async function handlePayrollCommand(db: SqliteDatabase, session: SqliteSe
           const closure = { id: id("employee-closure"), number: `EMP-CLOSE-${randomUUID()}`, kind: "employee-closure", status: "posted", revision: 0,
             employeeId: employee.id, employeeName: employee.name, employeeAccountOrder: Math.max(0, ...ledger.documents.map(document => Number(document.employeeAccountOrder ?? 0))) + 1,
             total: amount(balance), amount: amount(balance), balanceDelta: -amount(balance), salaryReserveReleased: summary.currentUnpaidWages,
-            businessDate: asOf, occurredAt: iso(asOf), createdAt: now.toISOString(), lines: [], paymentMethod: null, cashAmount: 0, paidTotal: 0, dueTotal: 0,
+            ...payrollSaveDates(asOf, now), lines: [], paymentMethod: null, cashAmount: 0, paidTotal: 0, dueTotal: 0,
             note: text(input.reason) || "إغلاق حساب العامل عند الحذف النهائي من الأرشيف" };
           Object.assign(closure, await numberVoucherDocument(db, closure, session));
           await db.collection("documents").insertOne(closure); await changeBalance(db, employee, -balance, now); await audit(db, "employee-closure.post", null, closure, now); closureId = closure.id;
@@ -679,7 +680,7 @@ export async function handlePayrollCommand(db: SqliteDatabase, session: SqliteSe
         if (ledger.documents.some(row => row.kind === "employee-payment" && row.status === "posted" && row.allocations.some((allocation: Row) => allocation.accrualId === document.id) && row.businessDate < date)) throw fail("تاريخ الاستحقاق المعدل يتجاوز تاريخ دفعة مرتبطة", 409);
         await changeBalance(db, employee, revisedAmount - money(document.total), now);
         if (type.endsWith("update")) {
-          const revised = { ...document, total: amount(revisedAmount), amount: amount(revisedAmount), balanceDelta: amount(revisedAmount), dueDate: date, businessDate: date, occurredAt: iso(date), revision: document.revision + 1, updatedAt: now.toISOString(), correctionReason: why };
+          const revised = { ...document, total: amount(revisedAmount), amount: amount(revisedAmount), balanceDelta: amount(revisedAmount), dueDate: date, ...payrollSaveDates(date, now, document), revision: document.revision + 1, correctionReason: why };
           await db.collection("documents").updateOne({ id: document.id }, { $set: revised });
           await audit(db, type, before, revised, now); return document.id;
         }

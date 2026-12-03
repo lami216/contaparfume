@@ -28,6 +28,7 @@ export type OwnerWithdrawal = {
   total: number;
   occurredAt: string;
   businessDate: string;
+  recordedAt?: string;
   paymentMethod: string;
   status: "posted" | "voided";
   revision: number;

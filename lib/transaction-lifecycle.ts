@@ -4,6 +4,7 @@ import { currentProductCost } from "./product-cost.ts";
 import { reportCostNumber } from "./report-commerce.ts";
 import type { SqliteDatabase as Db, SqliteSession as ClientSession } from "./sqlite.ts";
 import { normalizePartyNet, partyCashDelta, partyNet } from "../app/party-balance.ts";
+import { datedOperationFields, operationCreateDates, operationEditDates } from "./operation-dates.ts";
 import type { PerfumeLot } from "../app/perfume-logic.ts";
 import { roundMl } from "../app/perfume-volume.ts";
 import { normalizePerfumeLotTransferAllocations, reversePerfumeLotTransfer, transferPerfumeLotStock, type PerfumeLotTransferAllocation } from "../app/perfume-stock-reconciliation.ts";
@@ -84,6 +85,7 @@ export async function postFinancialMovement(db: Db, session: ClientSession, docu
     id: id("fin"), paymentMethod: account.id, paymentCode: account.code, direction, amount,
     documentId: document.id, documentNumber: document.number, partyId: document.partyId ?? null,
     partyName: document.partyName ?? null, type, occurredAt: document.occurredAt,
+    ...datedOperationFields(document),
     transferId: document.transferId ?? null, note: document.note ?? null, status: "posted", revision: Number(document.revision ?? 0),
   };
   await db.collection("financialMovements").insertOne(movement, { session });
@@ -363,6 +365,7 @@ export async function restoreProductArchiveStockClearance(
 async function updateTransfer(db: Db, session: ClientSession, body: Input) {
   const documentId = text(body.documentId), original = await db.collection("documents").findOne({ id: documentId, kind: "transfer", status: "posted" }, { session });
   if (!original) throw new LifecycleCommandError("تحويل المخزون غير موجود أو ملغى", 404);
+  const dates = operationEditDates(body.businessDate, original);
   const oldFrom = await db.collection("warehouses").findOne({ _id: String(original.warehouseId) }, { session });
   const oldTo = await db.collection("warehouses").findOne({ _id: String(original.destinationWarehouseId) }, { session });
   if (!oldFrom || !oldTo) throw new LifecycleCommandError("تعذر تحديد مخازن التحويل الأصلية", 409);
@@ -376,9 +379,15 @@ async function updateTransfer(db: Db, session: ClientSession, body: Input) {
   if (!from || !to) throw new LifecycleCommandError("أحد المخازن غير موجود", 404);
 
   const oldLines = (original.lines ?? []) as Stored[], oldIds = oldLines.map(line => String(line.productId)), requestedIds=input.map(line=>line.productId);
+  const revision = Number(original.revision ?? 0) + 1;
+  if (dates.businessDate && fromId === original.warehouseId && toId === original.destinationWarehouseId &&
+      oldLines.length === input.length && input.every(line => oldLines.some(old => old.productId === line.productId && Number(old.quantity) === line.quantity))) {
+    await db.collection("documents").updateOne({ id: documentId, status: "posted" }, { $set: { ...dates, revision } }, { session });
+    return documentId;
+  }
   const allIds=[...new Set([...oldIds,...requestedIds])],products=await loadProducts(db,session,allIds);
   for(const productId of requestedIds){const product=products.get(productId)!;if(product.isArchived===true&&!oldIds.includes(productId))throw new LifecycleCommandError("لا يمكن إضافة منتج محذوف إلى تحويل مخزون",409)}
-  const revision = Number(original.revision ?? 0) + 1, audit = stockAuditDocument(original, revision);
+  const audit = stockAuditDocument(original, revision);
   const warehouseMap=new Map([[String(oldFrom._id),oldFrom],[String(oldTo._id),oldTo],[String(from._id),from],[String(to._id),to]]);
   const deltas=new Map<string,{productId:string;warehouseId:string;delta:number}>();
   const addDelta=(productId:string,warehouseId:string,delta:number)=>{const key=`${productId}\u0000${warehouseId}`,current=deltas.get(key);deltas.set(key,{productId,warehouseId,delta:(current?.delta??0)+delta})};
@@ -411,7 +420,7 @@ async function updateTransfer(db: Db, session: ClientSession, body: Input) {
   }
 
   const lines: Stored[] = input.map(line=>({ id: (oldLines.find(old => String(old.productId) === line.productId)?.id as string | undefined) ?? id("line"), productId: line.productId, description: products.get(line.productId)!.name, quantity: line.quantity, unitPrice: 0, lineTotal: 0, ...(newPerfumeAllocations.has(line.productId) ? { perfumeTransferAllocations: newPerfumeAllocations.get(line.productId) } : {}) }));
-  await db.collection("documents").updateOne({ id: documentId, status: "posted" }, { $set: { warehouseId: fromId, warehouseName: from.name, destinationWarehouseId: toId, destinationWarehouseName: to.name, lines, updatedAt: new Date(), revision } }, { session });
+  await db.collection("documents").updateOne({ id: documentId, status: "posted" }, { $set: { warehouseId: fromId, warehouseName: from.name, destinationWarehouseId: toId, destinationWarehouseName: to.name, lines, updatedAt: new Date(), ...dates, revision } }, { session });
   await preserveHistoricalWarehouseArchiveIfEmpty(db,session,String(oldFrom._id),oldFromWasArchived,oldFromArchivedAt);
   await preserveHistoricalWarehouseArchiveIfEmpty(db,session,String(oldTo._id),oldToWasArchived,oldToArchivedAt);
   return documentId;
@@ -456,13 +465,22 @@ async function updateAdjustment(db: Db, session: ClientSession, body: Input) {
   if (!original) throw new LifecycleCommandError("تصحيح المخزون غير موجود أو ملغى", 404);
   if (openingAdjustment(original)) throw new LifecycleCommandError("رصيد البداية يُصحح من شاشة رصيد البداية ولا يُعدّل كسند مخزون عادي", 409);
   if (original.productArchiveStockClearance === true) throw new LifecycleCommandError("تصحيح المخزون المرتبط بأرشفة المنتج سجل نهائي وغير قابل للتعديل", 409);
+  const dates = operationEditDates(body.businessDate, original);
   if (!reason) throw new LifecycleCommandError("سبب التصحيح مطلوب");
   const input = parseAdjustmentLines(body), oldLines = (original.lines ?? []) as Stored[], oldIds = oldLines.map(line => String(line.productId));
   if (input.length !== oldIds.length || input.some(line => !oldIds.includes(line.productId))) throw new LifecycleCommandError("لا يمكن تغيير منتجات سند التصحيح بعد اعتماده؛ عدّل الكميات فقط أو ألغ السند وأنشئ سندًا جديدًا", 409);
+  const revision = Number(original.revision ?? 0) + 1;
+  if (dates.businessDate && reason === original.title && input.every(line => {
+    const old = oldLines.find(item => item.productId === line.productId)!;
+    return line.actualQuantity === Number(old.balanceBefore) + Number(old.quantity);
+  })) {
+    await db.collection("documents").updateOne({ id: documentId, status: "posted" }, { $set: { ...dates, revision } }, { session });
+    return documentId;
+  }
   const warehouse = await db.collection("warehouses").findOne({ _id: String(original.warehouseId) }, { session });
   if (!warehouse) throw new LifecycleCommandError("مخزن التصحيح غير موجود", 409);
   const warehouseWasArchived=warehouse.isArchived===true,warehouseArchivedAt=warehouse.archivedAt;
-  const products = await loadProducts(db, session, oldIds), revision = Number(original.revision ?? 0) + 1, audit = stockAuditDocument(original, revision);
+  const products = await loadProducts(db, session, oldIds), audit = stockAuditDocument(original, revision);
   const revisedLines: Stored[] = [];
   for (const line of input) {
     const old = oldLines.find(item => String(item.productId) === line.productId)!;
@@ -481,7 +499,7 @@ async function updateAdjustment(db: Db, session: ClientSession, body: Input) {
     }
     revisedLines.push({ ...old, description: `${product.name} — ${reason} (قبل ${baseline}، بعد ${line.actualQuantity})`, quantity: revisedDelta, unitPrice, balanceBefore: baseline, balanceAfter: line.actualQuantity });
   }
-  await db.collection("documents").updateOne({ id: documentId, status: "posted" }, { $set: { title: reason, lines: revisedLines, updatedAt: new Date(), revision } }, { session });
+  await db.collection("documents").updateOne({ id: documentId, status: "posted" }, { $set: { title: reason, lines: revisedLines, updatedAt: new Date(), ...dates, revision } }, { session });
   await preserveHistoricalWarehouseArchiveIfEmpty(db,session,String(warehouse._id),warehouseWasArchived,warehouseArchivedAt);
   return documentId;
 }
@@ -510,9 +528,10 @@ async function partyCashPost(db: Db, session: ClientSession, body: Input) {
   if (!party) throw new LifecycleCommandError("الطرف غير موجود", 404);
   const amount = positive(body.amount, "المبلغ"), direction = text(body.direction);
   if (direction !== "receive" && direction !== "pay") throw new LifecycleCommandError("اتجاه الحركة غير صالح");
+  const dates = operationCreateDates(body.businessDate);
   const method = text(body.paymentMethod); await paymentAccount(db, session, method);
   const snapshot = await applyPartyNetDelta(db, session, partyId, partyCashDelta(direction, amount));
-  const doc = { ...baseDocument("payment", "PAY"), partyId, partyName: party.name, warehouseId: null, warehouseName: null, destinationWarehouseId: null, destinationWarehouseName: null, parentDocumentId: null, paymentMethod: method, title: direction === "receive" ? "استلام من الطرف" : "دفع للطرف", note: text(body.note) || null, total: amount, dueTotal: 0, paidTotal: amount, cashAmount: amount, partyCashDirection: direction, partyBalanceBefore: snapshot!.before, partyBalanceDelta: snapshot!.delta, partyBalanceAfter: snapshot!.after, lines: [] };
+  const doc = { ...baseDocument("payment", "PAY"), ...dates, partyId, partyName: party.name, warehouseId: null, warehouseName: null, destinationWarehouseId: null, destinationWarehouseName: null, parentDocumentId: null, paymentMethod: method, title: direction === "receive" ? "استلام من الطرف" : "دفع للطرف", note: text(body.note) || null, total: amount, dueTotal: 0, paidTotal: amount, cashAmount: amount, partyCashDirection: direction, partyBalanceBefore: snapshot!.before, partyBalanceDelta: snapshot!.delta, partyBalanceAfter: snapshot!.after, lines: [] };
   await db.collection("documents").insertOne(doc, { session });
   await postFinancialMovement(db, session, doc, direction === "receive" ? "in" : "out", amount, direction === "receive" ? "party-receipt" : "party-payment");
   return doc.id;
@@ -526,6 +545,7 @@ async function partyCashUpdate(db: Db, session: ClientSession, body: Input) {
   const wasArchived=party.isArchived===true,archivedAt=party.archivedAt;
   const amount = positive(body.amount, "المبلغ"), direction = text(body.direction), method = text(body.paymentMethod);
   if (direction !== "receive" && direction !== "pay") throw new LifecycleCommandError("اتجاه الحركة غير صالح");
+  const now = new Date(), dates = operationEditDates(body.businessDate, original, now);
   const historicalPayment = await paymentAccountForHistoricalEdit(db, session, method, original.paymentMethod);
   const oldAmount = Number(original.cashAmount ?? original.total ?? 0), oldDelta = Number.isFinite(Number(original.partyBalanceDelta)) ? Number(original.partyBalanceDelta) : partyCashDelta(String(original.partyCashDirection), oldAmount);
   await applyPartyNetDelta(db, session, original.partyId, -oldDelta, true);
@@ -535,7 +555,7 @@ async function partyCashUpdate(db: Db, session: ClientSession, body: Input) {
   await reactivateHistoricalPaymentAccount(db, session, historicalPayment.account, historicalPayment.sameOriginal);
   const snapshot = await applyPartyNetDelta(db, session, original.partyId, partyCashDelta(direction, amount));
   const revision = Number(original.revision ?? 0) + 1;
-  const revised = { paymentMethod: method, title: direction === "receive" ? "استلام من الطرف" : "دفع للطرف", note: noteForUpdate(body, original, movement), total: amount, paidTotal: amount, cashAmount: amount, partyCashDirection: direction, partyBalanceBefore: snapshot!.before, partyBalanceDelta: snapshot!.delta, partyBalanceAfter: snapshot!.after, updatedAt: new Date(), revision };
+  const revised = { ...dates, paymentMethod: method, title: direction === "receive" ? "استلام من الطرف" : "دفع للطرف", note: noteForUpdate(body, original, movement), total: amount, paidTotal: amount, cashAmount: amount, partyCashDirection: direction, partyBalanceBefore: snapshot!.before, partyBalanceDelta: snapshot!.delta, partyBalanceAfter: snapshot!.after, updatedAt: now.toISOString(), revision };
   await db.collection("documents").updateOne({ id: documentId, status: "posted" }, { $set: revised }, { session });
   await postFinancialMovement(db, session, { ...original, ...revised }, direction === "receive" ? "in" : "out", amount, direction === "receive" ? "party-receipt" : "party-payment");
   await preserveHistoricalPartyArchiveIfBalanced(db,session,String(original.partyId),wasArchived,archivedAt);
@@ -602,10 +622,16 @@ async function legacyPartyDocumentVoid(db: Db, session: ClientSession, body: Inp
   return documentId;
 }
 
+function storedBankDates(source: Stored) {
+  return source.operationDateVersion === 1
+    ? { operationDateVersion: 1, businessDate: source.businessDate, recordedAt: source.recordedAt, createdAt: source.createdAt }
+    : {};
+}
+
 async function accountAdjustmentPost(db: Db, session: ClientSession, body: Input) {
   const account = await paymentAccount(db, session, body.accountId), direction = text(body.direction), amount = positive(body.amount, "المبلغ");
   if (direction !== "deposit" && direction !== "withdrawal") throw new LifecycleCommandError("نوع العملية غير صالح");
-  const doc = { ...baseDocument("account-adjustment", direction === "deposit" ? "DEP" : "WDR"), paymentMethod: account.id, partyId: null, partyName: null, note: text(body.note) || null, total: amount, dueTotal: 0, paidTotal: amount, cashAmount: amount, accountAdjustmentDirection: direction, lines: [] };
+  const doc = { ...baseDocument("account-adjustment", direction === "deposit" ? "DEP" : "WDR"), ...operationCreateDates(body.businessDate), paymentMethod: account.id, partyId: null, partyName: null, note: text(body.note) || null, total: amount, dueTotal: 0, paidTotal: amount, cashAmount: amount, accountAdjustmentDirection: direction, lines: [] };
   await postFinancialMovement(db, session, doc, direction === "deposit" ? "in" : "out", amount, direction === "deposit" ? "manual-deposit" : "manual-withdrawal");
   await db.collection("documents").insertOne(doc, { session });
   return doc.id;
@@ -618,10 +644,11 @@ async function accountAdjustmentUpdate(db: Db, session: ClientSession, body: Inp
   const direction = text(body.direction), amount = positive(body.amount, "المبلغ"),requestedAccount=text(body.accountId),sameAccount=requestedAccount===String(movement.paymentMethod)||requestedAccount===String(movement.paymentCode??"");
   const account = await paymentAccount(db, session, requestedAccount, !sameAccount);
   if (direction !== "deposit" && direction !== "withdrawal") throw new LifecycleCommandError("نوع العملية غير صالح");
+  const now = new Date(), dates = operationEditDates(body.businessDate, storedDocument ?? movement, now);
   await reverseFinancialMovement(db, session, movement, "تعديل سحب أو إيداع");
   if(sameAccount&&(account.isArchived===true||account.isActive===false))await db.collection("paymentAccounts").updateOne({id:account.id},{$set:{isArchived:false,isActive:true,archivedAt:null,updatedAt:new Date()}},{session});
-  const revision = Number(storedDocument?.revision ?? movement.revision ?? 0) + 1, base = storedDocument ?? { id: documentId, number: movement.documentNumber, occurredAt: movement.occurredAt, kind: "account-adjustment", status: "posted", revision: 0, partyId: null, partyName: null, lines: [] };
-  const revised = { paymentMethod: account.id, note: noteForUpdate(body, storedDocument, movement), total: amount, paidTotal: amount, cashAmount: amount, accountAdjustmentDirection: direction, updatedAt: new Date(), revision };
+  const revision = Number(storedDocument?.revision ?? movement.revision ?? 0) + 1, base = storedDocument ?? { id: documentId, number: movement.documentNumber, occurredAt: movement.occurredAt, ...storedBankDates(movement), kind: "account-adjustment", status: "posted", revision: 0, partyId: null, partyName: null, lines: [] };
+  const revised = { paymentMethod: account.id, note: noteForUpdate(body, storedDocument, movement), total: amount, paidTotal: amount, cashAmount: amount, accountAdjustmentDirection: direction, updatedAt: now, ...dates, revision };
   await postFinancialMovement(db, session, { ...base, ...revised }, direction === "deposit" ? "in" : "out", amount, direction === "deposit" ? "manual-deposit" : "manual-withdrawal");
   if (storedDocument) await db.collection("documents").updateOne({ id: documentId, status: "posted" }, { $set: revised }, { session });
   else await db.collection("documents").insertOne({ ...base, ...revised }, { session });
@@ -634,18 +661,19 @@ async function accountAdjustmentVoid(db: Db, session: ClientSession, body: Input
   await reverseFinancialMovement(db, session, movement, "إلغاء سحب أو إيداع");
   const storedDocument = await db.collection("documents").findOne({ id: documentId, kind: "account-adjustment" }, { session });
   if (storedDocument) await db.collection("documents").updateOne({ id: documentId }, { $set: { status: "voided", voidedAt: new Date(), updatedAt: new Date(), revision: Number(storedDocument.revision ?? 0) + 1 } }, { session });
-  else await db.collection("documents").insertOne({ id: documentId, number: movement.documentNumber, kind: "account-adjustment", status: "voided", occurredAt: movement.occurredAt, voidedAt: new Date(), revision: Number(movement.revision ?? 0) + 1, paymentMethod: movement.paymentMethod, total: movement.amount, note: typeof movement.note === "string" ? movement.note : null, lines: [] }, { session });
+  else await db.collection("documents").insertOne({ id: documentId, number: movement.documentNumber, kind: "account-adjustment", status: "voided", occurredAt: movement.occurredAt, ...storedBankDates(movement), voidedAt: new Date(), revision: Number(movement.revision ?? 0) + 1, paymentMethod: movement.paymentMethod, total: movement.amount, note: typeof movement.note === "string" ? movement.note : null, lines: [] }, { session });
   return documentId;
 }
 
 async function accountTransferPost(db: Db, session: ClientSession, body: Input) {
   const from = await paymentAccount(db, session, body.fromAccountId), to = await paymentAccount(db, session, body.toAccountId), amount = positive(body.amount, "المبلغ");
   if (from.id === to.id) throw new LifecycleCommandError("اختر حسابين مختلفين");
-  const transferId = id("transfer"), base = baseDocument("account-transfer", "BTR"), doc = { ...base, id: transferId, transferId, paymentMethod: from.id, fromAccountId: from.id, toAccountId: to.id, note: text(body.note) || null, partyId: null, partyName: null, total: amount, dueTotal: 0, paidTotal: amount, cashAmount: amount, lines: [] };
+  const dates = operationCreateDates(body.businessDate);
+  const transferId = id("transfer"), base = baseDocument("account-transfer", "BTR"), doc = { ...base, ...dates, id: transferId, transferId, paymentMethod: from.id, fromAccountId: from.id, toAccountId: to.id, note: text(body.note) || null, partyId: null, partyName: null, total: amount, dueTotal: 0, paidTotal: amount, cashAmount: amount, lines: [] };
   await postFinancialMovement(db, session, doc, "out", amount, "transfer-out");
   await postFinancialMovement(db, session, { ...doc, paymentMethod: to.id }, "in", amount, "transfer-in");
   await db.collection("documents").insertOne(doc, { session });
-  await db.collection("accountTransfers").insertOne({ id: transferId, documentId: transferId, number: doc.number, fromAccountId: from.id, toAccountId: to.id, amount, note: doc.note, occurredAt: doc.occurredAt, status: "posted", revision: 0 }, { session });
+  await db.collection("accountTransfers").insertOne({ id: transferId, documentId: transferId, number: doc.number, fromAccountId: from.id, toAccountId: to.id, amount, note: doc.note, ...dates, status: "posted", revision: 0 }, { session });
   return transferId;
 }
 
@@ -657,15 +685,16 @@ async function accountTransferUpdate(db: Db, session: ClientSession, body: Input
   if (transferMovements.length !== 2) throw new LifecycleCommandError("سجل التحويل البنكي غير مكتمل ولا يمكن تعديله بأمان", 409);
   const requestedFrom=text(body.fromAccountId),requestedTo=text(body.toAccountId),sameFrom=requestedFrom===String(transfer.fromAccountId),sameTo=requestedTo===String(transfer.toAccountId);
   const [from,to]=await Promise.all([paymentAccount(db,session,requestedFrom,!sameFrom),paymentAccount(db,session,requestedTo,!sameTo)]),amount=positive(body.amount,"المبلغ");
-  for (const movement of transferMovements) await reverseFinancialMovement(db, session, movement, "تعديل تحويل بنكي");
-  for(const account of [from,to])if(account.isArchived===true||account.isActive===false)await db.collection("paymentAccounts").updateOne({id:account.id},{$set:{isArchived:false,isActive:true,archivedAt:null,updatedAt:new Date()}},{session});
   if (from.id === to.id) throw new LifecycleCommandError("اختر حسابين مختلفين");
   const storedDocument = await db.collection("documents").findOne({ id: String(transfer.documentId ?? transferId), kind: "account-transfer" }, { session });
-  const revision = Number(transfer.revision ?? storedDocument?.revision ?? 0) + 1, doc = storedDocument ?? { id: transferId, number: transfer.number, kind: "account-transfer", status: "posted", occurredAt: transfer.occurredAt, partyId: null, partyName: null, lines: [] };
-  const revised = { transferId, paymentMethod: from.id, fromAccountId: from.id, toAccountId: to.id, note: noteForUpdate(body, storedDocument, transfer), total: amount, paidTotal: amount, cashAmount: amount, updatedAt: new Date(), revision, status: "posted" };
+  const now = new Date(), dates = operationEditDates(body.businessDate, storedDocument ?? transfer, now);
+  for (const movement of transferMovements) await reverseFinancialMovement(db, session, movement, "تعديل تحويل بنكي");
+  for(const account of [from,to])if(account.isArchived===true||account.isActive===false)await db.collection("paymentAccounts").updateOne({id:account.id},{$set:{isArchived:false,isActive:true,archivedAt:null,updatedAt:new Date()}},{session});
+  const revision = Number(transfer.revision ?? storedDocument?.revision ?? 0) + 1, doc = storedDocument ?? { id: transferId, number: transfer.number, kind: "account-transfer", status: "posted", occurredAt: transfer.occurredAt, ...storedBankDates(transfer), partyId: null, partyName: null, lines: [] };
+  const revised = { transferId, paymentMethod: from.id, fromAccountId: from.id, toAccountId: to.id, note: noteForUpdate(body, storedDocument, transfer), total: amount, paidTotal: amount, cashAmount: amount, updatedAt: now, ...dates, revision, status: "posted" };
   await postFinancialMovement(db, session, { ...doc, ...revised }, "out", amount, "transfer-out");
   await postFinancialMovement(db, session, { ...doc, ...revised, paymentMethod: to.id }, "in", amount, "transfer-in");
-  await db.collection("accountTransfers").updateOne({ id: transferId }, { $set: { fromAccountId: from.id, toAccountId: to.id, amount, note: revised.note, status: "posted", revision, updatedAt: new Date(), documentId: doc.id } }, { session });
+  await db.collection("accountTransfers").updateOne({ id: transferId }, { $set: { fromAccountId: from.id, toAccountId: to.id, amount, note: revised.note, status: "posted", revision, updatedAt: now, ...dates, documentId: doc.id } }, { session });
   if (storedDocument) await db.collection("documents").updateOne({ id: doc.id }, { $set: revised }, { session });
   else await db.collection("documents").insertOne({ ...doc, ...revised }, { session });
   return transferId;

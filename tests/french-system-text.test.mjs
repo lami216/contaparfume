@@ -22,7 +22,7 @@ test("financial audit and reports use semantic party identity instead of transla
   assert.match(app, /movement\.partyId == null && movement\.type==="decant-sale"/);
   assert.match(app, /<td>\{financialMovementPartyName\(row\)\}<\/td>/);
   assert.match(reports, /partyId:String\(document\.partyId\?\?""\)/);
-  assert.match(reports, /partyId:String\(row\.partyId\?\?""\)/);
+  assert.match(reports, /partyId:\s*String\(row\.partyId\s*\?\?\s*""\)/);
   assert.match(app, /if\(!partyId&&type==="sales"\)return tr\("بيع مباشر"\)/);
   assert.match(app, /partyText==="بيع تقسيمات مباشر"\)return tr\("بيع تقسيمات مباشر"\)/);
 });

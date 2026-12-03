@@ -33,6 +33,67 @@ async function fixture(t) {
 }
 const sides = summary => [summary.openingBalance, summary.closingBalance, summary.currentBalance, summary.closingReceivable, summary.closingPayable];
 
+test('editable dates place party payments and opening debts in the selected periods without moving their recording times', async t => {
+  for (const partyType of ['customer', 'supplier', 'trader']) {
+    const f = await fixture(t);
+    const partyId = `dated-${partyType}`, supplier = partyType === 'supplier';
+    const openingDirection = supplier ? 'payable' : 'receivable', direction = supplier ? 'pay' : 'receive';
+    const startingBalance = supplier ? -100 : 100, cashDelta = supplier ? 30 : -30;
+    await f.party(partyId, partyType, 0);
+    const openingId = await f.command({ type: 'party-opening.post', partyId, direction: openingDirection, amount: 100, businessDate: '2025-01-02' });
+    const paymentId = await f.command({ type: 'party-cash.post', partyId, direction, amount: 30, paymentMethod: 'cash', businessDate: '2025-01-04' });
+    const documents = f.db.collection('documents');
+    const openingDoc = await documents.findOne({ id: openingId }), paymentDoc = await documents.findOne({ id: paymentId });
+    for (const doc of [openingDoc, paymentDoc]) {
+      assert.equal(doc.recordedAt, doc.occurredAt);
+      assert.equal(doc.createdAt, doc.recordedAt);
+      assert.notEqual(doc.recordedAt.slice(0, 10), doc.businessDate);
+    }
+    const period = (on, options = {}) => f.report({ allTime: 'false', from: on, to: on, partyType, partyId, ...options });
+    const first = await period('2025-01-04');
+    assert.deepEqual(first.rows.map(row => [row.id, row.balanceBefore, row.balanceChange, row.balanceAfter]), [[paymentId, startingBalance, cashDelta, startingBalance + cashDelta]]);
+
+    const edit = { type: 'party-cash.update', documentId: paymentId, amount: 30, direction, paymentMethod: 'cash', note: 'Synthetic edit' };
+    await f.command(edit);
+    assert.equal((await documents.findOne({ id: paymentId })).businessDate, '2025-01-04');
+    const beforeInvalid = await f.snapshot();
+    await assert.rejects(f.command({ ...edit, businessDate: '2025-02-30' }), error => error.status === 400);
+    assert.deepEqual(await f.snapshot(), beforeInvalid);
+    await f.command({ ...edit, businessDate: '2025-01-01' });
+    const revised = await documents.findOne({ id: paymentId });
+    assert.deepEqual([revised.businessDate, revised.recordedAt, revised.occurredAt], ['2025-01-01', paymentDoc.recordedAt, paymentDoc.occurredAt]);
+    const nowFirst = await period('2025-01-01');
+    assert.deepEqual(nowFirst.rows.map(row => [row.id, row.balanceBefore, row.balanceChange, row.balanceAfter]), [[paymentId, 0, cashDelta, cashDelta]]);
+    assert.deepEqual((await period('2025-01-04')).rows, []);
+    const bankPeriod = await period('2025-01-01', { type: 'financial' });
+    assert.deepEqual(bankPeriod.rows.map(row => [row.documentId, row.businessDate, row.recordedAt]), [[paymentId, '2025-01-01', paymentDoc.recordedAt]]);
+    assert.deepEqual([bankPeriod.summary.incoming, bankPeriod.summary.outgoing], [supplier ? 0 : 30, supplier ? 30 : 0]);
+
+    const bankBeforeOpeningEdit = await f.db.collection('paymentAccounts').find().toArray();
+    await f.command({ type: 'party-opening.update', documentId: openingId, expectedRevision: 0, direction: openingDirection, amount: 100, businessDate: '2025-01-03' });
+    const newOpening = await documents.findOne({ id: openingId });
+    assert.equal(newOpening.occurredAt, openingDoc.occurredAt);
+    assert.equal(newOpening.recordedAt, openingDoc.recordedAt);
+    assert.deepEqual((await period('2025-01-02')).rows, []);
+    const openingReport = await period('2025-01-03');
+    assert.deepEqual(openingReport.rows.map(row => [row.id, row.balanceBefore, row.balanceChange, row.balanceAfter]), [[openingId, cashDelta, startingBalance, startingBalance + cashDelta]]);
+    assert.equal(openingReport.summary.unreconciledAccounts, 0);
+    assert.deepEqual(await f.db.collection('paymentAccounts').find().toArray(), bankBeforeOpeningEdit);
+  }
+});
+
+test('backdating an older opening debt preserves its original snapshot and displays the recorded creation instant', async t => {
+  const f = await fixture(t);
+  await f.party('old-opening-party', 'customer', 0);
+  const id = await f.command({ type: 'party-opening.post', partyId: 'old-opening-party', direction: 'receivable', amount: 100, occurredAt: '2025-01-03' });
+  const before = await f.db.collection('documents').findOne({ id });
+  await f.command({ type: 'party-opening.update', documentId: id, expectedRevision: 0, direction: 'receivable', amount: 100, businessDate: '2025-01-01' });
+  const after = await f.db.collection('documents').findOne({ id });
+  assert.deepEqual([after.occurredAt, after.createdAt, after.businessDate], ['2025-01-03T12:00:00.000Z', before.createdAt, '2025-01-01']);
+  const report = await f.report({ partyId: 'old-opening-party', allTime: 'false', from: '2025-01-01', to: '2025-01-01' });
+  assert.deepEqual(report.rows.map(row => [row.id, row.recordedAt, row.balanceAfter]), [[id, before.createdAt, 100]]);
+});
+
 test('all-role customer balances replay each account separately before period selection, including accounts without period activity', async t => {
   const f = await fixture(t);
   await f.party('a', 'customer', 70); await f.party('b', 'customer', -40, { isArchived: true }); await f.party('c', 'customer', 70);

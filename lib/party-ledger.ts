@@ -3,6 +3,7 @@ import { resolvePartyType } from "../app/domain.ts";
 import { displayDocumentNumber } from "./document-sequences.ts";
 import { movementStatement, statementNote } from "./movement-statement.ts";
 import { invoiceEffectiveDay, invoiceReportingFields, partyLedgerDateSortKey } from "./invoice-dates.ts";
+import { datedOperationFields, operationDateSortKey } from "./operation-dates.ts";
 
 type Stored = Record<string, unknown>;
 const isSaleKind = (kind: unknown) => kind === "sale" || kind === "decant-sale";
@@ -60,12 +61,25 @@ function partyEffect(document: Stored, parentKinds: ReadonlyMap<string, string>,
   return String(document.title ?? "").includes("دفع لنا") ? -amount(document.total) : amount(document.total);
 }
 
+function partyAccountingFields(document: Stored) {
+  // Old opening balances saved a placeholder in occurredAt and the actual instant in createdAt.
+  const fallback = document.kind === "party-opening" ? document.createdAt : document.occurredAt;
+  const dates = datedOperationFields({ ...document, recordedAt: document.recordedAt === undefined ? fallback : document.recordedAt });
+  return dates.businessDate ? { ...dates, recordedAt: dates.recordedAt ?? null } : dates;
+}
+
+export function partyAccountLedgerDateSortKey(row: Stored) {
+  return row.operationDateVersion === 1
+    ? operationDateSortKey({ ...row, ...partyAccountingFields(row) })
+    : partyLedgerDateSortKey(row);
+}
+
 /** Replay current posted documents once; saved before/after snapshots may predate later edits. */
 export function buildPartyLedger(party: Stored, documents: Stored[], parentKinds: ReadonlyMap<string, string>,
   movementsByDocument: ReadonlyMap<string, Stored[]> = new Map(), period: Period = {}): Ledger {
   const partyId = String(party.id), partyType = resolvePartyType(party), role = partyType === "trader" ? "التاجر" : partyType === "customer" ? "العميل" : "المورد";
   const ordered = documents.filter(document => String(document.partyId) === partyId && document.status === "posted")
-    .sort((left, right) => partyLedgerDateSortKey(left).localeCompare(partyLedgerDateSortKey(right)) ||
+    .sort((left, right) => partyAccountLedgerDateSortKey(left).localeCompare(partyAccountLedgerDateSortKey(right)) ||
       Number(left.sequence ?? 0) - Number(right.sequence ?? 0) || String(left.id).localeCompare(String(right.id)));
   let running = 0, opening = 0, closing = 0, debit = 0, credit = 0, trade = 0, received = 0, paid = 0, sales = 0, purchases = 0;
   const rows: ReportRow[] = [];
@@ -73,7 +87,7 @@ export function buildPartyLedger(party: Stored, documents: Stored[], parentKinds
     const movement = activeCashMovement(document, movementsByDocument.get(String(document.id)) ?? []);
     const delta = partyEffect(document, parentKinds, movement), before = running;
     running += delta;
-    const day = invoiceEffectiveDay(document);
+    const accountingFields = partyAccountingFields(document), day = accountingFields.businessDate ?? invoiceEffectiveDay(document);
     if (period.from && day < period.from) opening += delta;
     if (!period.to || day <= period.to) closing += delta;
     if ((period.from && day < period.from) || (period.to && day > period.to)) continue;
@@ -99,7 +113,7 @@ export function buildPartyLedger(party: Stored, documents: Stored[], parentKinds
       code === "party-receipt" ? `استلام من ${role}` : code === "party-payment" ? partyType === "trader" ? "دفع للتاجر" : partyType === "customer" ? "دفع للعميل" : "دفع للمورد" : "دفعة";
     debit += Math.max(delta, 0); credit += Math.max(-delta, 0);
     rows.push({ id: String(document.id), documentId: String(document.id), partyId, party: String(party.name ?? ""), partyType,
-      occurredAt: String(document.occurredAt), ...invoiceReportingFields(document), movementType: label, movementCode: code, documentNumber: displayDocumentNumber(document),
+      occurredAt: String(document.occurredAt), ...invoiceReportingFields(document), ...accountingFields, movementType: label, movementCode: code, documentNumber: displayDocumentNumber(document),
       note: statementNote(document), description: movementStatement(document, String(document.title ?? document.partyName ?? "")),
       descriptionCode: document.kind === "payment" && document.partyCashDirection ? code : "",
       debit: Math.max(delta, 0), credit: Math.max(-delta, 0), balanceBefore: before, balanceChange: delta, balanceAfter: running,

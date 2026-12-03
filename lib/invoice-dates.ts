@@ -1,4 +1,4 @@
-type InvoiceDateSource = { kind?: unknown; invoiceDateVersion?: unknown; businessDate?: unknown; occurredAt?: unknown; recordedAt?: unknown; createdAt?: unknown };
+type InvoiceDateSource = { kind?: unknown; invoiceDateVersion?: unknown; operationDateVersion?: unknown; businessDate?: unknown; occurredAt?: unknown; recordedAt?: unknown; createdAt?: unknown };
 
 class InvoiceDateTimeError extends Error {
   constructor(message: string, public status = 400) { super(message); }
@@ -35,13 +35,16 @@ export function assertInvoiceDateSnapshot(document: InvoiceDateSource): void {
   }
 }
 
-/** Only ordinary invoice reporting adopts the selected day; old/imported timestamps stay untouched. */
+/** Explicitly selected calendar days do not rewrite old/imported timestamps. */
 export function invoiceEffectiveDay(document: InvoiceDateSource): string {
-  const selected = document.invoiceDateVersion === 1 && (document.kind === "sale" || document.kind === "purchase") ? validInvoiceDay(document.businessDate) : null;
+  const markedInvoice = document.invoiceDateVersion === 1 && (document.kind === "sale" || document.kind === "purchase");
+  const selected = markedInvoice || document.operationDateVersion === 1 ? validInvoiceDay(document.businessDate) : null;
   return selected ?? String(document.occurredAt ?? "").slice(0, 10);
 }
 
 export function invoiceReportingFields(document: InvoiceDateSource) {
+  const operationDay = document.operationDateVersion === 1 ? validInvoiceDay(document.businessDate) : null;
+  if (operationDay) return { operationDateVersion: 1 as const, businessDate: operationDay, ...(typeof document.recordedAt === "string" ? { recordedAt: document.recordedAt } : {}) };
   return document.kind === "sale" || document.kind === "purchase"
     ? { businessDate: invoiceEffectiveDay(document), ...(document.invoiceDateVersion === 1 ? { invoiceDateVersion: 1 as const } : {}), ...(typeof document.recordedAt === "string" ? { recordedAt: document.recordedAt } : {}) }
     : {};
