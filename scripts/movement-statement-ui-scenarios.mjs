@@ -36,15 +36,25 @@ export async function runMovementStatementScenarios({ cdp, command, database, sc
   const bank = async () => (await database.collection('paymentAccounts').findOne({ id: accountId })).balance;
   const stockBefore = await Promise.all(['products', 'stockMovements'].map(rows)), otherAccounts = (await rows('paymentAccounts')).filter(row => row.id !== accountId), partiesBefore = await rows('parties');
   const commerceBefore = await database.collection('documents').find({ kind: { $in: ['sale', 'purchase', 'decant-sale', 'decant-purchase'] } }).sort({ id: 1 }).toArray();
-  const bankForm = '.bank-adjustment-form', noteField = bankForm + ' .adjustment-detail-row label:nth-child(2) :is(input,textarea)';
+  const bankForm = '.bank-adjustment-form';
+  const noteField = bankForm + ' .adjustment-detail-row :is(input:not(.num):not([type=date]),textarea)';
+  const dateField = bankForm + ' input[type=date]';
+  const selectedBankDay = () => evaluate(`document.querySelector(${JSON.stringify(dateField)})?.value`);
   const readyBank = () => until(() => evaluate('!window.__payrollBusy&&Boolean(document.querySelector(".bank-adjustment-form"))&&!document.querySelector(".bank-adjustment-form .party-row-actions button.soft")'), 'bank editor reset');
   const bankAction = async (source, action) => { await view('bank-adjustment', bankForm); await evaluate(`(()=>{const row=[...document.querySelectorAll('.adjustment-list tbody tr')].find(row=>row.children[0]?.textContent.trim()===${JSON.stringify(displayDocumentNumber(source))});const b=row?.querySelector(${JSON.stringify(action === 'edit' ? '.lifecycle-row-actions button.soft' : '.lifecycle-row-actions .compact-delete')});if(!b||b.disabled)throw Error('Missing bank history action');b.click()})()`); };
   const confirmVoid = async () => { await until(() => evaluate('Boolean(document.querySelector(".app-confirm-dialog"))'), 'statement cancellation confirmation'); await click('.app-confirm-actions button:first-child'); await until(() => evaluate('!document.querySelector(".app-confirm-dialog")'), 'confirmation closed'); };
   const voidBank = async source => { await bankAction(source, 'void'); await confirmVoid(); await until(async () => (await doc(source.id)).status === 'voided' && await evaluate('!window.__payrollBusy'), 'bank statement source void'); };
   const postBank = async (direction, amount, note) => {
     await view('bank-adjustment', bankForm); const before = new Set((await database.collection('documents').find({ kind: 'account-adjustment' }).toArray()).map(row => row.id));
-    await click('.bank-adjustment-direction button:' + (direction === 'deposit' ? 'first' : 'last') + '-child'); await fill(bankForm + ' select', accountId); await fill(bankForm + ' input.num', amount); await fill(noteField, note); await evaluate('document.querySelector(".bank-adjustment-form").requestSubmit()');
-    let saved; await until(async () => { saved = (await database.collection('documents').find({ kind: 'account-adjustment' }).toArray()).find(row => !before.has(row.id)); return saved && await evaluate('!window.__payrollBusy'); }, 'bank form ' + direction); await readyBank(); return saved;
+    const accountingDay = await selectedBankDay();
+    assert.match(accountingDay, /^\d{4}-\d{2}-\d{2}$/);
+    await click('.bank-adjustment-direction button:' + (direction === 'deposit' ? 'first' : 'last') + '-child'); await fill(bankForm + ' select', accountId); await fill(bankForm + ' input.num', amount); await fill(noteField, note);
+    assert.equal(await selectedBankDay(), accountingDay, 'Typing the statement leaves the accounting date intact');
+    await evaluate('document.querySelector(".bank-adjustment-form").requestSubmit()');
+    let saved; await until(async () => { saved = (await database.collection('documents').find({ kind: 'account-adjustment' }).toArray()).find(row => !before.has(row.id)); return saved && await evaluate('!window.__payrollBusy'); }, 'bank form ' + direction);
+    assert.equal(saved.businessDate, accountingDay);
+    assert.equal(saved.recordedAt, saved.occurredAt);
+    await readyBank(); return saved;
   };
   const movementCell = async (source, expected) => {
     await view('bank-movements', '.bank-tab-movements .ledger-list');
