@@ -102,6 +102,50 @@ export async function runMovementStatementScenarios({ cdp, command, database, sc
     await movementCell(legacy, longNote); layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: '.bank-tab-movements', name: 'movement-statement-bank-ar', widths: [1280, 480] })); await evaluate('window.__smokeSetLocale("fr")'); layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: '.bank-tab-movements', name: 'movement-statement-bank-fr', widths: [480] })); await evaluate('window.__smokeSetLocale("ar")');
     await assertTextFits('.bank-tab-movements .movement-statement-cell', longNote); await preview(legacy, longNote, true); assert.deepEqual(await doc(legacyId), legacy); assert.deepEqual(await database.collection('financialMovements').findOne({ id: legacyMovement.id }), legacyMovement); assert.equal(await bank(), 7);
     await report(null, null); await reportStatement(displayDocumentNumber(legacy), longNote);
+    const sourceFilter = '.financial-source-filter';
+    const toggleAll = sourceFilter + ' .financial-source-reset';
+    const options = () => evaluate(`[...document.querySelectorAll("${sourceFilter} input[type=checkbox]")].map(input=>[input.value,input.checked])`);
+    const financialToolbar = '.financial-report-toolbar';
+    await click(sourceFilter + ' .combobox-trigger');
+    const allOptions = await options();
+    assert(allOptions.length > 1 && allOptions.every(([, checked]) => checked), 'All movement sources are visibly checked on entry');
+    assert.equal(await evaluate(`document.querySelector("${toggleAll}").textContent.trim()`), 'إلغاء تحديد الكل');
+    await click(toggleAll);
+    assert((await options()).every(([, checked]) => !checked), 'One press clears every checkbox and leaves the menu open');
+    assert.equal(await evaluate(`document.querySelector("${toggleAll}").textContent.trim()`), 'تحديد الكل');
+    await until(() => evaluate('document.querySelector(".report-body tbody")?.textContent.trim()==="لا توجد حركات" && !document.querySelector(".report-print-button").disabled'), 'zero results after clearing the sources');
+    await click('.financial-source-filter .combobox-trigger');
+    await exportExcel('.report-print-button', 'بدون مصادر');
+    await click('.financial-source-filter .combobox-trigger');
+    await click(sourceFilter + ' input[value="manual-deposit"]');
+    assert.deepEqual((await options()).filter(([, checked]) => checked).map(([value]) => value), ['manual-deposit']);
+    await reportStatement(displayDocumentNumber(legacy), longNote);
+    assert(await evaluate(`[...document.querySelectorAll(".report-table-financial tbody [data-column=movementType]")].every(cell=>cell.textContent.trim()==="إيداع")`), 'Only deposits appear in the report');
+    await click(toggleAll);
+    assert.deepEqual(await options(), allOptions, 'The bulk button selects all again after a partial selection');
+    await click(toggleAll);
+    await click(toggleAll);
+    assert.deepEqual(await options(), allOptions, 'Two consecutive clicks toggle between none and all in the same open menu');
+    await click(sourceFilter + ' .combobox-trigger');
+    const sourceLayouts = [];
+    for (const locale of ['ar', 'fr']) {
+      await evaluate(`window.__smokeSetLocale("${locale}")`);
+      sourceLayouts.push(...await captureControlLayouts({ cdp, screenshot, scope: financialToolbar, name: 'financial-toolbar-' + locale, widths: [1280, 760, 480] }));
+      for (const width of [1280, 760, 480]) {
+        await cdp.call("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        const controls = await evaluate(`[...document.querySelector("${financialToolbar} .report-filters").children].map(e=>{const r=e.getBoundingClientRect();return{center:r.top+r.height/2,width:r.width}})`);
+        assert.equal(controls.length, 3);
+        assert(controls.every(control => control.width > 65 && Math.abs(control.center - controls[0].center) < 2), 'All three filters share one row at ' + width + 'px in ' + locale);
+        assert(await evaluate(`(()=>{const label=document.querySelector("${sourceFilter} .combobox-trigger span");return label.scrollWidth<=label.clientWidth+1})()`), 'The all-sources caption is readable at ' + width + 'px in ' + locale);
+      }
+      await click(sourceFilter + ' .combobox-trigger');
+      assert(await evaluate(`(()=>{const menu=document.querySelector("${sourceFilter} .financial-source-popover").getBoundingClientRect();const trigger=document.querySelector("${sourceFilter} .combobox-trigger").getBoundingClientRect();return menu.left>=-1&&menu.right<=innerWidth+1&&Math.abs(menu.top-trigger.bottom-5)<=1})()`), 'The menu opens directly below its source button at narrow widths');
+      await screenshot('financial-sources-open-' + locale + '-480', 480);
+      await click(sourceFilter + ' .combobox-trigger');
+    }
+    await evaluate('window.__smokeSetLocale("ar")');
+    layouts.push(...sourceLayouts);
+    checkpoints.push('The financial source selector toggles all and none in place, filters the report to one source, and exports an explicit empty selection. The three controls share one row in Arabic and French at desktop and narrow widths.');
     const requestCount = cdp.network.length; await textClick('.report-sort-header', 'البيان'); await until(() => cdp.network.slice(requestCount).some(entry => typeof entry.url === 'string' && entry.url.includes('/api/reports?') && new URL(entry.url).searchParams.get('sortKey') === 'description' && new URL(entry.url).searchParams.get('sortDirection') === 'asc'), 'real statement sort request'); await reportStatement(displayDocumentNumber(legacy), longNote);
     await exportExcel('.report-print-button', longNote); await voidBank(legacy); assert.equal(await bank(), 0);
     checkpoints.push('A preexisting saved multiline note becomes visible in bank history, native/print preview and financial report/Excel without rewriting its source or cash; AR1280/480 and FR480 controls remain reachable');

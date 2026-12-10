@@ -1,6 +1,11 @@
 export const arMessages = {
   "financialSources.label": "مصادر الحركة",
   "financialSources.all": "كل مصادر الحركة",
+  "financialSources.allShort": "كل المصادر",
+  "financialSources.none": "بدون مصادر",
+  "financialSources.clear": "إلغاء تحديد الكل",
+  "financialSources.accountsShort": "كل الحسابات",
+  "financialSources.allDirectionsShort": "داخل وخارج",
   "financialSources.selected": "المصادر ({count})",
   "financialSources.customer": "دفعات العملاء",
   "financialSources.supplier": "دفعات الموردين",
@@ -1733,6 +1738,11 @@ export type TranslationParams = Record<string, string | number>;
 export const frMessages: Record<MessageKey, string> = {
   "financialSources.label": "Sources des mouvements",
   "financialSources.all": "Toutes les sources",
+  "financialSources.allShort": "Toutes sources",
+  "financialSources.none": "Aucune source",
+  "financialSources.clear": "Tout désélectionner",
+  "financialSources.accountsShort": "Comptes",
+  "financialSources.allDirectionsShort": "Tous flux",
   "financialSources.selected": "Sources ({count})",
   "financialSources.customer": "Règlements clients",
   "financialSources.supplier": "Règlements fournisseurs",

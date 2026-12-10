@@ -1655,7 +1655,7 @@ input, select, .combobox-trigger { border-color: #9faab8; }
 .expense-payment-row .expense-edit-actions > .blocked-action { grid-column:-2; grid-row:1; }
 .expense-payment-row .expense-cancel { grid-column:-3; grid-row:2; min-width:0; }
 .expense-payment-row .expense-delete { grid-column:-2; grid-row:2; min-width:0; }
-.expense-payment-row select { text-overflow:ellipsis; }
+.expense-payment-row select { padding-block: 3px; text-overflow:ellipsis; }
 .expense-category-picker { grid-column:2; grid-row:1; min-width:0; }
 .expense-category-row { display:flex; align-items:center; gap:6px; }
 .expense-category-row select { flex:1; min-width:0; }
@@ -1924,10 +1924,12 @@ input, select, .combobox-trigger { border-color: #9faab8; }
 .compact-date-range{display:flex;align-items:center;gap:5px;min-width:0;flex:0 0 auto;flex-wrap:nowrap}
 .compact-date-range label{display:flex;align-items:center;gap:0;width:130px;min-width:130px;height:34px;margin:0;border:1px solid var(--line);border-radius:4px;background:#fff;overflow:hidden}
 .compact-date-range label span{align-self:stretch;display:grid;place-items:center;width:24px;min-width:24px;padding-inline:0;border-inline-end:1px solid var(--line);color:#39484c;background:#f5f7f7;font-size:10px;font-weight:900;white-space:nowrap}
+.compact-date-range:lang(fr) label span { flex: 0 0 auto; width: max-content; padding-inline: 4px; }
 .compact-date-range input{flex:1 1 0;width:0;min-width:0;max-width:100%;height:32px;min-height:32px;padding:2px;border:0;border-radius:0;background:#fff;font-size:10px}
 .compact-date-range input::-webkit-calendar-picker-indicator,.expense-form input[type="date"]::-webkit-calendar-picker-indicator{margin:0;padding:2px;border-inline-start:1px solid var(--line);background-color:#f5f7f7;cursor:pointer}
 .compact-date-range :is(.soft,.date-apply){width:auto;min-width:66px;height:34px;min-height:34px;padding:4px 8px;border-radius:7px}
 .compact-date-range .soft.active{color:#fff;border-color:var(--section-color);background:var(--section-color)}
+.report-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .combobox-results button{color:#111;background:#fff}
 .combobox-results button:hover,.combobox-results button.highlighted{color:#fff;background:#1967d2}
 .invoice-preview-list { height: 100%; padding: 0; }
@@ -2648,17 +2650,30 @@ textarea:focus { outline:3px solid rgba(11,109,103,.17); outline-offset:1px; bor
     flex-wrap: nowrap;
   }
 }
-.report-toolbar.financial-report-toolbar,
-.report-toolbar.financial-report-toolbar .report-filters {
+.report-toolbar.financial-report-toolbar {
   align-items: center;
   flex-wrap: wrap;
 }
-.financial-report-toolbar .report-filters {
-  min-width: min(100%, 430px);
+.financial-report-toolbar > .compact-date-range {
+  max-width: 100%;
 }
-.financial-report-toolbar .financial-source-filter {
-  flex: 0 1 170px;
-  width: 170px;
+.report-toolbar.financial-report-toolbar .report-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, .85fr);
+  flex: 1 1 310px;
+  min-width: min(100%, 310px);
+  max-width: min(100%, 416px);
+  align-items: center;
+}
+.financial-report-toolbar .report-filters > * {
+  min-width: 0;
+  width: 100%;
+  max-width: none;
+}
+.financial-report-toolbar .report-filters > select,
+.financial-report-toolbar .financial-source-filter .combobox-trigger {
+  font-size: 13px;
+  text-overflow: ellipsis;
 }
 .financial-report-toolbar .financial-source-filter .combobox-trigger span {
   overflow: hidden;
@@ -2669,6 +2684,8 @@ textarea:focus { outline:3px solid rgba(11,109,103,.17); outline-offset:1px; bor
   flex: 0 0 14px;
 }
 .financial-report-toolbar .financial-source-popover {
+  position: absolute;
+  inset-block: calc(100% + 5px) auto;
   inset-inline: 0 auto;
   width: min(248px, calc(100vw - 44px));
   padding: 6px;
@@ -3133,6 +3150,7 @@ html[dir="rtl"] .name-cell:has(> .product-name-hover) {
 .invoice-accounting-date input { width:122px; max-width:100%; height:30px; min-height:30px; padding:3px 5px; font-size:11px; }
 .bank-operation-form .bank-dated-detail-row { grid-template-columns:minmax(74px,.65fr) minmax(122px,.9fr) minmax(0,1.5fr); }
 .bank-dated-detail-row .invoice-accounting-date input { width:100%; }
+.bank-filters select { padding-block: 3px; }
 @media(max-width:820px) {
   .bank-operation-form .bank-dated-detail-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
   .bank-dated-detail-row > label:nth-of-type(3) { grid-column:1/-1; }
@@ -3151,7 +3169,7 @@ html[dir="rtl"] .name-cell:has(> .product-name-hover) {
 .activity-results { display:grid; grid-template-rows:auto minmax(0,1fr) auto; min-height:0; }
 .activity-results .error { grid-row:1; }
 .activity-results > .erp-table-wrap { grid-row:2; height:100%; min-height:0; }
-.activity-results .report-pagination { grid-row:3; display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:.8rem; }
+.activity-results .report-pagination { grid-row:3; font-size:.8rem; }
 .activity-table { min-width:615px; width:100%; table-layout:fixed; }
 .activity-table th:first-child { width:19%; }
 .activity-table th:nth-child(2) { width:20%; }

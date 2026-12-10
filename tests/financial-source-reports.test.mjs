@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 import { SqliteDatabase, ensureDatabaseSchema } from '../lib/sqlite.ts';
 import { buildReport, parseReportFilters } from '../lib/reports.ts';
 import { filterFinancialMovements, filterTransfers } from '../app/bank-filters.ts';
+import { FINANCIAL_MOVEMENT_SOURCES, NO_FINANCIAL_MOVEMENT_SOURCES } from '../app/report-types.ts';
 
 function fixture(t) {
   const db = new SqliteDatabase(new Database(':memory:'));
@@ -96,6 +97,41 @@ test('selecting sale and purchase sources includes both and intersects with the 
   assert.deepEqual(await movements.find().toArray(), before);
 });
 
+test('clearing all financial sources yields an empty report and export while leaving the all-sources default intact', async t => {
+  withTimezone(t, 'UTC');
+  const db = fixture(t);
+  const movements = db.collection('financialMovements');
+  await movements.insertMany([
+    movement('sale-cash', 'sale', 'in', 120, '09:00'),
+    movement('supplier-payment-cash', 'party-payment', 'out', 30, '10:00', { partyType: 'supplier' }),
+    movement('legacy-other-cash', 'legacy-unknown', 'in', 5, '11:00'),
+    movement('sale-bank', 'sale', 'in', 55, '12:00', { paymentMethod: 'bank' }),
+  ]);
+
+  const accountAndDirection = { paymentAccountId: 'cash', direction: 'in' };
+  const report = (sources, options) => buildReport(db, reportParams(sources, { ...accountAndDirection, ...options }));
+  const none = [NO_FINANCIAL_MOVEMENT_SOURCES];
+  const empty = await report(none);
+  assert.deepEqual(ids(empty), []);
+  assert.deepEqual(totals(empty), [0, 0, 0, 0]);
+  assert.equal(empty.meta.totalPages, 1);
+  assert(Object.values(empty.summary).every(value => value === 0));
+
+  const emptyExport = await report(none, { unpaged: true });
+  assert.deepEqual(ids(emptyExport), []);
+  assert.deepEqual(emptyExport.summary, empty.summary);
+  assert.equal(emptyExport.meta.totalRows, 0);
+
+  const saleOnly = await report(['sale']);
+  assert.deepEqual(ids(saleOnly), ['sale-cash']);
+  assert.deepEqual(totals(saleOnly), [120, 0, 120, 1]);
+
+  const all = await report([]);
+  assert.deepEqual(ids(all), ['legacy-other-cash', 'sale-cash']);
+  assert.deepEqual(totals(all), [125, 0, 125, 2]);
+  assert.deepEqual(await report(FINANCIAL_MOVEMENT_SOURCES), all);
+});
+
 test('bank movements and financial reports use the visible local day for actual timestamps while retaining an expense or payroll accounting day', async t => {
   withTimezone(t, 'Europe/Paris');
   const db = fixture(t);
@@ -185,7 +221,10 @@ test('party, owner, employee, manual and transfer sources use movement provenanc
 
 test('financial movement source values are opt-in and unknown source names are rejected', () => {
   assert.equal(reportParams([]).movementSources, undefined);
+  assert.deepEqual(reportParams([NO_FINANCIAL_MOVEMENT_SOURCES]).movementSources, []);
   assert.deepEqual(reportParams(['sale', 'purchase', 'sale']).movementSources, ['sale', 'purchase']);
+  assert.throws(() => reportParams([NO_FINANCIAL_MOVEMENT_SOURCES, 'sale']), /مصدر الحركة المالية غير صالح/);
+  assert.throws(() => reportParams(['']), /مصدر الحركة المالية غير صالح/);
   assert.throws(() => reportParams(['sale', 'invalid-source']), /مصدر الحركة المالية غير صالح/);
 });
 

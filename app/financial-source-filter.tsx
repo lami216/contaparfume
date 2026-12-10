@@ -22,9 +22,10 @@ const sourceLabels = {
   other: "financialSources.other",
 } satisfies Record<FinancialMovementSource, MessageKey>;
 
-export function financialSourceText(sources: readonly string[]) {
+export function financialSourceText(sources?: readonly string[]) {
+  if (!sources || sources.length === FINANCIAL_MOVEMENT_SOURCES.length) return tr("financialSources.all");
   const labels = FINANCIAL_MOVEMENT_SOURCES.filter(source => sources.includes(source)).map(source => tr(sourceLabels[source]));
-  return labels.length ? labels.join(" · ") : tr("financialSources.all");
+  return labels.length ? labels.join(" · ") : tr("financialSources.none");
 }
 
 export default function FinancialSourceFilter({ value, onChange, disabled }: {
@@ -36,6 +37,7 @@ export default function FinancialSourceFilter({ value, onChange, disabled }: {
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
+  const allSelected = value.length === FINANCIAL_MOVEMENT_SOURCES.length;
   const selection = financialSourceText(value);
 
   useEffect(() => {
@@ -68,20 +70,20 @@ export default function FinancialSourceFilter({ value, onChange, disabled }: {
       aria-label={tr("financialSources.label")} aria-expanded={open}
       aria-controls={open ? panelId : undefined} title={selection}
       onClick={() => setOpen(previous => !previous)}>
-      <span>{value.length > 1 ? tr("financialSources.selected", { count: number(value.length) }) : selection}</span>
+      <span>{allSelected ? tr("financialSources.allShort") : value.length > 1 ? tr("financialSources.selected", { count: number(value.length) }) : selection}</span>
       <ChevronDown aria-hidden="true"/>
     </button>
     {open && <div id={panelId} className="combobox-popover financial-source-popover">
       <div className="financial-source-options" role="group" aria-label={tr("financialSources.label")}>
         {FINANCIAL_MOVEMENT_SOURCES.map(source => <label key={source}>
-          <input type="checkbox" checked={value.includes(source)} disabled={disabled}
+          <input type="checkbox" value={source} checked={value.includes(source)} disabled={disabled}
             onChange={event => toggle(source, event.currentTarget.checked)}/>
           {tr(sourceLabels[source])}
         </label>)}
       </div>
-      <button type="button" className="soft financial-source-reset" disabled={disabled || !value.length}
-        onClick={() => { onChange([]); setOpen(false); trigger.current?.focus(); }}>
-        {tr("financialSources.all")}
+      <button type="button" className="soft financial-source-reset" disabled={disabled}
+        onClick={() => onChange(allSelected ? [] : [...FINANCIAL_MOVEMENT_SOURCES])}>
+        {tr(allSelected ? "financialSources.clear" : "تحديد الكل")}
       </button>
     </div>}
   </div>;
