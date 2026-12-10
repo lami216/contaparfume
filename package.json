@@ -75,6 +75,7 @@
   },
   "build": {
     "afterPack": "scripts/electron-after-pack.cjs",
+    "publish": null,
     "appId": "mr.alkarna.perfume.desktop",
     "productName": "الكرنة للعطور",
     "asar": {
