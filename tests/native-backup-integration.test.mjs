@@ -25,7 +25,7 @@ test('main/renderer/package integrate the native service with no custom picker o
   assert.match(main, /saveBackup:.*nativeBackup.save/);
   assert.match(main, /await nativeBackup\?\.waitForIdle\(\)/);
   assert.match(preload, /exposeInMainWorld\('alkarnaBackup'/);
-  assert.ok(JSON.parse(pkg).build.files.includes('desktop/native-backup.cjs'));
+  assert.ok(JSON.parse(pkg).build.fileOptions.files.includes('desktop/native-backup.cjs'));
   for (const name of ['desktop/backup-picker.cjs','desktop/backup-picker.html','desktop/backup-store.cjs']) {
     await assert.rejects(access(new URL('../' + name, import.meta.url)), { code: 'ENOENT' });
   }
