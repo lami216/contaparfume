@@ -43,7 +43,7 @@
     "@types/sql.js": "^1.4.9",
     "concurrently": "^9.2.0",
     "electron": "44.9.1",
-    "electron-builder": "26.16.1",
+    "electron-builder": "27.0.0-alpha.17",
     "eslint": "9.39.4",
     "eslint-config-next": "16.4.6",
     "png-to-ico": "^3.0.1",
@@ -69,25 +69,19 @@
     "node-gyp": {
       "tar": "8.0.4",
       "undici": "6.29.1"
-    }
+    },
+    "glob": "14.0.6",
+    "cross-spawn": "7.1.1"
   },
   "build": {
     "afterPack": "scripts/electron-after-pack.cjs",
     "appId": "mr.alkarna.perfume.desktop",
     "productName": "الكرنة للعطور",
-    "asar": true,
-    "asarUnpack": [
-      "**/*.node"
-    ],
-    "files": [
-      "desktop/main.cjs",
-      "desktop/close-flow.cjs",
-      "desktop/native-backup.cjs",
-      "desktop/backup-file.cjs",
-      "desktop/backup-writer.cjs",
-      "desktop/backup-write-worker.cjs",
-      "desktop/preload.cjs"
-    ],
+    "asar": {
+      "unpack": [
+        "**/*.node"
+      ]
+    },
     "directories": {
       "app": "desktop-dist/shell",
       "output": "dist"
@@ -114,7 +108,20 @@
       "uninstallDisplayName": "الكرنة للعطور",
       "guid": "f49df4d4-747b-4ed4-b7d4-3cb1635b6485"
     },
-    "npmRebuild": false,
-    "executableName": "AlKarnaPerfume"
+    "executableName": "AlKarnaPerfume",
+    "fileOptions": {
+      "files": [
+        "desktop/main.cjs",
+        "desktop/close-flow.cjs",
+        "desktop/native-backup.cjs",
+        "desktop/backup-file.cjs",
+        "desktop/backup-writer.cjs",
+        "desktop/backup-write-worker.cjs",
+        "desktop/preload.cjs"
+      ]
+    },
+    "nativeModules": {
+      "npmRebuild": false
+    }
   }
 }
