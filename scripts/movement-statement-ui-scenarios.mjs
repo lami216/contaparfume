@@ -218,21 +218,60 @@ export async function runMovementStatementScenarios({ cdp, command, database, sc
     assert.equal(expenses.get(categorizedNumber), categoryName);
     assert.equal(expenses.get(uncategorizedNumber), '—');
 
+    const expectDebtParties = expected => until(async () => {
+      const ready = await evaluate('!document.querySelector(".report-loading") && !document.querySelector(".report-print-button")?.disabled');
+      return ready && JSON.stringify((await visibleRows()).map(row => row.party).sort()) === JSON.stringify([...expected].sort());
+    }, 'selected credit parties ' + expected.join(', '));
+    const directionField = financialToolbar + ' .financial-direction-select';
+    const sourceTrigger = sourceFilter + ' .combobox-trigger';
+    const selectedSourceLabel = await evaluate('document.querySelector(' + JSON.stringify(sourceTrigger) + ').textContent.trim()');
     const debtRequestStart = cdp.network.length;
     await click(notesToggle);
-    await expectRows([saleNumber, purchaseNumber]);
+    await expectDebtParties([supplierName]);
+
+    const debtControls = await evaluate(`(()=>{
+      const source=document.querySelector(${JSON.stringify(sourceTrigger)});
+      const account=document.querySelector(".financial-report-toolbar .payment-account-select");
+      const direction=document.querySelector(${JSON.stringify(directionField)});
+      return {
+        active:document.querySelector(".financial-notes-toggle").getAttribute("aria-pressed"),
+        sourceVisible:source.getBoundingClientRect().width>0,sourceDisabled:source.disabled,sourceLabel:source.textContent.trim(),sourceCursor:getComputedStyle(source).cursor,
+        accountVisible:account.getBoundingClientRect().width>0,accountDisabled:account.disabled,accountValue:account.value,accountCursor:getComputedStyle(account).cursor,
+        directionVisible:direction.getBoundingClientRect().width>0,directionDisabled:direction.disabled,directionValue:direction.value,
+        headings:Array.from(document.querySelectorAll(".report-table-financial th"),e=>e.textContent.trim())
+      };
+    })()`);
+    assert.equal(debtControls.active, 'true');
+    assert(debtControls.sourceVisible && debtControls.sourceDisabled, 'Sources remain visible and unavailable');
+    assert(debtControls.accountVisible && debtControls.accountDisabled, 'The account remains visible and unavailable');
+    assert.equal(debtControls.sourceCursor, 'not-allowed');
+    assert.equal(debtControls.accountCursor, 'not-allowed');
+    assert.equal(debtControls.sourceLabel, selectedSourceLabel);
+    assert.equal(debtControls.accountValue, accountId);
+    assert(debtControls.directionVisible && !debtControls.directionDisabled, 'Direction remains visible and usable');
+    assert.equal(debtControls.directionValue, 'out');
+    assert(debtControls.headings.includes('دين البيع') && debtControls.headings.includes('دين الشراء'));
+    assert(!debtControls.headings.includes('وسيلة الدفع'));
+
+    await fill(directionField, 'in');
+    await expectDebtParties([partyName]);
+    await exportExcel('.report-print-button', 'دين البيع');
+    const debtExport = spreadsheetText((await evaluate('window.__statementExports.at(-1)')).bytes);
+    assert(debtExport.includes(partyName) && !debtExport.includes(supplierName), 'Excel contains only the selected credit direction');
+    assert(!debtExport.includes(categoryName) && !debtExport.includes('وسيلة الدفع'));
+
+    await fill(directionField, '');
+    await expectDebtParties([partyName, supplierName]);
     const debtRequests = cdp.network.slice(debtRequestStart)
       .filter(item => typeof item.url === 'string' && item.url.includes('/api/reports?'))
       .map(item => new URL(item.url).searchParams)
       .filter(query => query.get('movementMode') === 'notes');
-    assert(debtRequests.length > 0, 'The real report requests debt mode');
-    assert(debtRequests.every(query => ['direction', 'movementSource', 'paymentAccountId'].every(key => !query.has(key))),
-      'Hidden cash filters never constrain the debt query');
-    const debtControls = await evaluate('({active:document.querySelector(".financial-notes-toggle").getAttribute("aria-pressed"),cash:!!document.querySelector(".financial-report-toolbar .report-filters"),headings:Array.from(document.querySelectorAll(".report-table-financial th"),e=>e.textContent.trim())})');
-    assert.equal(debtControls.active, 'true');
-    assert.equal(debtControls.cash, false);
-    assert(debtControls.headings.includes('دين البيع') && debtControls.headings.includes('دين الشراء'));
-    assert(!debtControls.headings.includes('وسيلة الدفع'));
+    assert(debtRequests.some(query => query.get('direction') === 'out'));
+    assert(debtRequests.some(query => query.get('direction') === 'in' && query.get('unpaged') === 'true'));
+    assert(debtRequests.some(query => !query.has('direction')));
+    assert(debtRequests.every(query => !query.has('movementSource') && !query.has('paymentAccountId')),
+      'The unavailable filters do not constrain the debt query');
+
     const debts = new Map((await visibleRows()).map(row => [row.party, row]));
     assert.equal(debts.get(partyName).documentNumber, saleNumber);
     assert.equal(debts.get(supplierName).documentNumber, purchaseNumber);
@@ -251,11 +290,9 @@ export async function runMovementStatementScenarios({ cdp, command, database, sc
       assert.equal(parseMoney(footer.get(label)), Math.round(amount * 100) / 100, label);
     }
 
-    await exportExcel('.report-print-button', 'دين البيع');
-    const debtExport = spreadsheetText((await evaluate('window.__statementExports.at(-1)')).bytes);
-    assert(debtExport.includes(partyName) && debtExport.includes(supplierName));
-    assert(!debtExport.includes(categoryName) && !debtExport.includes('وسيلة الدفع'));
-    await screenshot('financial-notes-only-ar-480', 480);
+    await screenshot('financial-notes-disabled-filters-ar-480', 480);
+    await fill(directionField, 'out');
+    await expectDebtParties([supplierName]);
     await click(notesToggle);
     await expectRows([categorizedNumber, uncategorizedNumber]);
     const retained = await evaluate('({account:document.querySelector(".financial-report-toolbar .payment-account-select").value,direction:document.querySelector(".financial-report-toolbar .financial-direction-select").value})');
@@ -265,7 +302,8 @@ export async function runMovementStatementScenarios({ cdp, command, database, sc
     await click(sourceFilter + ' .combobox-trigger');
 
     await click(notesToggle);
-    await expectRows([saleNumber, purchaseNumber]);
+    await fill(directionField, 'in');
+    await expectDebtParties([partyName]);
     await evaluate(`(()=>{
       const row=Array.from(document.querySelectorAll(".report-table-financial tbody tr")).find(row=>
         row.querySelector("[data-column=documentNumber]")?.textContent.trim()===${JSON.stringify(saleNumber)}&&
@@ -288,7 +326,7 @@ export async function runMovementStatementScenarios({ cdp, command, database, sc
     assert.equal(await bank(), 0);
     assert.equal((await database.collection('parties').findOne({ id: partyId })).receivable, 0);
     assert.equal((await database.collection('parties').findOne({ id: supplierId })).payable, 0);
-    checkpoints.push('Financial movement rows show actual expense category names and an uncategorized dash. Notes show period credit sales and purchases plus current debt after settlements, hide cash filters, export and open original invoices, and restore the cash scope after switching back');
+    checkpoints.push('Financial movement rows show actual expense category names and an uncategorized dash. Notes keep sources and accounts visible but disabled, filter credit sales and purchases by direction through report and Excel, open original invoices, and restore the cash scope after switching back');
     return { checkpoints, layouts, exports, accountId, partyId, employeeId, finalCash: await bank(), savedNoteDocumentUnchangedOnRead: true, stocksAndCommerceUnchanged: true };
   } finally {
     await evaluate('(()=>{window.alkarnaPrinting=window.__statementPreviousPrinting;delete window.__statementPreviousPrinting;delete window.__statementExports;delete window.__smokeNotesReadMode})()');

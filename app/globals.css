@@ -2683,6 +2683,25 @@ textarea:focus { outline:3px solid rgba(11,109,103,.17); outline-offset:1px; bor
   font-size: 13px;
   text-overflow: ellipsis;
 }
+.financial-report-toolbar .payment-account-select:disabled,
+.financial-report-toolbar .financial-source-filter .combobox-trigger:disabled {
+  color: #687385;
+  border-color: #aeb5bf;
+  background: #f3f4f6;
+  opacity: .7;
+  cursor: not-allowed;
+}
+.financial-report-toolbar .payment-account-select:disabled {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23687385' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m5 5 14 14'/%3E%3C/svg%3E");
+  background-position: right 8px center;
+  background-size: 14px;
+  background-repeat: no-repeat;
+  padding-inline-end: 28px;
+}
+.financial-report-toolbar .payment-account-select:disabled:dir(rtl) {
+  background-position: left 8px center;
+}
 .financial-report-toolbar .financial-source-filter .combobox-trigger span {
   overflow: hidden;
   text-overflow: ellipsis;

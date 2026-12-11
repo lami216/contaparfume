@@ -410,10 +410,9 @@ test('financial notes show credit invoices and actual outstanding party balances
   await command({ type: 'party-cash.post', partyId: 'customer', direction: 'receive', amount: 125, paymentMethod: 'cash' });
   await command({ type: 'party-cash.post', partyId: 'supplier', direction: 'pay', amount: 80, paymentMethod: 'cash' });
 
-  const parsed = reportParams(['none'], { movementMode: 'notes', paymentAccountId: 'bank', direction: 'out', movementType: 'expense' });
+  const parsed = reportParams(['none'], { movementMode: 'notes', paymentAccountId: 'bank', movementType: 'expense' });
   assert.equal(parsed.movementSources, undefined);
   assert.equal(parsed.paymentAccountId, undefined);
-  assert.equal(parsed.direction, undefined);
   assert.equal(parsed.movementType, undefined);
   const report = await buildReport(db, parsed);
   assert.deepEqual(report.summary, { periodReceivable: 300, periodPayable: 500, receivable: 175, payable: 420 });
@@ -421,6 +420,14 @@ test('financial notes show credit invoices and actual outstanding party balances
   assert.deepEqual(report.rows.map(row => [row.businessDate, row.paymentMethod]), [['2026-11-02', undefined], ['2026-11-02', undefined]]);
   const saleRow = report.rows.find(row => row.id === sale);
   assert.deepEqual([saleRow.documentId, saleRow.party, saleRow.incoming, saleRow.outgoing], [sale, 'Customer', 300, 0]);
+
+
+  const incoming = await totals({ direction: 'in' });
+  assert.deepEqual(ids(incoming), [sale]);
+  assert.deepEqual(incoming.summary, { periodReceivable: 300, periodPayable: 0, receivable: 175, payable: 420 });
+  const outgoing = await totals({ direction: 'out', unpaged: true });
+  assert.deepEqual(ids(outgoing), [purchase]);
+  assert.deepEqual(outgoing.summary, { periodReceivable: 0, periodPayable: 500, receivable: 175, payable: 420 });
 
   const voidedSale = await command({ ...form, type: 'sale.post', partyId: 'customer', paymentMethod: 'note',
     lines: [{ productId: 'item', quantity: 1, piecePrice: 100 }] });

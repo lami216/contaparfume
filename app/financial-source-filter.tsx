@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown } from "lucide-react";
+import { Ban, ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { number } from "./domain";
 import { tr, type MessageKey } from "./i18n/messages";
@@ -71,7 +71,7 @@ export default function FinancialSourceFilter({ value, onChange, disabled }: {
       aria-controls={open ? panelId : undefined} title={selection}
       onClick={() => setOpen(previous => !previous)}>
       <span>{allSelected ? tr("financialSources.allShort") : value.length > 1 ? tr("financialSources.selected", { count: number(value.length) }) : selection}</span>
-      <ChevronDown aria-hidden="true"/>
+      {disabled ? <Ban aria-hidden="true"/> : <ChevronDown aria-hidden="true"/>}
     </button>
     {open && <div id={panelId} className="combobox-popover financial-source-popover">
       <div className="financial-source-options" role="group" aria-label={tr("financialSources.label")}>
