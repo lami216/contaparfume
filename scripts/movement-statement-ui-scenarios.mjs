@@ -161,8 +161,136 @@ export async function runMovementStatementScenarios({ cdp, command, database, sc
     assert.deepEqual((await rows('paymentAccounts')).filter(row => row.id !== accountId), otherAccounts);
     const finalParties = await rows('parties'); for (const before of partiesBefore) { const after = finalParties.find(row => row.id === before.id); if (before.id !== partyId) assert.deepEqual(after, before); else { assert.equal(after.receivable, before.receivable); assert.equal(after.payable, before.payable); } }
     assert.equal(await database.collection('documents').countDocuments({ employeeId, kind: 'employee-accrual' }), 0);
+    const notesToggle = '.financial-notes-toggle';
+    const notesTable = '.report-table-financial';
+    const debtDay = '2026-05-19';
+    const supplierName = 'مورد الملاحظات التجريبي';
+    const supplierId = await command({ type: 'party.create', partyType: 'supplier', name: supplierName });
+    const warehouse = await database.collection('warehouses').findOne({ isSalesDefault: true, isArchived: { $ne: true } });
+    assert(warehouse, 'A sales warehouse is available in the disposable shop');
+    const warehouseId = String(warehouse.id ?? warehouse._id);
+    const productName = 'سلعة الملاحظات التجريبية';
+    const productId = await command({ type: 'product.create', name: productName,
+      piecePrice: 73, pieceCost: 20, openingStock: 2, openingWarehouseId: warehouseId });
+    const saleId = await command({ type: 'sale.post', warehouseId, partyId, paymentMethod: 'note',
+      businessDate: debtDay, lines: [{ productId, quantity: 1, piecePrice: 73 }] });
+    const purchaseId = await command({ type: 'purchase.post', warehouseId, partyId: supplierId, paymentMethod: 'note',
+      businessDate: debtDay, lines: [{ productId, quantity: 1, unitPrice: 42 }] });
+    const receiptId = await command({ type: 'party-cash.post', partyId, direction: 'receive',
+      amount: 13, paymentMethod: accountId, businessDate: debtDay, note: 'تسديد جزئي لدين البيع' });
+    const paidId = await command({ type: 'party-cash.post', partyId: supplierId, direction: 'pay',
+      amount: 7, paymentMethod: accountId, businessDate: debtDay, note: 'تسديد جزئي لدين الشراء' });
+    const categoryName = 'فئة المصروف في الحركة المالية';
+    const expenseCategoryId = await command({ type: 'expense-category.create', name: categoryName, kind: 'nonrecurring' });
+    const expense = { type: 'expense.post', amount: 2, paymentMethod: accountId, occurredAt: debtDay };
+    const expenseIds = [
+      await command({ ...expense, title: 'مصروف مصنف في الحركة المالية', expenseCategoryId }),
+      await command({ ...expense, title: 'مصروف بلا فئة في الحركة المالية' }),
+    ];
+    const [sale, purchase, categorized, uncategorized] = await Promise.all([saleId, purchaseId, ...expenseIds].map(doc));
+    const [saleNumber, purchaseNumber, categorizedNumber, uncategorizedNumber] =
+      [sale, purchase, categorized, uncategorized].map(document => displayDocumentNumber(document));
+    assert.equal(await database.collection('financialMovements').countDocuments({ documentId: { $in: [saleId, purchaseId] } }), 0);
+    assert.equal((await database.collection('parties').findOne({ id: partyId })).receivable, 60);
+    assert.equal((await database.collection('parties').findOne({ id: supplierId })).payable, 35);
+    const settlementSnapshot = await Promise.all(['documents', 'financialMovements', 'paymentAccounts', 'parties'].map(rows));
+
+    await view('financial-report', notesTable);
+    assert.equal(await evaluate('document.querySelector(".financial-notes-toggle").getAttribute("aria-pressed")'), 'false');
+    const date = index => financialToolbar + ' .compact-date-range label:nth-child(' + index + ') input';
+    await fill(date(1), debtDay);
+    await fill(date(2), debtDay);
+    await click(financialToolbar + ' .date-apply');
+    await fill(financialToolbar + ' .payment-account-select', accountId);
+    await fill(financialToolbar + ' .financial-direction-select', 'out');
+    await click(sourceFilter + ' .combobox-trigger');
+    await click(toggleAll);
+    await click(sourceFilter + ' input[value="expense"]');
+    await click(sourceFilter + ' .combobox-trigger');
+
+    const visibleRows = () => evaluate('Array.from(document.querySelectorAll(".report-table-financial tbody tr")).map(row=>Object.fromEntries(Array.from(row.querySelectorAll("[data-column]"),cell=>[cell.dataset.column,cell.textContent.trim()])))');
+    const expectRows = expected => until(async () => {
+      const ready = await evaluate('!document.querySelector(".report-loading") && !document.querySelector(".report-print-button")?.disabled');
+      return ready && JSON.stringify((await visibleRows()).map(row => row.documentNumber).sort()) === JSON.stringify([...expected].sort());
+    }, 'selected report documents ' + expected.join(', '));
+    await expectRows([categorizedNumber, uncategorizedNumber]);
+    const expenses = new Map((await visibleRows()).map(row => [row.documentNumber, row.party]));
+    assert.equal(expenses.get(categorizedNumber), categoryName);
+    assert.equal(expenses.get(uncategorizedNumber), '—');
+
+    const debtRequestStart = cdp.network.length;
+    await click(notesToggle);
+    await expectRows([saleNumber, purchaseNumber]);
+    const debtRequests = cdp.network.slice(debtRequestStart)
+      .filter(item => typeof item.url === 'string' && item.url.includes('/api/reports?'))
+      .map(item => new URL(item.url).searchParams)
+      .filter(query => query.get('movementMode') === 'notes');
+    assert(debtRequests.length > 0, 'The real report requests debt mode');
+    assert(debtRequests.every(query => ['direction', 'movementSource', 'paymentAccountId'].every(key => !query.has(key))),
+      'Hidden cash filters never constrain the debt query');
+    const debtControls = await evaluate('({active:document.querySelector(".financial-notes-toggle").getAttribute("aria-pressed"),cash:!!document.querySelector(".financial-report-toolbar .report-filters"),headings:Array.from(document.querySelectorAll(".report-table-financial th"),e=>e.textContent.trim())})');
+    assert.equal(debtControls.active, 'true');
+    assert.equal(debtControls.cash, false);
+    assert(debtControls.headings.includes('دين البيع') && debtControls.headings.includes('دين الشراء'));
+    assert(!debtControls.headings.includes('وسيلة الدفع'));
+    const debts = new Map((await visibleRows()).map(row => [row.party, row]));
+    assert.equal(debts.get(partyName).documentNumber, saleNumber);
+    assert.equal(debts.get(supplierName).documentNumber, purchaseNumber);
+    const parseMoney = text => Number(String(text).replace(/[^\d,.-]/g, '').replaceAll(',', '.'));
+    assert.equal(parseMoney(debts.get(partyName).incoming), 73);
+    assert.equal(parseMoney(debts.get(supplierName).outgoing), 42);
+
+    const current = (await rows('parties')).reduce(([receive, pay], party) => {
+      if (party.isArchived === true) return [receive, pay];
+      const net = Number(party.receivable ?? 0) - Number(party.payable ?? 0);
+      return [receive + Math.max(net, 0), pay + Math.max(-net, 0)];
+    }, [0, 0]);
+    const footer = new Map(await evaluate('Array.from(document.querySelectorAll(".reports-workspace .report-kpis .report-kpi"),e=>[e.querySelector("small")?.textContent.trim(),e.querySelector(".report-kpi-value").textContent.trim()])'));
+    assert.deepEqual([...footer.keys()].sort(), ['مستحق لنا حاليًا', 'مستحق علينا حاليًا', 'ديون بيع الفترة', 'ديون شراء الفترة'].sort());
+    for (const [label, amount] of [['مستحق لنا حاليًا', current[0]], ['مستحق علينا حاليًا', current[1]], ['ديون بيع الفترة', 73], ['ديون شراء الفترة', 42]]) {
+      assert.equal(parseMoney(footer.get(label)), Math.round(amount * 100) / 100, label);
+    }
+
+    await exportExcel('.report-print-button', 'دين البيع');
+    const debtExport = spreadsheetText((await evaluate('window.__statementExports.at(-1)')).bytes);
+    assert(debtExport.includes(partyName) && debtExport.includes(supplierName));
+    assert(!debtExport.includes(categoryName) && !debtExport.includes('وسيلة الدفع'));
+    await screenshot('financial-notes-only-ar-480', 480);
+    await click(notesToggle);
+    await expectRows([categorizedNumber, uncategorizedNumber]);
+    const retained = await evaluate('({account:document.querySelector(".financial-report-toolbar .payment-account-select").value,direction:document.querySelector(".financial-report-toolbar .financial-direction-select").value})');
+    assert.deepEqual(retained, { account: accountId, direction: 'out' });
+    await click(sourceFilter + ' .combobox-trigger');
+    assert.deepEqual((await options()).filter(([, checked]) => checked).map(([value]) => value), ['expense']);
+    await click(sourceFilter + ' .combobox-trigger');
+
+    await click(notesToggle);
+    await expectRows([saleNumber, purchaseNumber]);
+    await evaluate(`(()=>{
+      const row=Array.from(document.querySelectorAll(".report-table-financial tbody tr")).find(row=>
+        row.querySelector("[data-column=documentNumber]")?.textContent.trim()===${JSON.stringify(saleNumber)}&&
+        row.querySelector("[data-column=party]")?.textContent.trim()===${JSON.stringify(partyName)});
+      if(!row)throw Error("Missing credit invoice row");
+      window.__smokeNotesReadMode=true;
+      row.click();
+    })()`);
+    await until(() => evaluate('document.querySelector(".official-document-scroll .official-record-sheet")?.textContent.includes(' + JSON.stringify(productName) + ')'), 'actual original notes invoice');
+    assert.equal(await evaluate('window.__openedPayrollDocument'), saleId);
+    await click('.official-document-toolbar button.back');
+    await until(() => evaluate('!document.querySelector(".official-document-layout")'), 'notes invoice preview closed');
+    assert.deepEqual(await Promise.all(['documents', 'financialMovements', 'paymentAccounts', 'parties'].map(rows)), settlementSnapshot,
+      'Switching, exporting, and previewing the report are read-only');
+    for (const documentId of expenseIds) await command({ type: 'expense.void', documentId });
+    await command({ type: 'party-cash.void', documentId: paidId });
+    await command({ type: 'party-cash.void', documentId: receiptId });
+    await command({ type: 'sale.void', documentId: saleId });
+    await command({ type: 'purchase.void', documentId: purchaseId });
+    assert.equal(await bank(), 0);
+    assert.equal((await database.collection('parties').findOne({ id: partyId })).receivable, 0);
+    assert.equal((await database.collection('parties').findOne({ id: supplierId })).payable, 0);
+    checkpoints.push('Financial movement rows show actual expense category names and an uncategorized dash. Notes show period credit sales and purchases plus current debt after settlements, hide cash filters, export and open original invoices, and restore the cash scope after switching back');
     return { checkpoints, layouts, exports, accountId, partyId, employeeId, finalCash: await bank(), savedNoteDocumentUnchangedOnRead: true, stocksAndCommerceUnchanged: true };
   } finally {
-    await evaluate('(()=>{window.alkarnaPrinting=window.__statementPreviousPrinting;delete window.__statementPreviousPrinting;delete window.__statementExports})()');
+    await evaluate('(()=>{window.alkarnaPrinting=window.__statementPreviousPrinting;delete window.__statementPreviousPrinting;delete window.__statementExports;delete window.__smokeNotesReadMode})()');
   }
 }

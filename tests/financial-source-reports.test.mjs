@@ -3,6 +3,7 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 import { SqliteDatabase, ensureDatabaseSchema } from '../lib/sqlite.ts';
 import { buildReport, parseReportFilters } from '../lib/reports.ts';
+import { execute } from '../app/api/command/route.ts';
 import { filterFinancialMovements, filterTransfers } from '../app/bank-filters.ts';
 import { FINANCIAL_MOVEMENT_SOURCES, NO_FINANCIAL_MOVEMENT_SOURCES } from '../app/report-types.ts';
 
@@ -33,6 +34,35 @@ function movement(id, type, direction, amount, time, extra = {}) {
 
 const ids = report => report.rows.map(row => row.id);
 const totals = report => [report.summary.incoming, report.summary.outgoing, report.summary.net, report.meta.totalRows];
+
+test('financial expense rows show the category as the party, with historical and empty fallbacks', async t => {
+  withTimezone(t, 'UTC');
+  const db = fixture(t);
+  await db.collection('expenseCategories').insertMany([
+    { id: 'utilities', name: 'Electricity' },
+    { id: 21, name: 'Archived supplies', isArchived: true },
+  ]);
+  await db.collection('documents').insertMany([
+    { id: 'utilities-expense', kind: 'expense', expenseCategoryId: 'utilities', expenseCategoryName: 'Old category label' },
+    { id: 'supplies-expense', kind: 'expense', expenseCategoryId: '21' },
+    { id: 'imported-expense', kind: 'expense', expenseCategoryName: 'Imported category' },
+    { id: 'uncategorized-expense', kind: 'expense', expenseCategoryId: null },
+  ]);
+  await db.collection('financialMovements').insertMany([
+    movement('utilities-expense', 'expense', 'out', 25, '09:00'),
+    movement('supplies-expense', 'expense', 'out', 10, '10:00'),
+    movement('imported-expense', 'expense', 'out', 15, '11:00'),
+    movement('uncategorized-expense', 'expense', 'out', 5, '12:00', { partyName: 'Old payee' }),
+    movement('sale', 'sale', 'in', 60, '13:00', { partyName: 'Customer' }),
+  ]);
+
+  const expenses = await buildReport(db, reportParams(['expense'], { unpaged: true }));
+  assert.deepEqual(expenses.rows.map(row => row.party), ['', 'Imported category', 'Archived supplies', 'Electricity']);
+  assert.deepEqual(totals(expenses), [0, 55, -55, 4]);
+  const all = await buildReport(db, reportParams([]));
+  assert.equal(all.rows[0].party, 'Customer');
+});
+
 function withTimezone(t, timezone) {
   const previous = process.env.TZ;
   process.env.TZ = timezone;
@@ -351,4 +381,77 @@ test('native legacy backup restore retains sales for the selected bank and old s
     assert.deepEqual(ids(modernSupplier), ['modern-supplier-purchase']);
     assert.deepEqual([modernSupplier.summary.closingBalance, modernSupplier.summary.paidTotal], [-20, 0]);
   });
+});
+
+test('financial notes show credit invoices and actual outstanding party balances after payments', async t => {
+  withTimezone(t, 'UTC');
+  const db = fixture(t);
+  const command = body => db.transaction(session => execute(db, session, body));
+  await db.collection('warehouses').insertOne({ _id: 'shop', name: 'Shop', isSalesDefault: true });
+  await db.collection('products').insertOne({ id: 'item', name: 'Product', sku: 'PRODUCT', pieceCost: 50, piecePrice: 100, stocks: {} });
+  await db.collection('parties').insertMany([
+    { id: 'customer', name: 'Customer', partyType: 'customer', receivable: 0, payable: 0 },
+    { id: 'supplier', name: 'Supplier', partyType: 'supplier', receivable: 0, payable: 0 },
+  ]);
+  await db.collection('paymentAccounts').updateOne({ code: 'cash' }, { $set: { isActive: true, balance: 1000 } });
+
+  const totals = async options => {
+    const filters = reportParams([], { movementMode: 'notes', ...options });
+    return buildReport(db, filters);
+  };
+  const form = { warehouseId: 'shop', businessDate: '2026-11-02' };
+  const purchase = await command({ ...form, type: 'purchase.post', partyId: 'supplier', paymentMethod: 'note',
+    lines: [{ productId: 'item', quantity: 10, unitPrice: 50 }] });
+  const sale = await command({ ...form, type: 'sale.post', partyId: 'customer', paymentMethod: 'note',
+    lines: [{ productId: 'item', quantity: 3, piecePrice: 100 }] });
+  const cashSale = await command({ ...form, type: 'sale.post', paymentMethod: 'cash',
+    lines: [{ productId: 'item', quantity: 1, piecePrice: 95 }] });
+  await db.collection('documents').updateOne({ id: cashSale }, { $set: { note: 'A cash invoice can have a text note' } });
+  await command({ type: 'party-cash.post', partyId: 'customer', direction: 'receive', amount: 125, paymentMethod: 'cash' });
+  await command({ type: 'party-cash.post', partyId: 'supplier', direction: 'pay', amount: 80, paymentMethod: 'cash' });
+
+  const parsed = reportParams(['none'], { movementMode: 'notes', paymentAccountId: 'bank', direction: 'out', movementType: 'expense' });
+  assert.equal(parsed.movementSources, undefined);
+  assert.equal(parsed.paymentAccountId, undefined);
+  assert.equal(parsed.direction, undefined);
+  assert.equal(parsed.movementType, undefined);
+  const report = await buildReport(db, parsed);
+  assert.deepEqual(report.summary, { periodReceivable: 300, periodPayable: 500, receivable: 175, payable: 420 });
+  assert.deepEqual(new Set(ids(report)), new Set([sale, purchase]));
+  assert.deepEqual(report.rows.map(row => [row.businessDate, row.paymentMethod]), [['2026-11-02', undefined], ['2026-11-02', undefined]]);
+  const saleRow = report.rows.find(row => row.id === sale);
+  assert.deepEqual([saleRow.documentId, saleRow.party, saleRow.incoming, saleRow.outgoing], [sale, 'Customer', 300, 0]);
+
+  const voidedSale = await command({ ...form, type: 'sale.post', partyId: 'customer', paymentMethod: 'note',
+    lines: [{ productId: 'item', quantity: 1, piecePrice: 100 }] });
+  await command({ type: 'sale.void', documentId: voidedSale });
+  assert.deepEqual(await totals(), report);
+  const wrongDay = await totals({ from: '2026-11-01', to: '2026-11-01' });
+  assert.deepEqual(wrongDay.rows, []);
+  assert.deepEqual(wrongDay.summary, { periodReceivable: 0, periodPayable: 0, receivable: 175, payable: 420 });
+  const normal = await buildReport(db, reportParams([], { allTime: true }));
+  assert.ok(ids(normal).length >= 3);
+  assert.ok(normal.rows.every(row => row.documentId !== sale && row.documentId !== purchase));
+});
+
+test('financial notes handle legacy partial invoices and include full totals before paging and export', async t => {
+  withTimezone(t, 'UTC');
+  const db = fixture(t);
+  const occurredAt = '2026-11-02T14:00:00.000Z';
+  await db.collection('parties').insertOne({ id: 'legacy-trader', name: 'Trader', partyType: 'trader', receivable: 0, payable: 10 });
+  await db.collection('documents').insertMany([
+    { id: 'legacy-sale', number: '10', kind: 'decant-sale', status: 'posted', occurredAt, dueTotal: 30, total: 60, paidTotal: 30, paymentMethod: 'cash', partyId: 'legacy-trader', note: '  Partial legacy sale  ' },
+    { id: 'legacy-purchase', number: '11', kind: 'decant-purchase', status: 'posted', occurredAt, dueTotal: 40, total: 40, paymentMethod: 'note', partyId: 'legacy-trader' },
+    { id: 'legacy-void', kind: 'sale', status: 'voided', occurredAt, dueTotal: 100, paymentMethod: 'note', partyId: 'legacy-trader' },
+    { id: 'opening', kind: 'party-opening', status: 'posted', occurredAt, dueTotal: 20, partyId: 'legacy-trader' },
+  ]);
+  const options = { movementMode: 'notes', sortKey: 'outgoing', sortDirection: 'desc', pageSize: 1 };
+  const report = await buildReport(db, reportParams([], options));
+  const exported = await buildReport(db, reportParams([], { ...options, unpaged: true }));
+  assert.deepEqual(ids(report), ['legacy-purchase']);
+  assert.deepEqual(ids(exported), ['legacy-purchase', 'legacy-sale']);
+  assert.equal(exported.rows[1].description, 'Partial legacy sale');
+  assert.equal(report.meta.totalRows, 2);
+  assert.deepEqual(report.summary, { periodReceivable: 30, periodPayable: 40, receivable: 0, payable: 10 });
+  assert.deepEqual(exported.summary, report.summary);
 });

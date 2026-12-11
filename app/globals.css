@@ -2657,6 +2657,14 @@ textarea:focus { outline:3px solid rgba(11,109,103,.17); outline-offset:1px; bor
 .financial-report-toolbar > .compact-date-range {
   max-width: 100%;
 }
+.financial-report-toolbar > .financial-notes-toggle {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 4px 9px;
+  border-radius: 5px;
+  font-size: 13px;
+  white-space: nowrap;
+}
 .report-toolbar.financial-report-toolbar .report-filters {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, .85fr);

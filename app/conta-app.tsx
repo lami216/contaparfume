@@ -2053,8 +2053,16 @@ function Records({ data, openDoc }: { data: BootstrapData; openDoc: (id: string,
   return <section className="records-workspace"><FramedSection title={tr("بحث السجلات")} className="records-filters"><div className="filters"><div className="choice-row">{([["documents",tr("المستندات")],["stockMovements",tr("حركة المخزون")],["financialMovements",tr("الحركة المالية")]] as Array<[Resource,string]>).map(([id,label])=><button key={id} type="button" className="selection-option" aria-pressed={resource===id} onClick={()=>chooseResource(id)}>{label}</button>)}</div><select aria-label={tr("القسم")} value={scope} onChange={e=>{setScope(e.target.value);setKind("");setPage(1)}}><option value="">{tr("كل الأقسام")}</option><option value="perfume">{tr("التقسيمات")}</option></select>{resource==="documents"&&<><select aria-label={tr("الحالة")} value={status} onChange={e=>{setStatus(e.target.value);setPage(1)}}><option value="all">{tr("كل الحالات")}</option><option value="posted">{tr("pm.posted")}</option><option value="voided">{tr("pm.voided")}</option></select><CompactSearch value={q} onChange={value=>{setQ(value);setPage(1)}} placeholder={tr("رقم المستند أو الطرف")} /><select className="records-kind-filter" value={kind} onChange={e=>{setKind(e.target.value);setPage(1)}}><option value="">{tr("كل المعاملات")}</option>{Object.entries(visibleDocumentKindLabels).filter(([k])=>!["employee-accrual","employee-payment","employee-closure","employee-opening"].includes(k)||canUseCapability(data.principal,"employees.view")).map(([k,v])=><option key={k} value={k}>{tr(v)}</option>)}</select></>}<CompactDateRange from={from} to={to} allTime={allTime} onAllTime={()=>{setFrom("");setTo("");setQ("");setKind("");setAllTime(true);setPage(1)}} onFromChange={value=>{setFrom(value);setAllTime(false);setPage(1)}} onToChange={value=>{setTo(value);setAllTime(false);setPage(1)}} /></div></FramedSection>{failure&&<div className="error">{failure}</div>}{busy?<div className="report-loading">{tr("جاري تحميل السجلات…")}</div>:resource==="documents"?<><Recent title={tr("كل السجلات القابلة للتتبع")} docs={docs} openDoc={openDoc} parties={data.parties}/>{pagination}</>:resource==="stockMovements"?<><div className="erp-table-wrap"><table className="erp-table"><thead><tr><th>{tr("التاريخ")}</th><th>{tr("العملية")}</th><th>{tr("المنتج")}</th><th>{tr("المخزن")}</th><th>{tr("قبل")}</th><th>{tr("التغيير")}</th><th>{tr("وحدة الرصيد")}</th><th>{tr("بعد")}</th><th>{tr("المستند")}</th></tr></thead><tbody>{stockRows.map(row=><tr key={row.id} onClick={()=>row.documentId&&openDoc(row.documentId)}><td>{formatOperationDateTime(row)}</td><td>{(()=>{const presentation=stockMovementPresentationType(row.type,row.quantityDelta);return movementLabels[presentation]?tr(movementLabels[presentation]):presentation})()}</td><td title={row.productName}>{row.productName}</td><td>{row.warehouseName}</td><td className="num-cell">{number(row.balanceBefore)}</td><td className="num-cell">{number(row.quantityDelta)}</td><td>{tr(row.quantityUnit==="ml"?"مل":String(row.quantityUnit)==="portion"?"تقسيمة":"قطعة")}</td><td className="num-cell">{number(row.balanceAfter)}</td><td dir="ltr">{row.documentNumber}</td></tr>)}</tbody></table></div>{pagination}</>:<><div className="erp-table-wrap"><table className="erp-table"><thead><tr><th>{tr("التاريخ")}</th><th>{tr("النوع")}</th><th>{tr("الحساب")}</th><th>{tr("الطرف")}</th><th>{tr("الحركة")}</th><th>{tr("المبلغ")}</th><th>{tr("المستند")}</th></tr></thead><tbody>{financialRows.map(row=><tr key={row.id} onClick={()=>openFinancialRow(row)}><td>{formatOperationDateTime(row)}</td><td>{financialAuditLabel(row)}{row.note?.trim()&&<small className="record-movement-note" title={row.note.trim()}>{tr("ملاحظة")}: {row.note.trim()}</small>}</td><td>{accountName(row.paymentMethod)}</td><td>{financialMovementPartyName(row)}</td><td>{row.direction==="in"?tr("داخل"):tr("خارج")}</td><td className="num-cell">{money(row.amount)}</td><td dir="ltr">{row.documentNumber}</td></tr>)}</tbody></table></div>{pagination}</>}{financialDetail&&<FinancialOperationDetail detail={financialDetail} close={()=>setFinancialDetail(null)} branding={data.branding}/>}</section>;
 }
 const reportNames: Record<ReportType,string> = { overview:"التقرير الشامل",sales:"حركة المبيعات",purchases:"حركة المشتريات","product-sales":"حركة المنتجات",stock:"حركة المخزون",profit:"تحليل الأرباح",debts:"الحسابات والديون","party-ledger":"كشف حسابات الأطراف",financial:"الحركة المالية",expenses:"المصاريف" };
-const reportColumns = (type: ReportType, productId: string, groupBy: string): Array<[string,string,TableValueType]> =>
-  type === "sales" && groupBy === "product" ? [
+const reportColumns = (type: ReportType, productId: string, groupBy: string, financialNotes = false): Array<[string,string,TableValueType]> =>
+  type === "financial" && financialNotes ? [
+    ["occurredAt", tr("التاريخ"), "date"],
+    ["movementType", tr("نوع العملية"), "text"],
+    ["description", tr("البيان"), "text"],
+    ["incoming", tr("financialNotes.saleDebt"), "money"],
+    ["outgoing", tr("financialNotes.purchaseDebt"), "money"],
+    ["party", tr("الطرف"), "text"],
+    ["documentNumber", tr("المستند"), "text"],
+  ] : type === "sales" && groupBy === "product" ? [
     ["product", tr("اسم المنتج"), "text"],
     ["quantity", tr("الكمية المباعة"), "number"],
     ["revenue", tr("قيمة البيع"), "money"],
@@ -2089,12 +2097,13 @@ function Reports({ data, openDoc, openSource, type, sourceRequest, clearSourceRe
   const [completedSalesQuery, setCompletedSalesQuery] = useState("");
   const [completedLedgerQuery, setCompletedLedgerQuery] = useState("");
   const [movementSources, setMovementSources] = useState<FinancialMovementSource[]>(() => [...FINANCIAL_MOVEMENT_SOURCES]);
+  const [financialNotes, setFinancialNotes] = useState(false);
   const [financialDetail, setFinancialDetail] = useState<FinancialDetail | null>(null);
   const [completedFinancialQuery, setCompletedFinancialQuery] = useState("");
   const [printedFinancialQuery, setPrintedFinancialQuery] = useState("");
   const [printedSalesQuery, setPrintedSalesQuery] = useState("");
   const salesByProduct = type === "sales" && salesGroup === "product";
-  const reportTitle = salesByProduct ? tr("حركة المبيعات حسب المنتج") : tr(reportNames[type]);
+  const reportTitle = financialNotes ? tr("financialNotes.title") : salesByProduct ? tr("حركة المبيعات حسب المنتج") : tr(reportNames[type]);
   const [partyTypeFilter,setPartyTypeFilter]=useState<typeof reportAccountRoles[number]>("customer");
   const [expenseCategoryKindFilter, setExpenseCategoryKindFilter] = useState<ExpenseCategoryKind | "">("");
   const expenseKindLabel = expenseCategoryKindFilter ? tr(expenseCategoryKindLabel({ kind: expenseCategoryKindFilter })) : tr("كل أنواع الفئات");
@@ -2115,6 +2124,10 @@ function Reports({ data, openDoc, openSource, type, sourceRequest, clearSourceRe
     ? <span className="report-ledger-identity"><strong>{ledgerScopeName(report)}</strong><small>{ledgerLegend}</small></span>
     : null;
   const openReportRow = (row: ReportResponse["rows"][number]) => {
+    if (financialNotes) {
+      if (row.documentId) openDoc(row.documentId);
+      return;
+    }
     if (type === "financial") {
       const kind = financialMovementKind(row.movementType);
       const incoming = reportNumber(row.incoming);
@@ -2141,16 +2154,58 @@ function Reports({ data, openDoc, openSource, type, sourceRequest, clearSourceRe
       openSource({ kind: "employee", employeeId: String(row.employeeId??row.partyId??row.id) });
     } else if (row.partyId || type === "debts") openSource({ kind: "party", partyId: String(row.partyId??row.id) });
   };
-  const reportQuery=(period:CommittedPeriod,requestedPage:number,requestedSort:{key:string;direction:"asc"|"desc"}|null,requestedSalesGroup:ReportGroup=salesGroup)=>{const q=new URLSearchParams({type,page:String(requestedPage),pageSize:String(reportPageSize)});if(requestedSort){q.set("sortKey",requestedSort.key);q.set("sortDirection",requestedSort.direction)}if(type!=="debts")Object.entries(reportDateQuery(period===null,period?.from??"",period?.to??"")).forEach(([key,value])=>q.set(key,value));const add=(key:string,value:string)=>{if(value)q.set(key,value)};if(["sales","purchases","product-sales","profit","stock"].includes(type)){add("categoryId",categoryId);add("productId",productId)}if(type==="party-ledger"){add("partyId",partyId);add("partyType",partyTypeFilter)}if(["sales","purchases","financial","expenses"].includes(type))add("paymentAccountId",accountId);if(type==="expenses"){add("expenseCategoryId",expenseCategoryId);add("expenseCategoryKind",expenseCategoryKindFilter)}if(type==="profit")add("groupBy",groupBy);if(type==="sales")add("groupBy",requestedSalesGroup);if(type==="stock")add("movementType",movementType);
+  const reportQuery = (
+    period: CommittedPeriod,
+    requestedPage: number,
+    requestedSort: {key:string;direction:"asc"|"desc"} | null,
+    requestedSalesGroup: ReportGroup = salesGroup,
+    requestedFinancialNotes = financialNotes,
+  ) => {
+    const q = new URLSearchParams({type,page:String(requestedPage),pageSize:String(reportPageSize)});
+    const add = (key: string, value: string) => { if (value) q.set(key, value); };
+    if (requestedSort) {
+      q.set("sortKey",requestedSort.key);
+      q.set("sortDirection",requestedSort.direction);
+    }
+    if (type !== "debts") {
+      for (const [key, value] of Object.entries(reportDateQuery(period === null, period?.from ?? "", period?.to ?? ""))) q.set(key, value);
+    }
+    if (["sales", "purchases", "product-sales", "profit", "stock"].includes(type)) {
+      add("categoryId",categoryId);
+      add("productId", productId);
+    }
+    if (type === "party-ledger") {
+      add("partyId", partyId);
+      add("partyType", partyTypeFilter);
+    }
+    if (["sales", "purchases", "expenses"].includes(type)) add("paymentAccountId", accountId);
+    if (type === "expenses") {
+      add("expenseCategoryId", expenseCategoryId);
+      add("expenseCategoryKind", expenseCategoryKindFilter);
+    }
+    if (type === "profit") add("groupBy", groupBy);
+    if (type === "sales") add("groupBy", requestedSalesGroup);
+    if (type === "stock") add("movementType", movementType);
     if (type === "financial") {
-      add("direction", direction);
-      if (movementSources.length === 0) q.set("movementSource", NO_FINANCIAL_MOVEMENT_SOURCES);
-      else if (movementSources.length < FINANCIAL_MOVEMENT_SOURCES.length) {
-        for (const source of movementSources) q.append("movementSource", source);
+      if (requestedFinancialNotes) {
+        q.set("movementMode", "notes");
+      } else {
+        add("paymentAccountId", accountId);
+        add("direction", direction);
+        if (movementSources.length === 0) q.set("movementSource", NO_FINANCIAL_MOVEMENT_SOURCES);
+        else if (movementSources.length < FINANCIAL_MOVEMENT_SOURCES.length) {
+          for (const source of movementSources) q.append("movementSource", source);
+        }
       }
     }
-    if(type==="debts"){add("debtSide",debtSide);add("search",search)}return q};
+    if (type === "debts") {
+      add("debtSide", debtSide);
+      add("search", search);
+    }
+    return q;
+  };
   const financialScopeSummary = (query: URLSearchParams): Array<[string, string]> => {
+    if (query.get("movementMode") === "notes") return [];
     const direction = query.get("direction");
     const account = query.get("paymentAccountId");
     const sources = query.has("movementSource") ? query.getAll("movementSource") : undefined;
@@ -2208,6 +2263,15 @@ function Reports({ data, openDoc, openSource, type, sourceRequest, clearSourceRe
     setCompletedSalesQuery("");
     void runReport(committedPeriod, 1, null, reportQuery(committedPeriod, 1, null, next));
   };
+  const toggleFinancialNotes = () => {
+    if (printingReport) return;
+    const next = !financialNotes;
+    setFinancialNotes(next);
+    setSortState(null);
+    setResult(null);
+    setCompletedFinancialQuery("");
+    void runReport(committedPeriod, 1, null, reportQuery(committedPeriod, 1, null, salesGroup, next));
+  };
   const printReport=async(choice:OutputChoice)=>{if(!result||printingReport||((type==="sales"||type==="financial")&&(busy||salesOutputPending||financialOutputPending)))return;setReportOutputOpen(false);setPrintingReport(true);setReportError("");try{const base=exportFileBase(reportTitle);if(type==="overview"){const printable=result;if(choice==="excel"){const sheets:ExcelSheet[]=[{name:tr("الملخص"),rows:[[tr("البيان"),tr("القيمة")],[tr("إجمالي الأرصدة الحالية"),reportNumber(printable.summary.currentAccountsBalance)],[tr("إجمالي قيمة المخزون"),reportNumber(printable.summary.currentInventoryValue)],[tr("إجمالي المستحق لنا"),reportNumber(printable.summary.currentReceivable)],[tr("إجمالي المستحق علينا"),reportNumber(printable.summary.currentPayable)],[tr("صافي المبيعات"),reportNumber(printable.summary.sales)],[tr("إجمالي المشتريات"),reportNumber(printable.summary.purchases)],[tr("إجمالي المصاريف"),reportNumber(printable.summary.expenses)],[tr("خسائر مخزون التقسيمات"),reportNumber(printable.summary.inventoryLoss)],[tr("زيادة جرد التقسيمات"),reportNumber(printable.summary.inventoryGain)],[tr("حقوق العمال غير المصروفة"),-reportNumber(printable.summary.currentWorkersUnpaidWages??printable.summary.currentWorkersOwed)],[tr("مصروف أجور العمال"),-reportNumber(printable.summary.workersExpense??printable.summary.workersPaid)],[tr("أجور العمال المستحقة في الفترة"),-reportNumber(printable.summary.workersProfitExpense)],[tr("الربح المتاح بعد حقوق العمال"),reportCostExportValue("netOperatingResult",printable.summary.ownerAvailableProfit,printable.summary,tr("ac.unknown"))]]},{name:tr("الحسابات"),rows:[[tr("رقم"),tr("اسم الحساب"),tr("نوع الحساب"),tr("مستحق له"),tr("مستحق عليه")],...orderedReportAccounts(printable.parties).map((p,i)=>[i+1,String(p.name??""),reportAccountLabel(p.partyType),reportNumber(p.payable),reportNumber(p.receivable)])]},{name:tr("الفواتير"),rows:[[tr("نوع الفاتورة"),tr("التاريخ"),tr("قيمة الفاتورة"),tr("التكلفة"),tr("الربح")],...(printable.invoices??[]).map(d=>[tr(d.type),formatInvoiceReportDay(d),reportNumber(d.invoiceValue),reportCostExportValue("cost",d.cost,d,tr("ac.unknown")),reportCostUnknown("profit",d)?tr("ac.unknown"):d.profit===null?"":reportNumber(d.profit)])]},{name:tr("الحسابات المالية"),rows:[[tr("الحساب"),tr("الرصيد")],...(printable.bankAccounts??[]).map(a=>[a.name,reportNumber(a.balance)])]},{name:tr("قيمة المخزون"),rows:[[tr("المخزن"),tr("القيمة")],...(printable.warehouseValues??[]).map(w=>[w.name,reportNumber(w.value)])]}];const saved=await saveExcelFile(base,createXlsx(sheets.map((sheet,index)=>({...sheet,cellFormats:sheet.rows.map((row,r)=>r===0?[]:row.map((_,c)=>[[1],[3,4],[2,3,4],[1],[1]][index].includes(c)?"number" as const:undefined))}))));if(!saved.ok&&!saved.canceled)throw new Error(saved.error||"xlsx-export-failed");return}setPrintResult(printable);if(choice==="printer")await printPreparedWorkspace();else{const saved=await savePreparedWorkspacePdf(base);if(!saved.ok&&!saved.canceled)throw new Error(saved.error||"pdf-export-failed")}return}
     // Export the scope that produced the visible results, across all pages.
     const query = type === "sales" ? new URLSearchParams(completedSalesQuery)
@@ -2217,12 +2281,13 @@ function Reports({ data, openDoc, openSource, type, sourceRequest, clearSourceRe
     query.set("page", "1");
     query.set("unpaged", "true");
     const outputByProduct = type === "sales" && query.get("groupBy") === "product";
+    const outputFinancialNotes = type === "financial" && query.get("movementMode") === "notes";
     const outputProductFilter = type === "sales"
       ? query.get("productId") || query.get("categoryId") || ""
       : productId || categoryId;
     const printable = await fetchReport(query);
     if (choice === "excel") {
-      const outputColumns = reportColumns(type, outputProductFilter, type === "sales" ? query.get("groupBy") ?? "invoice" : groupBy);
+      const outputColumns = reportColumns(type, outputProductFilter, type === "sales" ? query.get("groupBy") ?? "invoice" : groupBy, outputFinancialNotes);
       // A mixed or liquid report needs units in Excel while keeping quantity numeric.
       if (outputByProduct && printable.summary.hasVolumeUnits) outputColumns.splice(2, 0, ["quantityUnit", tr("وحدة الكمية"), "text"]);
       const model = reportTableModel(outputColumns, printable);
@@ -2253,7 +2318,7 @@ function Reports({ data, openDoc, openSource, type, sourceRequest, clearSourceRe
       const metrics = buildReportFooterMetrics({
         type, result: printable, productFiltered: Boolean(outputProductFilter),
         partyType: partyTypeFilter, salesByProduct: outputByProduct,
-        financialSourceFiltered: query.has("movementSource"), translate: tr,
+        financialSourceFiltered: query.has("movementSource"), financialNotes: outputFinancialNotes, translate: tr,
       });
       const summary: Array<Array<string | number>> = [
         [tr("البيان"), tr("القيمة")],
@@ -2353,8 +2418,9 @@ function Reports({ data, openDoc, openSource, type, sourceRequest, clearSourceRe
     ? printedSalesFilters.get("productId") || printedSalesFilters.get("categoryId") || ""
     : productId || categoryId;
   const printSalesByProduct = type === "sales" && printedSalesFilters.get("groupBy") === "product";
-  const printTitle = printSalesByProduct ? tr("حركة المبيعات حسب المنتج") : tr(reportNames[type]);
   const printedFinancialFilters = new URLSearchParams(printedFinancialQuery);
+  const printFinancialNotes = type === "financial" && printedFinancialFilters.get("movementMode") === "notes";
+  const printTitle = printFinancialNotes ? tr("financialNotes.title") : printSalesByProduct ? tr("حركة المبيعات حسب المنتج") : tr(reportNames[type]);
   let printPeriod = committedPeriod;
   if (printResult && (type === "sales" || type === "financial")) {
     const printedFilters = type === "sales" ? printedSalesFilters : printedFinancialFilters;
@@ -2363,7 +2429,7 @@ function Reports({ data, openDoc, openSource, type, sourceRequest, clearSourceRe
   const accountName = (id: unknown) => (
     data.paymentAccounts.find(account => account.id === id) ?? data.paymentAccounts.find(account => account.code === id)
   )?.name ?? (id ? tr("حساب غير متاح") : "—");
-  const productReport=["sales","purchases","product-sales","profit","stock"].includes(type),categoryOptions=data.categories.map(category=>({value:category.id,label:category.name,search:category.name})),productOptions=data.products.filter(p=>!categoryId||p.categoryId===categoryId).map(p=>({value:p.id,label:`${p.name}${p.isArchived ? ` ${tr("(مؤرشف)")}` : ""}`,search:`${p.name} ${p.sku??""} ${p.barcode??""}`})),partyOptions=(partyTypeFilter==="employee"?(data.employees??[]).filter(employee => !employee.isDeleted):data.parties.filter(p=>resolvePartyType(p)===partyTypeFilter)).map(p=>({value:p.id,label:`${p.name}${p.isArchived?` ${tr("(مؤرشف)")}`:""}`,search:`${p.name} ${p.phone??""}`})),table=reportTableModel(reportColumns(type, displayedProductFilter, type === "sales" ? salesGroup : groupBy),result),columns=table.columns,showDates=type!=="debts";
+  const productReport=["sales","purchases","product-sales","profit","stock"].includes(type),categoryOptions=data.categories.map(category=>({value:category.id,label:category.name,search:category.name})),productOptions=data.products.filter(p=>!categoryId||p.categoryId===categoryId).map(p=>({value:p.id,label:`${p.name}${p.isArchived ? ` ${tr("(مؤرشف)")}` : ""}`,search:`${p.name} ${p.sku??""} ${p.barcode??""}`})),partyOptions=(partyTypeFilter==="employee"?(data.employees??[]).filter(employee => !employee.isDeleted):data.parties.filter(p=>resolvePartyType(p)===partyTypeFilter)).map(p=>({value:p.id,label:`${p.name}${p.isArchived?` ${tr("(مؤرشف)")}`:""}`,search:`${p.name} ${p.phone??""}`})),table=reportTableModel(reportColumns(type, displayedProductFilter, type === "sales" ? salesGroup : groupBy, financialNotes),result),columns=table.columns,showDates=type!=="debts";
   const display=(key:string,value:unknown,columnType:TableValueType,row?:Record<string,unknown>)=>{if(reportCostUnknown(key,row))return tr("ac.unknown");if(key==="expenseCategory")return value?String(value):tr("بدون فئة");if(key==="expenseCategoryKind")return tr(expenseCategoryKindLabel({kind:value}));if(key==="unit")return value==="مل"?tr("مل"):tr("بالعدد");if(key==="quantityUnit")return value==="ml"?tr("مل"):tr("بالعدد");if(key==="margin"&&value!=null&&value!==""&&Number.isFinite(Number(value)))return accountingPercent(Number(value));if(key==="quantity"&&type==="sales"&&row?.quantityUnit)return `${number(reportNumber(value))} ${tr(row.quantityUnit==="ml"?"مل":"بالعدد")}`;if(columnType==="number"){const numeric=Number(value);return value!=null&&value!==""&&Number.isFinite(numeric)?number(numeric):String(value??"—")}if(key==="paymentMethod")return type==="party-ledger"&&value==="note"?tr("آجل"):accountName(value);if(key==="party"){const partyId=String(row?.partyId??""),partyText=String(value??"");if(!partyId&&partyText==="بيع تقسيمات مباشر")return tr("بيع تقسيمات مباشر");if(!partyId&&partyText==="شراء زجاج مباشر")return tr("شراء زجاج مباشر");if(!partyId&&type==="sales")return tr("بيع مباشر");if(!partyId&&type==="purchases")return tr("شراء مباشر");if(!partyId&&type==="financial"&&row?.movementType==="sale")return tr("بيع مباشر");if(!partyId&&type==="financial"&&row?.movementType==="purchase")return tr("شراء مباشر");return partyText||"—"}if(key==="accountType"){if(row?.partyType==="employee")return tr("عامل");if(row?.partyType==="customer")return tr("عميل");if(row?.partyType==="supplier")return tr("مورد");if(row?.partyType==="trader")return tr("تاجر");return String(value??"—")}if(key==="product"&&row?.productMissing===true)return tr("منتج غير متاح");if(key==="movementType"){if(type==="financial"&&value==="employee-payment")return reportNumber(row?.incoming)>0?tr("إيداع العامل"):tr("سحب العامل");if(type==="party-ledger"){const code=String(row?.movementCode??"");if(code==="employee-opening")return tr("رصيد بداية عامل");if(code==="employee-accrual")return tr("استحقاق عامل");if(code==="employee-closure")return tr("إقفال حساب عامل محذوف");if(code==="employee-withdrawal")return tr("سحب العامل");if(code==="employee-deposit")return tr("إيداع العامل");if(code==="party-opening")return tr("رصيد بداية الديون");if(code==="sale")return tr("فاتورة بيع");if(code==="decant-sale")return tr("فاتورة التقسيمات");if(code==="purchase")return tr("فاتورة شراء");if(code==="decant-purchase")return tr("فاتورة شراء زجاج التقسيمات");if(code==="return")return tr("حركة تاريخية");if(code==="offset")return tr("مقاصة");if(code==="settlement")return tr("تسوية");if(code==="party-receipt")return row?.partyType === "trader" ? tr("استلام من التاجر") : `${tr("استلام من")} ${tr(partyPresentation[resolvePartyType(row)].noun)}`;if(code==="party-payment")return tr(partyPresentation[resolvePartyType(row)].pay);if(code==="payment")return tr("دفعة");return String(value??"—")}const presentation=type==="stock"?stockMovementPresentationType(value,row?.change):String(value);return movementLabels[presentation]?tr(movementLabels[presentation] as MessageKey):tr("عملية غير معروفة")}if(key==="description"&&statementNote(row))return statementNote(row);if(key==="description"&&type==="party-ledger"){if(row?.descriptionCode==="employee-opening")return tr("رصيد بداية عامل")+" — "+tr(reportNumber(row?.credit)>0?"مستحق للعامل":"مستحق على العامل");if(row?.descriptionCode==="employee-closure")return tr("إقفال حساب عامل محذوف");if(row?.descriptionCode==="party-receipt")return tr("استلام من الطرف");if(row?.descriptionCode==="party-payment")return tr("دفع للطرف");return String(value??"—")}if(key==="occurredAt"||key==="lastMovement")return value?(key==="occurredAt"?formatOperationDateTime({occurredAt:String(value),businessDate:row?.businessDate,operationDateVersion:row?.operationDateVersion,recordedAt:row?.invoiceDateVersion===1?row.recordedAt??value:row?.recordedAt}):formatDateTime(String(value))):"—";if(key==="date")return value?formatDate(String(value)):"—";if(typeof value==="number")return number(reportNumber(value));if(typeof value==="boolean")return value?tr("متكرر"):tr("مرة واحدة");return String(value??"—")};
   const renderReportValue = (key: string, columnType: TableValueType, row: ReportResponse["rows"][number]) => {
     if (reportCostUnknown(key, row)) return <span className="report-cost-unknown">{tr("ac.unknown")}</span>;
@@ -2382,12 +2448,12 @@ function Reports({ data, openDoc, openSource, type, sourceRequest, clearSourceRe
   const printedFinancialSourceFiltered = type === "financial" && printedFinancialFilters.has("movementSource");
   const footerMetrics = result ? buildReportFooterMetrics({
     type, result, productFiltered: Boolean(displayedProductFilter), partyType: partyTypeFilter,
-    salesByProduct, financialSourceFiltered, translate: tr,
+    salesByProduct, financialSourceFiltered, financialNotes, translate: tr,
   }) : [];
-  const printTable = reportTableModel(reportColumns(type, printedProductFilter, type === "sales" ? (printSalesByProduct ? "product" : "invoice") : groupBy), printResult);
+  const printTable = reportTableModel(reportColumns(type, printedProductFilter, type === "sales" ? (printSalesByProduct ? "product" : "invoice") : groupBy, printFinancialNotes), printResult);
   const printFooterMetrics = printResult ? buildReportFooterMetrics({
     type, result: printResult, productFiltered: Boolean(printedProductFilter), partyType: partyTypeFilter,
-    salesByProduct: printSalesByProduct, financialSourceFiltered: printedFinancialSourceFiltered, translate: tr,
+    salesByProduct: printSalesByProduct, financialSourceFiltered: printedFinancialSourceFiltered, financialNotes: printFinancialNotes, translate: tr,
   }) : [];
   const costWarning=(report:ReportResponse|null, productView=false)=>!productView&&report&&reportHasUnknownCost(report.summary)?<p className="report-summary-warning" role="status">{tr("ac.unknownWarning",{amount:money(reportNumber(report.summary.unknownRevenue))})}</p>:null;
   const ledgerWarning = (report: ReportResponse | null) => {
@@ -2398,7 +2464,7 @@ function Reports({ data, openDoc, openSource, type, sourceRequest, clearSourceRe
   const reportTotalsClass = financialSourceFiltered ? "report-kpis financial-source-kpis" : totalsClass;
   const printTotalsClass = printedFinancialSourceFiltered ? "report-kpis financial-source-kpis" : totalsClass;
   const sortedRows=table.rows,currentReportPage=result?.meta.page??1,totalReportPages=result?.meta.totalPages??1;
-  const toggleReportSort=(key:string)=>{const column=columns.find(([columnKey])=>columnKey===key),initial=column?.[2]==="number"||column?.[2]==="money"?"desc":"asc",next=sortState?.key===key?{key,direction:(sortState.direction==="asc"?"desc":"asc") as "asc"|"desc"}:{key,direction:initial as "asc"|"desc"};setSortState(next);if(result)void runReport(committedPeriod,1,next)};
+  const toggleReportSort=(key:string)=>{const column=columns.find(([columnKey])=>columnKey===key),initial=column?.[2]==="number"||column?.[2]==="money"?"desc":"asc",next=sortState?.key===key?{key,direction:(sortState.direction==="asc"?"desc":"asc") as "asc"|"desc"}:{key,direction:initial as "asc"|"desc"};setSortState(next);if(result||type==="financial")void runReport(committedPeriod,1,next)};
   const goReportPage=(next:number)=>{if(busy||next<1||next>totalReportPages||next===currentReportPage)return;void runReport(committedPeriod,next,sortState)};
   const detailTotal=(rows:OverviewBreakdownRow[]|undefined,kind?:OverviewBreakdownRow["kind"])=>(rows??[]).filter(row=>!kind||row.kind===kind).reduce((sum,row)=>sum+reportNumber(row.value),0);
   const inventoryRows=(field:"inventoryLoss"|"inventoryGain"):SummaryBreakdownRow[]=>(result?.inventoryEffects?.[field==="inventoryLoss"?"loss":"gain"]??[]).map(row=>({id:row.documentId,label:row.product||row.number,meta:[tr(row.operation==="consumption"?"استهلاك":row.operation==="bottle-reconciliation"?"جرد الزجاج":"تسوية"),row.number,formatDateTime(row.occurredAt),row.warehouse,row.reason].filter(Boolean).join(" · "),value:row.value,tone:field==="inventoryLoss"?"negative":"positive",source:{kind:"document",documentId:row.documentId}}));
@@ -2516,7 +2582,12 @@ function Reports({ data, openDoc, openSource, type, sourceRequest, clearSourceRe
       </div>
       <div className="party-ledger-toolbar-actions">{reportDates}{reportOutputButton}</div>
     </> : <>
-      {reportDates}{productReport&&<div className="report-category-filter"><SearchableSelect value={categoryId} onChange={value=>{setCategoryId(value);if(productId&&!data.products.some(product=>product.id===productId&&(!value||product.categoryId===value)))setProductId("")}} options={categoryOptions} placeholder={tr("الفئات")} searchPlaceholder={tr("ابحث عن فئة")} allowEmpty /></div>}{reportOutputButton}<div className="report-filters">
+      {reportDates}{productReport&&<div className="report-category-filter"><SearchableSelect value={categoryId} onChange={value=>{setCategoryId(value);if(productId&&!data.products.some(product=>product.id===productId&&(!value||product.categoryId===value)))setProductId("")}} options={categoryOptions} placeholder={tr("الفئات")} searchPlaceholder={tr("ابحث عن فئة")} allowEmpty /></div>}{reportOutputButton}
+      {type === "financial" && <button type="button" className="selection-option financial-notes-toggle"
+        aria-pressed={financialNotes} disabled={printingReport} onClick={toggleFinancialNotes}>
+        {tr("financialNotes.toggle")}
+      </button>}
+      {!financialNotes && <div className="report-filters">
   {type === "sales" && <div className="sales-view-toggle" role="group" aria-label={tr("العرض حسب")}>
     <button type="button" className="selection-option" data-sales-view="invoices"
       aria-pressed={salesGroup === "invoice"} disabled={printingReport}
@@ -2533,7 +2604,7 @@ function Reports({ data, openDoc, openSource, type, sourceRequest, clearSourceRe
   {type==="stock"&&<select value={movementType} onChange={e=>setMovementType(e.target.value)}><option value="">{tr("كل الحركات")}</option>{Object.entries(movementLabels).filter(([k])=>["sale","purchase","transfer-in","transfer-out","adjustment","opening","opening-correction"].includes(k)).map(([k,v])=><option value={k} key={k}>{tr(v)}</option>)}</select>}
   {type==="financial"&&<select className="financial-direction-select" aria-label={tr("نوع الحركة")} value={direction} disabled={printingReport} onChange={e=>setDirection(e.target.value)}><option value="">{tr("financialSources.allDirectionsShort")}</option><option value="in">{tr("داخل")}</option><option value="out">{tr("خارج")}</option></select>}
   {type==="debts"&&<><select value={debtSide} onChange={e=>setDebtSide(e.target.value)}><option value="">{tr("الجميع")}</option><option value="receivable">{tr("لنا عليه")}</option><option value="payable">{tr("له علينا")}</option><option value="clear">{tr("حساب خالص")}</option></select><input value={search} onChange={e=>setSearch(e.target.value)} placeholder={tr("بحث بالاسم أو الهاتف")}/></>}
-  </div></>}</FramedSection><div className="print-report-title"><h2>{reportTitle}</h2>{type==="party-ledger"&&ledgerHeading(printResult??result)}{type==="expenses"&&<><span>{tr("نوع الفئة")}: {expenseKindLabel}</span>{expenseCategoryId&&<span>{tr("فئة المصروف")}: {expenseCategoryLabel}</span>}</>}{showDates&&<span>{committedPeriod===null ? tr("كل الفترة") : <>{tr("من")} {formatDate(committedPeriod?.from??draftFrom)}  {tr("إلى")} {formatDate(committedPeriod?.to??draftTo)}</>}</span>}</div>{reportError&&<div className="error report-error">{reportError}</div>}<FramedSection title={reportTitle} className="report-body">{busy&&<div className="report-loading">{tr("جاري إعداد التقرير…")}</div>}<div className="erp-table-wrap"><table className={`erp-table report-table report-table-${type}${salesByProduct ? " report-table-sales-products" : ""}`}><colgroup>{type==="sales"&&!salesByProduct&&(displayedProductFilter?<><col style={{width:"5%"}}/><col style={{width:"17%"}}/><col style={{width:"18%"}}/><col style={{width:"18%"}}/><col style={{width:"10%"}}/><col style={{width:"11%"}}/><col style={{width:"11%"}}/><col style={{width:"10%"}}/></>:<><col style={{width:"5%"}}/><col style={{width:"18%"}}/><col style={{width:"18%"}}/><col style={{width:"20%"}}/><col style={{width:"13%"}}/><col style={{width:"13%"}}/><col style={{width:"13%"}}/></>)}</colgroup><thead><tr>{!salesByProduct&&<th className="serial">{tr("رقم")}</th>}{columns.map(([key,label])=><th key={key}><button type="button" className="report-sort-header" onClick={()=>toggleReportSort(key)}>{label}{sortState?.key===key&&(sortState.direction==="asc"?" ↑":" ↓")}</button></th>)}</tr></thead><tbody>{sortedRows.map((row,i)=><tr key={String(row.id??i)} onClick={salesByProduct?undefined:()=>openReportRow(row)}>{!salesByProduct&&<td className="num-cell">{number((currentReportPage-1)*(result?.meta.pageSize??reportPageSize)+i+1)}</td>}{columns.map(([key,,columnType])=><td key={key} data-column={key} dir={key==="description"?"auto":undefined} title={key==="number"||key==="product"?String(row[key]??""):undefined} className={`${columnType==="number"||columnType==="money"?"num-cell ":""}${key==="occurredAt"?"date-cell":""}`}>{renderReportValue(key, columnType, row)}</td>)}</tr>)}{(type === "party-ledger" || type === "financial") && result && !sortedRows.length && <tr><td colSpan={columns.length + 1}>{tr("لا توجد حركات")}</td></tr>}</tbody></table></div>{result&&<div className="report-pagination no-print"><button type="button" className="soft" disabled={busy||financialOutputPending||currentReportPage<=1} onClick={()=>goReportPage(currentReportPage-1)}>{tr("السابق")}</button><span>{tr("الصفحة")} {number(currentReportPage)} / {number(totalReportPages)} · {number(result.meta.totalRows)} {tr("سجل")}</span><button type="button" className="soft" disabled={busy||financialOutputPending||currentReportPage>=totalReportPages} onClick={()=>goReportPage(currentReportPage+1)}>{tr("التالي")}</button></div>}</FramedSection>{result&&<div className="report-summary-area">{costWarning(result, salesByProduct)}{ledgerWarning(result)}<div className={reportTotalsClass}>{footerMetrics.map(metric=>{const contents=<><small>{metric.label}</small><span className="report-kpi-value"><b className={`summary-${metric.tone}`}>{metric.uncertain?<span className="report-cost-unknown">{tr("ac.unknown")}</span>:metric.format==="percent"||metric.format==="number"||nonMoneySummaryKeys.has(metric.key)?<span className="financial-amount">{metric.format==="percent"?accountingPercent(metric.value):number(metric.value)}</span>:<MoneyValue value={metric.value} tone={metric.tone} className="financial-amount-summary"/>}</b>{metric.note&&<em>{metric.note}</em>}</span></>;return metric.key==="inventoryLoss"||metric.key==="inventoryGain"?<button type="button" className="report-kpi summary-drilldown-button" key={metric.key} onClick={()=>openInventorySummary(metric.key as "inventoryLoss"|"inventoryGain")}>{contents}</button>:<span className="report-kpi" key={metric.key}>{contents}</span>})}</div></div>}</section></>;
+  </div>}</>}</FramedSection><div className="print-report-title"><h2>{reportTitle}</h2>{type==="party-ledger"&&ledgerHeading(printResult??result)}{type==="expenses"&&<><span>{tr("نوع الفئة")}: {expenseKindLabel}</span>{expenseCategoryId&&<span>{tr("فئة المصروف")}: {expenseCategoryLabel}</span>}</>}{showDates&&<span>{committedPeriod===null ? tr("كل الفترة") : <>{tr("من")} {formatDate(committedPeriod?.from??draftFrom)}  {tr("إلى")} {formatDate(committedPeriod?.to??draftTo)}</>}</span>}</div>{reportError&&<div className="error report-error">{reportError}</div>}<FramedSection title={reportTitle} className="report-body">{busy&&<div className="report-loading">{tr("جاري إعداد التقرير…")}</div>}<div className="erp-table-wrap"><table className={`erp-table report-table report-table-${type}${salesByProduct ? " report-table-sales-products" : ""}`}><colgroup>{type==="sales"&&!salesByProduct&&(displayedProductFilter?<><col style={{width:"5%"}}/><col style={{width:"17%"}}/><col style={{width:"18%"}}/><col style={{width:"18%"}}/><col style={{width:"10%"}}/><col style={{width:"11%"}}/><col style={{width:"11%"}}/><col style={{width:"10%"}}/></>:<><col style={{width:"5%"}}/><col style={{width:"18%"}}/><col style={{width:"18%"}}/><col style={{width:"20%"}}/><col style={{width:"13%"}}/><col style={{width:"13%"}}/><col style={{width:"13%"}}/></>)}</colgroup><thead><tr>{!salesByProduct&&<th className="serial">{tr("رقم")}</th>}{columns.map(([key,label])=><th key={key}><button type="button" className="report-sort-header" onClick={()=>toggleReportSort(key)}>{label}{sortState?.key===key&&(sortState.direction==="asc"?" ↑":" ↓")}</button></th>)}</tr></thead><tbody>{sortedRows.map((row,i)=><tr key={String(row.id??i)} onClick={salesByProduct?undefined:()=>openReportRow(row)}>{!salesByProduct&&<td className="num-cell">{number((currentReportPage-1)*(result?.meta.pageSize??reportPageSize)+i+1)}</td>}{columns.map(([key,,columnType])=><td key={key} data-column={key} dir={key==="description"?"auto":undefined} title={key==="number"||key==="product"?String(row[key]??""):undefined} className={`${columnType==="number"||columnType==="money"?"num-cell ":""}${key==="occurredAt"?"date-cell":""}`}>{renderReportValue(key, columnType, row)}</td>)}</tr>)}{(type === "party-ledger" || type === "financial") && result && !sortedRows.length && <tr><td colSpan={columns.length + 1}>{tr("لا توجد حركات")}</td></tr>}</tbody></table></div>{result&&<div className="report-pagination no-print"><button type="button" className="soft" disabled={busy||financialOutputPending||currentReportPage<=1} onClick={()=>goReportPage(currentReportPage-1)}>{tr("السابق")}</button><span>{tr("الصفحة")} {number(currentReportPage)} / {number(totalReportPages)} · {number(result.meta.totalRows)} {tr("سجل")}</span><button type="button" className="soft" disabled={busy||financialOutputPending||currentReportPage>=totalReportPages} onClick={()=>goReportPage(currentReportPage+1)}>{tr("التالي")}</button></div>}</FramedSection>{result&&<div className="report-summary-area">{costWarning(result, salesByProduct)}{ledgerWarning(result)}<div className={reportTotalsClass}>{footerMetrics.map(metric=>{const contents=<><small>{metric.label}</small><span className="report-kpi-value"><b className={`summary-${metric.tone}`}>{metric.uncertain?<span className="report-cost-unknown">{tr("ac.unknown")}</span>:metric.format==="percent"||metric.format==="number"||nonMoneySummaryKeys.has(metric.key)?<span className="financial-amount">{metric.format==="percent"?accountingPercent(metric.value):number(metric.value)}</span>:<MoneyValue value={metric.value} tone={metric.tone} className="financial-amount-summary"/>}</b>{metric.note&&<em>{metric.note}</em>}</span></>;return metric.key==="inventoryLoss"||metric.key==="inventoryGain"?<button type="button" className="report-kpi summary-drilldown-button" key={metric.key} onClick={()=>openInventorySummary(metric.key as "inventoryLoss"|"inventoryGain")}>{contents}</button>:<span className="report-kpi" key={metric.key}>{contents}</span>})}</div></div>}</section></>;
 }
 type OfficialPresentation={title:string;meta:Array<[string,string]>;columns?:string[];rows?:string[][];totals?:Array<[string,string]>;tone?:"positive"|"negative"|"neutral"};
 function documentKindName(record:DocumentRecord, parties?:Party[]){

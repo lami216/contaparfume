@@ -1,5 +1,6 @@
 import { payrollExpenseEntries, payrollSummary } from "./payroll.ts";
 import { datedOperationFields, financialMovementDateCondition, financialOperationDates, markedStockDocumentIds, operationDateSortKey, payrollOperationDates, stockMovementCandidates, stockMovementOperationDates, stockReferenceBatches } from "./operation-dates.ts";
+import { statementNote } from "./movement-statement.ts";
 import { expenseCategoryKind } from "./expense-categories.ts";
 import { accountTransferForMovement, accountTransfersByDocumentReference, financialMovementStatement, financialTransferStatement, isAccountTransferMovement } from "./document-read-model.ts";
 import { buildEmployeeLedger, employeeAccountRow } from "./employee-ledger.ts";
@@ -54,11 +55,13 @@ export function parseReportFilters(url: URL): ReportFilters {
   const pick = <T extends string>(key: string, allowed: T[], fallback?: T) => { const value = text(url.searchParams.get(key)); if (!value) return fallback; if (!allowed.includes(value as T)) throw new Error(`الفلتر ${key} غير صالح`); return value as T; };
   const sortKey=text(url.searchParams.get("sortKey"))||undefined;
   if(sortKey&&!REPORT_SORT_KEYS[type].has(sortKey))throw new Error("حقل ترتيب التقرير غير صالح");
-  const sourceValues = type === "financial" ? [...new Set(url.searchParams.getAll("movementSource"))] : [];
+  const movementMode = type === "financial" ? pick("movementMode", ["cash", "notes"]) : undefined;
+  const notesMode = movementMode === "notes";
+  const sourceValues = type === "financial" && !notesMode ? [...new Set(url.searchParams.getAll("movementSource"))] : [];
   const noSources = sourceValues.length === 1 && sourceValues[0] === NO_FINANCIAL_MOVEMENT_SOURCES;
   const movementSources = noSources ? [] : sourceValues as FinancialMovementSource[];
   if (movementSources.some(source => !FINANCIAL_MOVEMENT_SOURCES.includes(source))) throw new Error("مصدر الحركة المالية غير صالح");
-  return { type, from: from || undefined, to: to || undefined, allTime, unpaged, partyId: text(url.searchParams.get("partyId")) || undefined, partyType: pick("partyType", ["employee", "customer", "supplier", "trader"]), productId: text(url.searchParams.get("productId")) || undefined, categoryId: text(url.searchParams.get("categoryId")) || undefined, paymentAccountId: text(url.searchParams.get("paymentAccountId")) || undefined, movementType: text(url.searchParams.get("movementType")) || undefined, ...(sourceValues.length ? { movementSources } : {}), direction: pick("direction", ["in", "out"]), groupBy: pick("groupBy", ["invoice", "product"], "invoice"), sortBy: pick("sortBy", ["quantity", "sales", "name", "profit"], "quantity"), sortKey, sortDirection:sortKey?pick("sortDirection",["asc","desc"],"asc"):undefined, debtSide: pick("debtSide", ["receivable", "payable", "clear"]), expenseCategoryId:type==="expenses"?(text(url.searchParams.get("expenseCategoryId"))||undefined):undefined, expenseCategoryKind:type==="expenses"?pick("expenseCategoryKind",["recurring","nonrecurring"]):undefined, search: text(url.searchParams.get("search")) || undefined, page, pageSize };
+  return { type, from: from || undefined, to: to || undefined, allTime, unpaged, partyId: text(url.searchParams.get("partyId")) || undefined, partyType: pick("partyType", ["employee", "customer", "supplier", "trader"]), productId: text(url.searchParams.get("productId")) || undefined, categoryId: text(url.searchParams.get("categoryId")) || undefined, paymentAccountId: notesMode ? undefined : text(url.searchParams.get("paymentAccountId")) || undefined, movementType: notesMode ? undefined : text(url.searchParams.get("movementType")) || undefined, ...(movementMode ? { movementMode } : {}), ...(sourceValues.length ? { movementSources } : {}), direction: notesMode ? undefined : pick("direction", ["in", "out"]), groupBy: pick("groupBy", ["invoice", "product"], "invoice"), sortBy: pick("sortBy", ["quantity", "sales", "name", "profit"], "quantity"), sortKey, sortDirection:sortKey?pick("sortDirection",["asc","desc"],"asc"):undefined, debtSide: pick("debtSide", ["receivable", "payable", "clear"]), expenseCategoryId:type==="expenses"?(text(url.searchParams.get("expenseCategoryId"))||undefined):undefined, expenseCategoryKind:type==="expenses"?pick("expenseCategoryKind",["recurring","nonrecurring"]):undefined, search: text(url.searchParams.get("search")) || undefined, page, pageSize };
 }
 
 /** Stored timestamps are canonical ISO strings, so lexical boundaries are exact and
@@ -290,7 +293,50 @@ async function directDocuments(db: Db, f: ReportFilters, kind: string | readonly
   return { rows, all, ordered, totalRows };
 }
 
+async function buildFinancialNotesReport(db: Db, f: ReportFilters): Promise<ReportResponse> {
+  const [documents, parties] = await Promise.all([
+    accountingDocuments(db, f, { kind: { $in: [...SALE_KINDS, ...PURCHASE_KINDS] }, status: "posted", dueTotal: { $gt: 0 } }),
+    db.collection("parties").find().project({ id: 1, _id: 1, name: 1, isArchived: 1, receivable: 1, payable: 1 }).toArray(),
+  ]);
+  const partyNames = new Map(parties.map(party => [String(party.id ?? party._id), String(party.name ?? "")]));
+  let periodReceivable = 0, periodPayable = 0;
+  const allRows: ReportRow[] = [];
+  for (const document of documents) {
+    // Legacy imports may record partial credit against a real payment account.
+    const due = n(document.dueTotal);
+    if (!Number.isFinite(due) || due <= 0) continue;
+    const sale = isSaleKind(document.kind);
+    if (sale) periodReceivable += due;
+    else periodPayable += due;
+    const partyId = String(document.partyId ?? "");
+    const note = statementNote(document);
+    allRows.push({
+      id: String(document.id), documentId: String(document.id), documentNumber: displayDocumentNumber(document),
+      occurredAt: String(document.occurredAt), ...invoiceReportingFields(document),
+      movementType: sale ? "sale" : "purchase", partyId,
+      party: partyNames.get(partyId) || String(document.partyName ?? ""),
+      incoming: sale ? due : 0, outgoing: sale ? 0 : due,
+      note, description: note,
+    });
+  }
+  // Party payments settle the account as a whole. Invoice dueTotal remains the
+  // amount originally put on credit, so use the live party balances for amounts still owed.
+  let receivable = 0, payable = 0;
+  for (const party of parties) {
+    if (party.isArchived === true) continue;
+    const balance = n(party.receivable) - n(party.payable);
+    if (!Number.isFinite(balance)) continue;
+    receivable += Math.max(balance, 0);
+    payable += Math.max(-balance, 0);
+  }
+  const ordered = sortReportRows(allRows, f.sortKey ? f : { ...f, sortKey: "occurredAt", sortDirection: "desc" });
+  return { report: "financial", from: f.from ?? null, to: f.to ?? null,
+    summary: { periodReceivable, periodPayable, receivable, payable },
+    rows: pageReportRows(ordered, f), meta: pagination(allRows.length, f) };
+}
+
 export async function buildReport(db: Db, f: ReportFilters, options: { overviewPerformanceOnly?: boolean } = {}): Promise<ReportResponse> {
+  if (f.type === "financial" && f.movementMode === "notes") return buildFinancialNotesReport(db, f);
   const performanceOnly = f.type === "overview" && options.overviewPerformanceOnly === true;
   const payrollDocuments = ["overview", "expenses"].includes(f.type)
     ? await db.collection("documents").find({ kind: { $in: ["employee-opening", "employee-accrual", "employee-payment", "employee-closure"] } }).toArray()
@@ -408,9 +454,15 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
     if (f.direction) query.direction = f.direction;
     const candidates = noSources ? [] : await db.collection("financialMovements").find(query).toArray();
     const linkedIds = [...new Set(candidates.map(row => String(row.documentId ?? "")).filter(Boolean))];
-    const linked = linkedIds.length ? await db.collection("documents").find({ id: { $in: linkedIds } }).project({id:1,kind:1,number:1,sequence:1,voucherPrefix:1,voucherSequence:1,partyId:1,partyType:1,ownerId:1,operationDateVersion:1,businessDate:1,occurredAt:1,recordedAt:1,createdAt:1,note:1}).toArray() : [];
+    const linked = linkedIds.length ? await db.collection("documents").find({ id: { $in: linkedIds } }).project({id:1,kind:1,number:1,sequence:1,voucherPrefix:1,voucherSequence:1,partyId:1,partyType:1,ownerId:1,operationDateVersion:1,businessDate:1,occurredAt:1,recordedAt:1,createdAt:1,note:1,expenseCategoryId:1,expenseCategoryName:1}).toArray() : [];
     const linkedById = new Map(linked.map(row => [String(row.id), row]));
     const all = f.movementSources?.length ? await filterFinancialSources(db, candidates, f.movementSources, linkedById) : candidates;
+    const usesExpenseCategories = all.some(row => financialMovementKind(row.type) === "expense"
+      && linkedById.get(String(row.documentId))?.expenseCategoryId != null);
+    const expenseCategories = usesExpenseCategories
+      ? await db.collection("expenseCategories").find().project({ id: 1, name: 1 }).toArray()
+      : [];
+    const expenseCategoryNames = new Map(expenseCategories.map(category => [String(category.id), String(category.name ?? "")]));
     const transferReferences = [...new Set(all.filter(isAccountTransferMovement)
       .flatMap(row => [row.documentId, row.transferId]).filter(Boolean).map(String))];
     const transfers = transferReferences.length ? await db.collection("accountTransfers").find({
@@ -422,15 +474,19 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
       const documentId = String(row.documentId ?? transfer?.documentId ?? transfer?.id ?? "");
       const linked = linkedById.get(String(row.documentId));
       const note = isAccountTransferMovement(row) ? financialTransferStatement(row, transfer, linked) : financialMovementStatement(row, linked);
+      const movementType = financialMovementKind(row.type);
+      const party = movementType === "expense"
+        ? expenseCategoryNames.get(String(linked?.expenseCategoryId ?? "")) || String(linked?.expenseCategoryName ?? "")
+        : String(row.employeeName ?? row.partyName ?? "");
       return {
         id: String(row.id), documentId: documentId || undefined, occurredAt: String(row.occurredAt),
         ...financialOperationDates(row, linked), paymentMethod: String(row.paymentMethod ?? ""),
-        movementType: financialMovementKind(row.type), partyId: String(row.partyId ?? ""),
+        movementType, partyId: String(row.partyId ?? ""),
         employeeId: row.employeeId ? String(row.employeeId) : undefined,
         partyType: row.employeeId ? "employee" : undefined,
         incoming: row.direction === "in" ? n(row.amount) : 0,
         outgoing: row.direction === "out" ? n(row.amount) : 0,
-        party: String(row.employeeName ?? row.partyName ?? ""), note, description: note,
+        party, note, description: note,
         documentNumber: displayFinancialMovementDocumentNumber(row, linked),
         ...(typeof transfer?.fromAccountId === "string" && typeof transfer?.toAccountId === "string"
           ? { fromAccountId: transfer.fromAccountId, toAccountId: transfer.toAccountId }
