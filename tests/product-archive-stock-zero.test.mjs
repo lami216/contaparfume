@@ -171,3 +171,48 @@ test("products page switches exclusively between active and archived products",a
   assert.match(app,/data\.products\.filter\(product\s*=>\s*showArchived\s*\?\s*product\.isArchived\s*===\s*true\s*:\s*product\.isArchived\s*!==\s*true\)/);
   assert.doesNotMatch(app,/showArchived\s*\|\|\s*!product\.isArchived/);
 });
+
+const ordinaryCommand = body => db.transaction(session => execute(db, session, body));
+const product = id => db.collection("products").findOne({ id });
+const clearances = productId => db.collection("documents").find({ productArchiveStockClearance: true, "lines.productId": productId }).toArray();
+
+test("ordinary archival restores original quantities across every warehouse and re-clearance group", async () => {
+  await db.collection("parties").insertOne({ id: "customer", name: "Customer", partyType: "customer", receivable: 0, payable: 0, net: 0 });
+  const id = await ordinaryCommand({ type: "product.create", name: "Ordinary item", pieceCost: 20, piecePrice: 50, openingStock: 10, openingWarehouseId: "a" });
+  await ordinaryCommand({ type: "transfer.post", fromWarehouseId: "a", toWarehouseId: "b", lines: [{ productId: id, quantity: 4 }] });
+  const sale = await ordinaryCommand({ type: "sale.post", partyId: "customer", warehouseId: "a", paymentMethod: "note", lines: [{ productId: id, quantity: 2, piecePrice: 50 }] });
+  await ordinaryCommand({ type: "product.delete", id, zeroStock: true });
+  const archived = await product(id);
+  await ordinaryCommand({ type: "product.stock-zero", id });
+  assert.deepEqual(await product(id), archived, "Re-clearing already empty stock must preserve the group reference");
+  await ordinaryCommand({ type: "sale.void", documentId: sale });
+  assert.deepEqual((await product(id)).stocks, { a: 2, b: 0 });
+  await ordinaryCommand({ type: "product.stock-zero", id });
+  assert.equal(new Set((await clearances(id)).map(row => row.productArchiveStockClearanceGroupId)).size, 2);
+  await db.collection("products").updateOne({ id }, { $set: { archiveStockClearanceGroupId: "stale" } });
+  await ordinaryCommand({ type: "product.restore", id });
+  const restored = await product(id);
+  assert.deepEqual(restored.stocks, { a: 6, b: 4 });
+  assert.equal(restored.isArchived, false);
+  assert.equal(restored.archiveStockClearanceGroupId, null);
+  assert.ok((await clearances(id)).every(row => row.status === "voided"));
+  assert.equal((await db.collection("parties").findOne({ id: "customer" })).net, 0);
+  assert.equal(await db.collection("financialMovements").countDocuments({}), 0);
+});
+
+test("ordinary archival validates the complete named group before mutating any warehouse", async () => {
+  const id = await ordinaryCommand({ type: "product.create", name: "Ordinary item", pieceCost: 20, openingStock: 10, openingWarehouseId: "a" });
+  await ordinaryCommand({ type: "transfer.post", fromWarehouseId: "a", toWarehouseId: "b", lines: [{ productId: id, quantity: 4 }] });
+  await ordinaryCommand({ type: "product.delete", id, zeroStock: true });
+  const original = (await clearances(id)).find(row => row.warehouseId === "b");
+  const movements = () => db.collection("stockMovements").find({ productId: id }).toArray();
+  const productBefore = await product(id), rowsBefore = await movements();
+  await db.collection("documents").updateOne({ id: original.id }, { $set: { "lines.0.balanceBefore": 400 } });
+  await assert.rejects(ordinaryCommand({ type: "product.restore", id }), /كمية التصفير أو أرصدة السند غير متطابقة/);
+  assert.deepEqual(await product(id), productBefore);
+  assert.deepEqual(await movements(), rowsBefore);
+  assert.ok((await clearances(id)).every(row => row.status === "posted"));
+  await db.collection("documents").updateOne({ id: original.id }, { $set: { "lines.0.balanceBefore": 4 } });
+  await ordinaryCommand({ type: "adjustment.void", documentId: original.id });
+  assert.deepEqual((await product(id)).stocks, { a: 6, b: 4 });
+});

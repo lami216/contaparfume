@@ -586,6 +586,7 @@ export const arMessages = {
   "pm.replacedBy": "تم تعديله بالسند",
 
   "opening.cost": "تكلفة رصيد البداية",
+  "opening.latestCorrectionBlocker": "ألغِ تصحيح رصيد البداية الموضّح أدناه أولًا، ثم أعد محاولة إلغاء الرصيد الأصلي. الانتقال إلى المصدر يحدد سنده في سجل التصحيحات.",
   "opening.loading": "جاري تحميل رصيد البداية من سجل المخزون الكامل…",
   "opening.failed": "يمكن تعديل بيانات المنتج، لكن تعديل رصيد البداية متوقف.",
   "opening.consumed": "تم التصرف سابقًا من رصيد البداية",
@@ -2331,6 +2332,7 @@ export const frMessages: Record<MessageKey, string> = {
   "pm.replacedBy": "Remplacé par le document",
 
   "opening.cost": "Coût du stock initial",
+  "opening.latestCorrectionBlocker": "Annulez d’abord la correction du stock initial indiquée ci-dessous, puis réessayez d’annuler le stock initial. Le lien vers la source sélectionne son document dans l’historique des corrections.",
   "opening.loading": "Chargement du stock initial depuis son historique complet…",
   "opening.failed": "Les informations du produit restent modifiables, mais pas le stock initial.",
   "opening.consumed": "Quantité initiale déjà utilisée",

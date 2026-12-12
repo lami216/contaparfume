@@ -470,7 +470,7 @@ async function executeLegacy(db: Db, session: ClientSession, body: Input): Promi
     if (!product) throw new CommandError("المنتج غير موجود", 404);
     if (product.isArchived !== true) throw new CommandError("تصفير المخزون بهذه العملية متاح للمنتج المؤرشف فقط", 409);
     const clearanceGroupId = id("archive-clearance");
-    await zeroProductStockForArchive(db, session, product, clearanceGroupId);
+    if (!await zeroProductStockForArchive(db, session, product, clearanceGroupId)) return productId;
     await db.collection("products").updateOne({ id: productId, isArchived: true }, { $set: { archiveStockClearanceGroupId: clearanceGroupId, updatedAt: new Date() } }, { session });
     return productId;
   }
