@@ -28,7 +28,7 @@ const fields: Record<string, string[]> = {
 };
 fields.document.push("recordedDay","ownerId","ownerName","paymentAccountName","fromAccountName","toAccountName","accountAdjustmentDirection","expenseCategoryName","perfumeManagementType","perfumeConversionType","perfumeStockOperationType","perfumeSaleMode","perfumeStockTreatment","quantityUnit","sourceProductId","decantProductId","partialProductId","managementProductId","perfumeLotId","stockDelta","bookValueBefore","bookValueAfter","inventoryLoss","inventoryGain","openingBottleCost","openingBottleCostSource","bottleStockReason","bottleProductId","bottleQuantity","replacesDocumentId","replacedByDocumentId","supersededByCatalog");
 fields.document.push("partyOpeningDirection");
-fields.product.push("packSize", "boxPrice", "boxCost");
+fields.product.push("packSize", "boxPrice", "boxCost", "perfumeBottleVolumeMl");
 fields.product.push("perfumeForm","parentProductId","decantSizeMl","decantPriceBasisMl","perfumeStockUnit","perfumeVolumeVersion","legacyDecantUnitMl","partialVolumeMl","partialSourceProductId","partialCost","perfumeNote");
 fields.settings.push("fillMl","bottleProductId");
 const lineFields = ["id","productId","description","quantity","unitPrice","lineTotal","lineTotalMode","costAtSale","grossProfit","warehouseId"];
@@ -146,6 +146,14 @@ export async function beginActivity(db: SqliteDatabase, action: string, input: R
   if(primary.entityType==="document"&&primary.id&&!original){const movements=await db.collection("financialMovements").find({documentId:primary.id}).toArray();for(const movement of movements){const account=await db.collection("paymentAccounts").findOne({$or:[{id:movement.paymentMethod},{code:movement.paymentMethod}]});if(account)add("paymentAccounts",account.id);}}
   const lines = [...(Array.isArray(input.lines) ? input.lines : []), ...(Array.isArray(original?.lines) ? original.lines : [])];
   for (const line of lines) {add("products",line.productId);add("products",line.bottleProductId);}
+  for (const source of [input,original??{}]) {
+    for (const tender of Array.isArray(source.tenders)?source.tenders:[]) {
+      const method=text(tender?.method);
+      if(!method||method==="note")continue;
+      const account=await db.collection("paymentAccounts").findOne({$or:[{id:method},{code:method}]});
+      if(account)add("paymentAccounts",account.id);
+    }
+  }
   for (const key of ["paymentMethod","accountId","fromAccountId","toAccountId","sourceAccountId","destinationAccountId"]) {
     for (const value of [input[key],original?.[key]]) { if (!text(value) || value === "note") continue; const account=await db.collection("paymentAccounts").findOne({$or:[{id:text(value)},{code:text(value)}]}); if(account)add("paymentAccounts",account.id); }
   }

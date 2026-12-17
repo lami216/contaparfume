@@ -53,7 +53,7 @@
     "wait-on": "^8.0.4"
   },
   "type": "module",
-  "displayName": "الكرنة للعطور",
+  "displayName": "الكرنة للعطور - تجربة 9",
   "main": "desktop/main.cjs",
   "overrides": {
     "sharp": "0.35.5",
@@ -79,8 +79,8 @@
   "build": {
     "afterPack": "scripts/electron-after-pack.cjs",
     "publish": null,
-    "appId": "mr.alkarna.perfume.desktop",
-    "productName": "الكرنة للعطور",
+    "appId": "mr.alkarna.perfume.desktop.trial9",
+    "productName": "الكرنة للعطور - تجربة 9",
     "asar": {
       "unpack": [
         "**/*.node"
@@ -107,12 +107,12 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "الكرنة للعطور",
+      "shortcutName": "الكرنة للعطور - تجربة 9",
       "artifactName": "AlKarna-Perfume-${version}-Setup-x64.exe",
-      "uninstallDisplayName": "الكرنة للعطور",
-      "guid": "f49df4d4-747b-4ed4-b7d4-3cb1635b6485"
+      "uninstallDisplayName": "الكرنة للعطور - تجربة 9",
+      "guid": "c970d68b-e91f-48a2-92b9-8fb3dabbc314"
     },
-    "executableName": "AlKarnaPerfume",
+    "executableName": "AlKarnaPerfumeTrial9",
     "fileOptions": {
       "files": [
         "desktop/main.cjs",

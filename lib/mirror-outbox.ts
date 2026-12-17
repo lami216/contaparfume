@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash,randomUUID } from "node:crypto";
 import type { SqliteDatabase } from "./sqlite.ts";
 import { invoiceEffectiveDay, validInvoiceDay } from "./invoice-dates.ts";
 import type { ActivityRow, ActivityValues } from "../app/activity-types.ts";
@@ -9,6 +9,8 @@ export type Binding={origin:string;deviceId:string;shopId:string;shopName:string
 const hash=(value:string)=>createHash("sha256").update(value).digest("hex");
 const name=(x:unknown,n=250)=>typeof x==="string"||typeof x==="number"?String(x).trim().slice(0,n):"";
 const amount=(x:unknown)=>typeof x==="number"&&Number.isFinite(x)?x:undefined;
+// Restored stock fields sometimes contain decimal strings.
+const stockAmount=(value:unknown)=>amount(typeof value==="string"&&/^[+-]?\d+(?:\.\d+)?$/.test(value.trim())?Number(value):value)??0;
 const identifier=(x:string)=>x.length>160?hash(x):x;
 const linesOf=(v:unknown)=>Array.isArray(v)?v.filter((x):x is Row=>!!x&&typeof x==="object"):[];
 function kind(type:string,row:Row):Kind{
@@ -33,19 +35,54 @@ function project(row:Row,entityType:string,category:(id:string)=>string){
   const day=validInvoiceDay(row.businessDate)??validInvoiceDay(invoiceEffectiveDay(row));
   const tenders=linesOf(row.tenders).filter(t=>name(t.method)&&amount(t.amount)!=null);
   const key=kind(entityType,row);
+  const operation=name(row.perfumeConversionType||row.perfumeStockOperationType||row.perfumeSaleMode||row.kind||entityType);
+  const split=operation==="perfume-split",recombine=operation==="perfume-recombine";
+  const outgoing=lines.find(l=>Number(l.quantity)<0),incoming=lines.find(l=>Number(l.quantity)>0);
+  const sourceProductId=name(row.sourceProductId||(split&&outgoing?.productId));
+  const decantProductId=name(row.decantProductId||(split&&incoming?.productId)||(recombine&&outgoing?.productId));
+  const partialProductId=name(row.partialProductId||(recombine&&incoming?.productId));
+  const measure=(unit:unknown)=>unit==="ml"?"ml":unit==="portion"?"portion":"piece";
+  const quantityUnit=key==="product"&&row.perfumeForm==="decant"&&row.perfumeStockUnit!=="ml"
+    ?"portion":measure(row.perfumeStockUnit??row.quantityUnit);
+  const lineUnit=(l:Row)=>{
+    if(l.quantityUnit)return measure(l.quantityUnit);
+    if(key==="stock"&&name(l.productId)&&[sourceProductId,partialProductId,name(row.bottleProductId)].includes(name(l.productId)))return "piece";
+    if(key==="stock"&&quantityUnit==="ml")return "ml";
+    if(key==="stock"&&decantProductId&&name(l.productId)===decantProductId)return "portion";
+    // Quantity is the billed count, not the volume taken from the liquid lot.
+    if(row.kind==="decant-sale"&&l.liquidQuantityMl==null&&l.bottleProductId)return "portion";
+    return "piece";
+  };
+  const liquidLines=lines.filter(l=>amount(l.liquidQuantityMl)!=null);
+  const usedBottles=lines.filter(l=>amount(l.bottleQuantity)!=null);
+  const profitKnown=(key==="sale"||key==="return")&&lines.length>0&&lines.every(l=>{
+    if(amount(l.grossProfit)==null)return false;
+    // Some retired returns included the full invoice line with a partial profit.
+    return key!=="return"||amount(l.costAtSale)==null||amount(l.lineTotal)==null||
+      Math.abs(Number(l.grossProfit)-(Number(l.lineTotal)-Number(l.quantity)*Number(l.costAtSale)))<1e-6;
+  });
   return {
+    edition:"perfume",operation,quantityUnit,
+    perfumeForm:name(row.perfumeForm),parentProductId:name(row.parentProductId||row.partialSourceProductId),
+    sourceProductId,decantProductId,partialProductId,bottleProductId:name(row.bottleProductId),
+    decantSizeMl:amount(row.perfumeBottleVolumeMl??row.decantSizeMl),decantPriceBasisMl:amount(row.decantPriceBasisMl),
+    partialVolumeMl:amount(row.partialVolumeMl),
+    liquidQuantityMl:amount(row.liquidQuantityMl)??(liquidLines.length?liquidLines.reduce((n,l)=>n+Number(l.liquidQuantityMl),0):undefined),
+    bottleQuantity:amount(row.bottleQuantity)??(usedBottles.length?usedBottles.reduce((n,l)=>n+Number(l.bottleQuantity),0):undefined),
     number:name(row.number),label:name(row.name||row.title||row.expenseCategoryName||row.kind||entityType),
     party:name(row.partyName),warehouse:name(row.warehouseName),method:name(row.paymentAccountName||row.paymentMethod),
     ...(day?{day}:{}),total:amount(row.total??row.amount),paid:amount(row.paidTotal),due:amount(row.dueTotal),
     price:amount(row.piecePrice),cost:amount(row.pieceCost),packSize:amount(row.packSize),balance:amount(row.net??row.balance),
-    sku:name(row.sku),category:name(row.categoryId),
-    stock:stocks?.reduce<number>((sum,x)=>sum+(amount(x)??0),0),
-    ...(key==="sale"&&lines.length&&lines.every(l=>amount(l.grossProfit)!=null)?{profit:lines.reduce((sum,l)=>sum+Number(l.grossProfit),0)}:{}),
+    sku:name(row.sku),category:key==="product"?category(name(row.id)):"",
+    stock:stocks?.reduce<number>((sum,x)=>sum+stockAmount(x),0),
+    ...(profitKnown?{profit:lines.reduce((sum,l)=>sum+Number(l.grossProfit),0)}:{}),
     ...(tenders.length?{tenders:tenders.map(t=>({method:name(t.method,160),amount:t.amount}))}:{}),
     ...(lines.length?{lines:lines.map(l=>({
       name:name(l.description||l.name||l.productId)||"—",productId:name(l.productId),quantity:amount(l.quantity)??0,
       unitPrice:amount(l.unitPrice)??0,lineTotal:amount(l.lineTotal),cost:amount(l.costAtSale),category:category(name(l.productId)),
-      packSize:amount(l.packSize),boxes:amount(l.boxes),pieces:amount(l.pieces)
+      packSize:amount(l.packSize),boxes:amount(l.boxes),pieces:amount(l.pieces),
+      quantityUnit:lineUnit(l),liquidQuantityMl:amount(l.liquidQuantityMl),fillMl:amount(l.fillMl),
+      bottleQuantity:amount(l.bottleQuantity),bottleProductId:name(l.bottleProductId),bottleProductName:name(l.bottleProductName)
     }))}:{})
   };
 }
@@ -99,10 +136,13 @@ export async function linkMirror(db:SqliteDatabase,binding:Binding){
     }
     db.native.prepare("INSERT INTO v7_binding VALUES(1,?)").run(JSON.stringify(binding));
     // Older invoices and products may predate the transaction journal.
-    const seen=new Set<string>();
-    for(const row of db.native.prepare("SELECT data_json FROM audit_events WHERE json_extract(data_json,'$.action')='activity.operation' AND json_extract(data_json,'$.status')='committed'").iterate() as Iterable<{data_json:string}>){
+    const seen=new Set<string>(),lastProducts=new Map<string,Row|null>();
+    for(const row of db.native.prepare("SELECT data_json FROM audit_events WHERE json_extract(data_json,'$.action')='activity.operation' AND json_extract(data_json,'$.status')='committed' ORDER BY rowid").iterate() as Iterable<{data_json:string}>){
       const event=JSON.parse(row.data_json) as ActivityRow;
-      for(const change of event.changes??[])seen.add(change.entityType+":"+change.entityId);
+      for(const change of event.changes??[]){
+        seen.add(change.entityType+":"+change.entityId);
+        if(change.entityType==="product")lastProducts.set(change.entityId,change.after);
+      }
     }
     const insert=db.native.prepare("INSERT OR IGNORE INTO v7_outbox(key,payload) VALUES(?,?)");
     const category=categoryReader(db);
@@ -135,6 +175,20 @@ export async function linkMirror(db:SqliteDatabase,binding:Binding){
       SELECT record_key FROM audit_events WHERE json_extract(data_json,'$.action')='activity.operation'
         AND json_extract(data_json,'$.status')='committed' AND json_extract(data_json,'$.entityType') NOT IN ('session','user')
       ORDER BY rowid`);
+    // A journal imported from older editions can predate lot fields or the last
+    // stock correction. Reconcile only stale products after the history, without
+    // inventing a purchase or applying any sale to the balance a second time.
+    for(const row of sourceRows("products")){
+      const product=JSON.parse(row.data_json) as Row,entityId=name(product.id,512);
+      if(!lastProducts.has(entityId))continue;
+      const before=lastProducts.get(entityId),current=project(product,"product",category);
+      if(before&&Boolean(before.isArchived)===Boolean(product.isArchived)&&
+        JSON.stringify(project(before,"product",category))===JSON.stringify(current))continue;
+      const id="snapshot-"+randomUUID();
+      const event={...current,id,entityId:identifier(entityId),at:new Date().toISOString(),kind:"product",
+        operation:"inventory-snapshot",action:product.isArchived?"delete":"update",actor:"مطابقة المخزون"};
+      insert.run(id,JSON.stringify([event]));
+    }
   });
 }
 function categoryReader(db:SqliteDatabase){

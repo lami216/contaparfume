@@ -19,7 +19,7 @@ await mkdir(shellOutput, {recursive: true});
 const repositoryPackage = JSON.parse(await readFile(path.join(repositoryRoot, "package.json"), "utf8"));
 const shellMarkerName = "alkarna-shell-runtime-marker";
 const shellPackage = {
-  name: repositoryPackage.name,
+  name: `${repositoryPackage.name}-trial9`,
   version: repositoryPackage.version,
   description: repositoryPackage.description,
   author: repositoryPackage.author,

@@ -2,10 +2,12 @@
 const {app,BrowserWindow,Menu,shell,dialog,session,ipcMain,safeStorage}=require('electron');
 const {createNativeBackupService,registerNativeBackupHandler}=require('./native-backup.cjs');
 const {createIsolatedBackupWriter}=require('./backup-writer.cjs');
-const PRODUCT_NAME='الكرنة للعطور';
-const APP_ID='mr.alkarna.perfume.desktop';
-const USER_DATA_DIR='AlKarna-Perfume';
+const PRODUCT_NAME='الكرنة للعطور - تجربة 9';
+const APP_ID='mr.alkarna.perfume.desktop.trial9';
+const USER_DATA_DIR='AlKarna-Perfume-Trial9';
 const LOCALE_COOKIE='alkarna_locale';
+// Packaged credentials can only be sent to the configured service.
+if(app.isPackaged)process.env.ALKARNA_V7_ORIGIN='https://www.alkarne.online';
 app.setName(PRODUCT_NAME);
 const isolatedUserData=require('node:path').join(app.getPath('appData'),USER_DATA_DIR);
 require('node:fs').mkdirSync(isolatedUserData,{recursive:true});
@@ -60,7 +62,7 @@ function registerPrintingHandlers(){if(printingHandlersRegistered)return;printin
  });
 }
 const stopServer=()=>new Promise(resolve=>{if(!server||server.exitCode!==null)return resolve();const timer=setTimeout(()=>{server?.kill('SIGKILL');resolve()},5000);server.once('exit',()=>{clearTimeout(timer);resolve()});server.kill()});
-async function failStartup(){ready=false;stamp(`health timeout; log=${logPath}`);await stopServer();logStream?.end();dialog.showErrorBox(PRODUCT_NAME,`تعذر تشغيل الكرنة للعطور.\nراجع سجل التشغيل:\n${logPath}`);app.quit()}
+async function failStartup(){ready=false;stamp(`health timeout; log=${logPath}`);await stopServer();logStream?.end();dialog.showErrorBox(PRODUCT_NAME,`تعذر تشغيل الكرنة للعطور - تجربة 9.\nراجع سجل التشغيل:\n${logPath}`);app.quit()}
 async function requestDesktopClose(){try{await nativeBackup?.waitForIdle()}catch{/* reported by the save caller */}return closeFlow.requestClose()}
 async function installSecret(userData){
  if(!process.env.ALKARNA_V7_ORIGIN||!safeStorage.isEncryptionAvailable())return '';
@@ -100,7 +102,7 @@ async function start(){
  const port=await freePort(),userData=app.getPath('userData'),root=app.isPackaged?join(process.resourcesPath,'alkarna-runtime'):process.cwd(),entry=app.isPackaged?join(root,'server.js'):join(root,'node_modules','next','dist','bin','next'),args=app.isPackaged?[entry]:[entry,'dev','-H','127.0.0.1','-p',String(port)];
  const logs=join(userData,'logs');mkdirSync(logs,{recursive:true});logPath=join(logs,'desktop-server.log');logStream=createWriteStream(logPath,{flags:'a'});stamp(`spawn port=${port} executable=${process.execPath} cwd=${root} entry=${entry}`);
  const installKey=await installSecret(userData);
- server=spawn(process.execPath,args,{cwd:root,env:{...process.env,ALKARNA_V7_INSTALL_SECRET:installKey,ELECTRON_RUN_AS_NODE:'1',NODE_ENV:app.isPackaged?'production':'development',ALKARNA_DESKTOP:'1',ALKARNA_DESKTOP_TOKEN:desktopToken,HOSTNAME:'127.0.0.1',PORT:String(port),ALKARNA_USER_DATA:userData,ALKARNA_DATABASE_PATH:join(userData,'data','alkarna-perfume.sqlite'),ALKARNA_LICENSE_STATE_PATH:join(process.env.LOCALAPPDATA||userData,'PayZone','AlKarna-Perfume-Licensing','state-v2.json'),ALKARNA_LICENSE_DISABLE_REGISTRY:'1'},stdio:['ignore','pipe','pipe'],windowsHide:true});
+ server=spawn(process.execPath,args,{cwd:root,env:{...process.env,ALKARNA_V7_INSTALL_SECRET:installKey,ELECTRON_RUN_AS_NODE:'1',NODE_ENV:app.isPackaged?'production':'development',ALKARNA_DESKTOP:'1',ALKARNA_DESKTOP_TOKEN:desktopToken,HOSTNAME:'127.0.0.1',PORT:String(port),ALKARNA_USER_DATA:userData,ALKARNA_DATABASE_PATH:join(userData,'data','alkarna-perfume.sqlite'),ALKARNA_LICENSE_STATE_PATH:join(process.env.LOCALAPPDATA||userData,'PayZone','AlKarna-Perfume-Trial9-Licensing','state-v2.json'),ALKARNA_LICENSE_DISABLE_REGISTRY:'1'},stdio:['ignore','pipe','pipe'],windowsHide:true});
  server.stdout.on('data',chunk=>logStream.write(chunk));server.stderr.on('data',chunk=>logStream.write(chunk));server.on('error',error=>stamp(`child error: ${error.stack||error}`));server.on('exit',(code,signal)=>{stamp(`child exit code=${code} signal=${signal}`);if(ready&&!quitting){dialog.showErrorBox(PRODUCT_NAME,`توقف خادم الكرنة بشكل غير متوقع.\nراجع سجل التشغيل:\n${logPath}`);window?.destroy();app.quit()}});
  const url=`http://127.0.0.1:${port}`;serverUrl=url;for(let i=0;i<120;i++){if(server.exitCode!==null)break;try{const response=await fetch(`${url}/api/health`);if(response.status===200){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}if(!ready)return failStartup();stamp('health ready');stamp(`native-save app=${app.getVersion()} electron=${process.versions.electron} chrome=${process.versions.chrome} platform=${process.platform}`);
  window=new BrowserWindow({title:PRODUCT_NAME+' — '+app.getVersion(),width:1500,height:900,minWidth:1100,minHeight:700,icon:join(root,'public','alkarna-logo.png'),webPreferences:{preload:join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true}});const expectedOrigin=new URL(url).origin,isLocal=target=>{try{return new URL(target).origin===expectedOrigin}catch{return false}};
@@ -114,7 +116,7 @@ async function start(){
  window.webContents.on('did-fail-load',(_event,errorCode,errorDescription,validatedURL,isMainFrame)=>{
   if(!isMainFrame||quitting||!isLocal(validatedURL))return;
   stamp(`main-frame load failed code=${errorCode} description=${errorDescription} url=${validatedURL}`);
-  const recovery=`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>${PRODUCT_NAME}</title><style>body{font-family:Tahoma,Arial,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f7f8fa;color:#1f2937}.card{width:min(520px,88vw);background:white;border:1px solid #ddd;border-radius:14px;padding:28px;text-align:center;box-shadow:0 12px 36px #0002}button{border:0;border-radius:9px;padding:10px 18px;background:#1967d2;color:white;font-weight:700;cursor:pointer}</style><body><div class="card"><h2>تعذر تحميل الصفحة داخل الكرنة للعطور</h2><p>لم يتم إغلاق البرنامج أو تغيير البيانات. اضغط إعادة المحاولة للرجوع إلى النظام.</p><button onclick="location.replace('${url}')">إعادة المحاولة</button></div></body></html>`;
+  const recovery=`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>${PRODUCT_NAME}</title><style>body{font-family:Tahoma,Arial,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f7f8fa;color:#1f2937}.card{width:min(520px,88vw);background:white;border:1px solid #ddd;border-radius:14px;padding:28px;text-align:center;box-shadow:0 12px 36px #0002}button{border:0;border-radius:9px;padding:10px 18px;background:#1967d2;color:white;font-weight:700;cursor:pointer}</style><body><div class="card"><h2>تعذر تحميل الصفحة داخل الكرنة للعطور - تجربة 9</h2><p>لم يتم إغلاق البرنامج أو تغيير البيانات. اضغط إعادة المحاولة للرجوع إلى النظام.</p><button onclick="location.replace('${url}')">إعادة المحاولة</button></div></body></html>`;
   void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(recovery)}`).catch(error=>stamp(`recovery page failed: ${error.stack||error}`));
  });
  window.maximize();

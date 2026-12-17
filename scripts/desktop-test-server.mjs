@@ -35,7 +35,7 @@ async function packagedRuntime() {
   }
   const relocatedTree = join(relocatedPackageDirectory, preferred[0].name);
   await cp(tree, relocatedTree, {recursive: true, dereference: true});
-  const executable = (await readdir(relocatedTree)).find((file) => file === 'AlKarnaPerfume.exe');
+  const executable = (await readdir(relocatedTree)).find((file) => file === 'AlKarnaPerfumeTrial9.exe');
   if (!executable) throw new Error(`Packaged Electron executable missing from ${relocatedTree}`);
   const shellProbe = spawnSync(join(relocatedTree, executable), ['-e', `
     const path = require('node:path');
