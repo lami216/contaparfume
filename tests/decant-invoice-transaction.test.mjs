@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { buildSalesPerformance } from "../lib/reports.ts";
+import { toMirrorEvents } from "../lib/mirror-outbox.ts";
 import { sqliteHarness } from "./sqlite-harness.mjs";
 import { execute } from "../app/api/command/route.ts";
 import { isEffectiveFinancialMovement } from "../lib/document-read-model.ts";
@@ -223,6 +225,18 @@ test("decant split payments reverse each account, debt, perfume lot and bottle e
     });
     const sale = await db.collection("documents").findOne({ id: saleId });
     assert.deepEqual(sale.tenders, mixed.tenders);
+    const performance = () => buildSalesPerformance(db, sale.businessDate, sale.businessDate);
+    const mirror = (before, after) => toMirrorEvents({
+      id: "test-activity", recordedAt: sale.recordedAt,
+      changes: [{ entityType: "document", entityId: saleId, before, after }],
+    })[0];
+    const summary = await performance();
+    assert.deepEqual([summary.totals.count, summary.totals.revenue, summary.totals.paid,
+      summary.totals.due, summary.totals.profit], [1, 200, 150, 50, 170]);
+    const created = mirror(null, sale);
+    assert.deepEqual([created.kind, created.action, created.paid, created.due, created.profit],
+      ["sale", "create", 150, 50, 170]);
+    assert.deepEqual(created.tenders, mixed.tenders);
     assert.equal(sale.lines[0].grossProfit, 170);
     await check(1100, 250, 50, 0, 2, 8);
     await command({
@@ -231,8 +245,16 @@ test("decant split payments reverse each account, debt, perfume lot and bottle e
       tenders: [{ method: "bank-test", amount: 130 }, { method: "cash-test", amount: 70 }],
     });
     await check(1070, 330, 0, 0, 2, 8);
+    const edited = await db.collection("documents").findOne({ id: saleId });
+    const revised = mirror(sale, edited);
+    assert.deepEqual([revised.action, revised.before.due, revised.due], ["update", 50, 0]);
+    const updated = (await performance()).totals;
+    assert.deepEqual([updated.count, updated.paid, updated.due], [1, 200, 0]);
     await command({ type: "decant-sale.void", documentId: saleId });
     await check(1000, 200, 0, 0, 4, 10);
+    const cancelled = await db.collection("documents").findOne({ id: saleId });
+    assert.equal(mirror(edited, cancelled).action, "void");
+    assert.equal((await performance()).totals.count, 0);
     const purchaseId = await command({
       type: "decant-purchase.post", partyId: "supplier-test", ...mixed,
       lines: [{ productId: "bottle-test", quantity: 4, unitPrice: 50 }],

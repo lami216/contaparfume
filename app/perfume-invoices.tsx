@@ -244,7 +244,8 @@ function InvoiceHistory({ title, emptyLabel, documents, openDoc, onEdit, canMana
   const statusParty = (document: DocumentRecord) => {
     const isNote = document.paymentMethod === "note" || Number(document.dueTotal ?? 0) > 0;
     const party = document.partyName?.trim() || (kind === "sale" ? tr("بيع تقسيمات مباشر") : tr("شراء زجاج مباشر"));
-    return party + " · " + (isNote ? tr("ملاحظة") : tr("مدفوعة"));
+    const outstanding = Number(document.dueTotal ?? 0);
+    return party + " · " + (isNote ? ((outstanding > 0 && outstanding < document.total ? money(outstanding) + " " : "") + tr("ملاحظة / دين")) : tr("مدفوعة"));
   };
   const columns = useMemo(() => [
     { key: "number", type: "number" as const, get: (document: DocumentRecord) => document.sequence ?? document.number },

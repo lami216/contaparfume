@@ -88,9 +88,9 @@ test("common bank, party and history UI messages follow the selected language", 
   assert.match(app, /<FramedSection title=\{tr\(presentation\.management\)\}/);
   assert.match(app, /tr\(presentation\.created\)/);
   assert.match(app, /placeholder=\{tr\(presentation\.name\)\}/);
-  assert.match(app, /if \(credit\) return `\$\{customer\} · \$\{tr\("ملاحظة"\)\}`/);
+  assert.match(app, /if\(credit\)return customer.*money\(document\.dueTotal\).*tr\("ملاحظة \/ دين"\)/);
   assert.match(app, /setFailure\(error instanceof Error\?translateApiError\(locale,error\.message\):tr\("تعذر تحميل السجلات"\)\)/);
-  for (const label of ["إدارة العملاء", "إدارة الموردين", "إدارة التجار", "تمت إضافة العميل", "تمت إضافة المورد", "تمت إضافة التاجر", "اسم العميل", "اسم المورد", "اسم التاجر", "ملاحظة", "من", "إلى"]) {
+  for (const label of ["إدارة العملاء", "إدارة الموردين", "إدارة التجار", "تمت إضافة العميل", "تمت إضافة المورد", "تمت إضافة التاجر", "اسم العميل", "اسم المورد", "اسم التاجر", "ملاحظة", "ملاحظة / دين", "من", "إلى"]) {
     assert.doesNotMatch(translate("fr", label), /[\u0600-\u06FF]/, label);
   }
 });
