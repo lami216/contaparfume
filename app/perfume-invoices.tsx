@@ -34,6 +34,26 @@ import DecantInvoiceProductSearch, { type DecantInvoiceSearchItem } from "./deca
 import DecantFillPicker from "./decant-fill-picker";
 import { DEFAULT_PERFUME_SETTINGS, lineLiquidMl, roundMl, suggestedDecantPrice } from "./perfume-volume";
 
+
+function decantAccounts(data: BootstrapData, doc: DocumentRecord | null) {
+  if (!doc) return activePaymentAccounts(data.paymentAccounts);
+  const retained = new Set(doc.tenders?.map(part => part.method) ?? [doc.paymentMethod]);
+  return data.paymentAccounts.map(account => retained.has(account.id) || retained.has(account.code)
+    ? { ...account, isActive: true, isArchived: false }
+    : account);
+}
+function useDecantDate(key:string) {
+  const [explicit,setExplicit] = useDecantSessionDraft(key, "");
+  const [today,setToday] = useState(localBusinessDay);
+  useEffect(() => {
+    const refresh = () => setToday(localBusinessDay());
+    const timer = window.setInterval(refresh, 60_000);
+    window.addEventListener("focus", refresh);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
+  }, []);
+  return [explicit || today, setExplicit] as const;
+}
+
 type RunCommand = (body: Record<string, unknown>, message: string, afterSuccess?: () => void) => Promise<unknown>;
 type Props = { data: BootstrapData; run: RunCommand; openDoc: (id: string) => void; requestPrint: (id: string) => void; editRequest?: string | null; clearEditRequest?: () => void; onRemainderEdit?: (id:string)=>void };
 type DraftLine = { key: string; productId: string; quantity: string; unitPrice: string; bottleProductId: string; fillMl?: string; priceIsManual?:boolean };
@@ -261,7 +281,7 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
   const [editingDocumentId, setEditingDocumentId] = useDecantSessionDraft<string | null>("sale-editing", null);
   const editingDocument = editingDocumentId ? data.documents.find(document => document.id === editingDocumentId && document.kind === "decant-sale" && document.perfumeSaleMode!=="remainder" && document.status === "posted") ?? null : null;
   const warehouseId = editingDocument?.warehouseId ?? defaultWarehouse?.id ?? "";
-  const accounts = data.paymentAccounts.filter(account=>activePaymentAccounts([account]).length>0||editingDocument?.paymentMethod===account.id||editingDocument?.paymentMethod===account.code);
+  const accounts = decantAccounts(data, editingDocument);
   const customers = data.parties.filter(party => supportsPartyRole(party, "customer") && (!party.isArchived||party.id===editingDocument?.partyId));
   const decants = data.products.filter(product => product.perfumeForm === "decant"&&(!product.isArchived||editingDocument?.lines.some(line=>line.productId===product.id)));
   const bottles = data.products.filter(product => product.perfumeForm === "bottle"&&(!product.isArchived||editingDocument?.lines.some(line=>line.productId===product.id||line.bottleProductId===product.id)));
@@ -270,7 +290,7 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
   const [parts,setParts] = useDecantSessionDraft<SplitPart[]>("sale-parts", [{method:"",amount:null}]);
   const [partyId, setPartyId] = useDecantSessionDraft("sale-party", "");
   const [lines, setLines] = useDecantSessionDraft<DraftLine[]>("sale-lines", []);
-  const [businessDate, setBusinessDate] = useDecantSessionDraft("sale-business-date", localBusinessDay());
+  const [businessDate, setBusinessDate] = useDecantDate("sale-business-date");
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
   const [printAfterSave, setPrintAfterSave] = useState(false);
@@ -293,7 +313,7 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
     disabled: stockInWarehouse(product, warehouseId) + restoredStock(product.id) <= 0,
   }));
 
-  const reset = () => { setLines([]); setPartyId(""); setParts([{method:"",amount:null}]); setBusinessDate(localBusinessDay()); setEditingDocumentId(null); setLocalError(""); };
+  const reset = () => { setLines([]); setPartyId(""); setParts([{method:"",amount:null}]); setBusinessDate(""); setEditingDocumentId(null); setLocalError(""); };
   const newInvoice = async () => { if ((!editingDocumentId && !lines.length && !partyId && !paymentMethod) || await confirmAction({message:tr("لديك تغييرات غير محفوظة. هل تريد بدء فاتورة جديدة؟")})) reset(); };
   const loadDocument = async (document: DocumentRecord) => {
     if ((editingDocumentId || lines.length || partyId || paymentMethod) &&
@@ -372,6 +392,9 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
         if (stockInWarehouse(bottle, warehouseId) + restoredStock(bottle.id) < needed) { setLocalError(tr("مخزون زجاج التقسيمات غير كافٍ")); return; }
       }
     }
+    const today = localBusinessDay();
+    const unchanged = editingDocument && businessDate === invoiceHistoryDisplayDay(editingDocument);
+    if (!unchanged && businessDate !== today && !await confirmAction({tone:"warning", title:tr("invoice.accountingDate"), message:tr("changes.confirmDate", {day:businessDate, today})})) return;
     setBusy(true);
     try {
       const savedId = await run({
@@ -455,16 +478,16 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
 export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, editRequest, clearEditRequest }: Props) {
   const confirmAction = useAppConfirm();
   const defaultWarehouse = preferredWarehouse(data.warehouses) ?? null;
-  const accounts = activePaymentAccounts(data.paymentAccounts);
-  const suppliers = data.parties.filter(party => supportsPartyRole(party, "supplier") && party.isArchived !== true);
   const bottles = useMemo(() => activeProducts(data.products).filter(product => product.perfumeForm === "bottle"), [data.products]);
   const recent = useMemo(() => data.documents.filter(document => document.kind === "decant-purchase"), [data.documents]);
   const [editingDocumentId, setEditingDocumentId] = useDecantSessionDraft<string | null>("purchase-editing", null);
   const editingDocument = editingDocumentId ? data.documents.find(document => document.id === editingDocumentId && document.kind === "decant-purchase" && document.status === "posted") ?? null : null;
+  const accounts = decantAccounts(data, editingDocument);
+  const suppliers = data.parties.filter(party => supportsPartyRole(party, "supplier") && (!party.isArchived || party.id===editingDocument?.partyId));
   const [parts,setParts] = useDecantSessionDraft<SplitPart[]>("purchase-parts", [{method:"",amount:null}]);
   const [partyId, setPartyId] = useDecantSessionDraft("purchase-party", "");
   const [lines, setLines] = useDecantSessionDraft<DraftLine[]>("purchase-lines", []);
-  const [businessDate, setBusinessDate] = useDecantSessionDraft("purchase-business-date", localBusinessDay());
+  const [businessDate, setBusinessDate] = useDecantDate("purchase-business-date");
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
   const [printAfterSave, setPrintAfterSave] = useState(false);
@@ -482,7 +505,7 @@ export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, 
     available: stockInWarehouse(product, purchaseWarehouseId),
   }));
 
-  const reset = () => { setLines([]); setPartyId(""); setParts([{method:"",amount:null}]); setBusinessDate(localBusinessDay()); setEditingDocumentId(null); setLocalError(""); };
+  const reset = () => { setLines([]); setPartyId(""); setParts([{method:"",amount:null}]); setBusinessDate(""); setEditingDocumentId(null); setLocalError(""); };
   const newInvoice = async () => { if ((!editingDocumentId && !lines.length && !partyId && !paymentMethod) || await confirmAction({message:tr("لديك تغييرات غير محفوظة. هل تريد بدء فاتورة جديدة؟")})) reset(); };
   const loadDocument = async (document: DocumentRecord) => {
     if ((editingDocumentId || lines.length || partyId || paymentMethod) &&
@@ -523,6 +546,9 @@ export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, 
     if (paymentMethod === "note" && !partyId) { setLocalError(tr("اختر موردًا عند الشراء الآجل")); return; }
     if (result.reason || !paymentMethod) { setLocalError(tr("اختر وسيلة الدفع")); return; }
     if (lines.some(line => !Number.isInteger(n(line.quantity)) || n(line.quantity) <= 0 || n(line.unitPrice) <= 0)) { setLocalError(tr("راجع الكمية وسعر الشراء")); return; }
+    const today = localBusinessDay();
+    const unchanged = editingDocument && businessDate === invoiceHistoryDisplayDay(editingDocument);
+    if (!unchanged && businessDate !== today && !await confirmAction({tone:"warning", title:tr("invoice.accountingDate"), message:tr("changes.confirmDate", {day:businessDate, today})})) return;
     setBusy(true);
     try {
       const savedId = await run({

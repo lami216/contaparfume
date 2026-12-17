@@ -66,11 +66,10 @@ export async function runInvoiceActivityScenarios({ cdp, origin, command, databa
   await evaluate('window.__smokeNotesReadMode=false;window.__smokeSetLocale("ar")');
   for (const kind of ["purchase", "sale"]) {
     const workspace = kind === "sale" ? ".pos-workspace" : ".purchase-workspace";
-    const paymentRow = kind === "sale" ? ".pos-payment-row" : ".purchase-payment-row";
+    const paymentRow = ".p2-pay";
     await cdp.call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     assert.equal(await evaluate(`window.__smokeSetView(${JSON.stringify(kind)})`), true);
     await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(workspace)}))`), kind);
-    await click(workspace + " .invoice-meta-row .meta-option:not(.secondary)");
     const placement = await evaluate(`(() => {
       const root = document.querySelector(${JSON.stringify(workspace)});
       const toolbar = root.querySelector(".invoice-editor-toolbar");
@@ -78,18 +77,19 @@ export async function runInvoiceActivityScenarios({ cdp, origin, command, databa
       const checkoutRow = root.querySelector(${JSON.stringify(paymentRow)});
       const center = element => { const rect = element.getBoundingClientRect(); return rect.top + rect.height / 2; };
       const headerCenters = [...toolbar.children].map(center);
-      const checkoutCenters = [...checkoutRow.querySelectorAll(".payment-account-select, .combobox-trigger, .pos-quick-customer-button")].map(center);
+      const checkoutCenters = [...checkoutRow.querySelectorAll(".combobox-trigger, .pos-quick-customer-button")].map(center);
       return {
         dateBelowParty: checkoutRow.nextElementSibling === reportDate,
         dateInToolbar: Boolean(toolbar.querySelector(".invoice-accounting-date")),
         headerSpread: Math.max(...headerCenters) - Math.min(...headerCenters),
+        paymentFirst: center(checkoutRow.querySelector(".payment-account-select")) < Math.min(...checkoutCenters),
         checkoutCount: checkoutCenters.length,
         checkoutSpread: Math.max(...checkoutCenters) - Math.min(...checkoutCenters),
       };
     })()`);
     assert(placement.dateBelowParty && !placement.dateInToolbar, kind + " accounting date belongs beneath the party selector");
     assert(placement.headerSpread <= 2, kind + " desktop toolbar controls share one row");
-    assert(placement.checkoutCount === 3 && placement.checkoutSpread <= 2, kind + " direct payment, party and add-party button share one row");
+    assert(placement.paymentFirst && placement.checkoutCount === 2 && placement.checkoutSpread <= 2, kind + " payment comes first and the party selector aligns with the add-party button");
     if (kind === "purchase") await choose(workspace + " .purchase-details > label .combobox-trigger", warehouse.name);
     await fill(workspace + ' .search-panel input[aria-label="بحث المنتج"]', productName);
     await until(() => evaluate(`Boolean(document.getElementById(${JSON.stringify("product-result-" + productId)}))`), "product search");
@@ -99,11 +99,15 @@ export async function runInvoiceActivityScenarios({ cdp, origin, command, databa
     await fill(row + " td:nth-child(2) input", kind === "purchase" ? 2 : 1);
     await fill(row + " td:nth-child(3) input", kind === "purchase" ? 10 : 25);
     await fill(workspace + " .invoice-accounting-date input", dates[kind]);
-    await click(workspace + " .invoice-meta-row .secondary");
+    await fill(workspace + " .workspace-checkout .payment-account-select", "note");
+    assert(await evaluate(`Boolean(document.querySelector(${JSON.stringify(workspace + " .p2-party[data-required=true]") }))`), "Debt requires a party");
     await choose(workspace + (kind === "sale" ? " .pos-customer-compact" : " .purchase-supplier") + " .combobox-trigger", partyName + " (تاجر)");
     layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: workspace + " .invoice-accounting-date", name: "invoice-accounting-date-" + kind + "-ar", widths: [1280, 760, 480] }));
     const started = Date.now();
     await click(workspace + " .checkout-footer button.primary.wide");
+    await until(() => evaluate('Boolean(document.querySelector(".app-confirm-actions button.warn"))'), "different accounting date warning");
+    assert((await evaluate('document.querySelector(".app-confirm-dialog").textContent')).includes(dates[kind]));
+    await click(".app-confirm-actions button.warn");
     await until(async () => {
       stored[kind] = (await database.collection("documents").find({ kind, status: "posted", partyId }).toArray()).find(item => item.lines?.some(line => line.productId === productId));
       return stored[kind] && await evaluate('!window.__payrollBusy');
@@ -135,6 +139,8 @@ export async function runInvoiceActivityScenarios({ cdp, origin, command, databa
   assert.equal(updated.after.total, 27);
   assert((await query("/api/activity?search=" + short)).rows.some(row => row.entityId === paymentId && row.reference === short));
   assert(!(await query("/api/activity?from=" + dates.sale + "&to=" + dates.sale)).rows.some(row => row.entityId === stored.sale.id));
+  assert(!(await query("/api/activity?scope=changes&search=" + short)).rows.some(row => row.entityId === paymentId));
+  await command({type:"party-cash.update",documentId:paymentId,direction:"receive",amount:6,paymentMethod:"cash",note:"بيان اختبار السجل"});
   assert.equal(await evaluate('window.__smokeSetView("activity-report")'), true);
   await until(() => evaluate('Boolean(document.querySelector(".activity-workspace input[type=search]"))'), "journal filters");
   await fill('.activity-workspace input[type=search]', short);
@@ -200,12 +206,12 @@ export async function runInvoiceActivityScenarios({ cdp, origin, command, databa
   await openJournalRow("party-cash.update");
   assert.match(await detailsText(".activity-detail-facts"), /تغيير مبلغ القبض التجريبي/);
   const changedPayment = await detailsText(".activity-change-list");
-  assert.match(changedPayment, /5/);
+  assert.match(changedPayment, /6/);
   assert.match(changedPayment, /8/);
   await closeDetails();
   layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: ".activity-filters", name: "activity-report-ar", widths: [1280, 760, 480] }));
   await evaluate('window.__smokeSetLocale("fr")');
-  await until(() => evaluate('document.querySelector(".activity-results legend")?.textContent==="Journal des opérations"'), "French journal");
+  await until(() => evaluate('document.querySelector(".activity-results legend")?.textContent==="Journal des modifications"'), "French journal");
   layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: ".activity-filters", name: "activity-report-fr", widths: [1280, 480] }));
   await evaluate('window.__smokeSetLocale("ar")');
   return { invoiceIds: [stored.purchase.id, stored.sale.id], paymentReference: short, activityCount: affected.length, verifiedDecantSettlement: settlementId, verifiedDecantSale: decantSaleId, layouts };

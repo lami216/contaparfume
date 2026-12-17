@@ -47,7 +47,11 @@ test("historical payment editors preserve only the selected inactive account",()
   const selector=app.slice(app.indexOf("type PaymentAccountSelectProps"),app.indexOf("function InvoiceEditorToolbar"));
   assert.match(selector,/preserveSelected/);
   assert.match(selector,/selected=activeOnly&&preserveSelected&&value\?accounts\.find\(account=>account\.id===value\|\|account\.code===value\):undefined/);
-  assert.equal((app.match(/preserveSelected=\{Boolean\(editingDocumentId\)\}/g)??[]).length,2);
+  const invoices=app.slice(app.indexOf("function invoiceAccounts"),app.indexOf("function restoredTenders"));
+  assert.match(invoices,/if\(!editing\)return data\.paymentAccounts/);
+  assert.match(invoices,/new Set\(editing\.tenders\?\.map\(t=>t\.method\)\?\?\[editing\.paymentMethod\]\)/);
+  assert.match(invoices,/previous\.has\(a\.id\)\|\|previous\.has\(a\.code\)\?\{\.\.\.a,isActive:true,isArchived:false\}:a/);
+  assert.equal((app.match(/split\(total,tenders,invoiceAccounts\(data,editingDocument\)\)/g)??[]).length,2);
   const expenses=app.slice(app.indexOf("function Expenses"),app.indexOf("type FinancialDetail"));
   assert.match(expenses,/activeOnly preserveSelected=\{Boolean\(editingExpenseId\)\}/);
   const party=app.slice(app.indexOf("function PartyPage"),app.indexOf("export const ALL_WAREHOUSES"));

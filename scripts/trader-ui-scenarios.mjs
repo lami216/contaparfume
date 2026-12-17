@@ -47,7 +47,8 @@ export async function runTraderScenarios({ cdp, origin, command, database, scree
     await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(row + " .invoice-line-total-input")}))`), kind + " product added");
     await fill(row + " td:nth-child(2) input", kind === "purchase" ? 2 : 1);
     await fill(row + " td:nth-child(3) input", kind === "purchase" ? 10 : 30);
-    await click(workspace + " .invoice-meta-row .secondary");
+    await fill(workspace + " .workspace-checkout .payment-account-select", "note");
+    assert(await evaluate(`Boolean(document.querySelector(${JSON.stringify(workspace + " .p2-party[data-required=true]") }))`), "Debt requires a party");
     await choose(workspace + (kind === "sale" ? " .pos-customer-compact" : " .purchase-supplier") + " .combobox-trigger", name + " (تاجر)");
     await click(workspace + " .checkout-footer button.primary.wide");
     let document;

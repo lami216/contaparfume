@@ -318,7 +318,7 @@ async function persistInvoice(db: Db, session: ClientSession, document: Record<s
 async function finishSaleInvoice(db: Db, session: ClientSession, body: Input, doc: Record<string, unknown>, party: Record<string, unknown> | null | undefined, partyId: string, existing?: Record<string, unknown>) {
   const paymentMethod = text(doc.paymentMethod), total = Number(doc.total), suppliedCash = body.cashAmount;
   const split = body.tenders!==undefined || Array.isArray(existing?.tenders)
-    ? await resolveTenders(db,session,body,Number(total.toFixed(6)),existing) : null;
+    ? await resolveTenders(db,session,body,total,existing) : null;
   const settlementAmount = suppliedCash == null || suppliedCash === "" ? (paymentMethod === "note" ? 0 : total) : positive(suppliedCash, "المبلغ المستلم", true);
   if (!split && (paymentMethod === "note" ? settlementAmount !== 0 : settlementAmount !== total))
     throw new PerfumeInvoiceCommandError("الدفع الجزئي داخل الفاتورة غير مدعوم. الفاتورة إما مدفوعة بالكامل أو ملاحظة بالكامل، ثم تُسجل أي دفعة لاحقة من حساب الطرف.", 409);
@@ -336,7 +336,7 @@ async function postSale(db: Db, session: ClientSession, body: Input, existing?: 
   if (body.perfumeSaleMode != null || body.lotId != null || body.quantityMl != null || body.totalPrice != null)
     throw new PerfumeInvoiceCommandError("استخدم بيع المتبقي من منطقة التحويل لبيع السائل دون زجاجة", 409);
   const input = parseLines(body), paymentMethod = text(body.paymentMethod), { warehouse, warehouseId, party, partyId } = await refs(db, session, body, "customer", existing);
-  if (paymentMethod !== "note") await paymentAccount(db, session, paymentMethod);
+  if (paymentMethod !== "note" && body.tenders===undefined) await paymentAccount(db, session, paymentMethod);
   const ids = [...new Set(input.flatMap(line => [line.productId, line.bottleProductId].filter(Boolean) as string[]))];
   const found = await db.collection("products").find({ id: { $in: ids }, isArchived: { $ne: true } }, { session }).toArray();
   const products = new Map(found.map(product => [String(product.id), product]));
@@ -392,7 +392,7 @@ async function postRemainderSale(db: Db, session: ClientSession, body: Input, ex
   const note = body.note === undefined ? text(existing?.note) : text(body.note);
   if (note.length > 2000) throw new PerfumeInvoiceCommandError("ملاحظة بيع المتبقي طويلة جدًا؛ الحد الأقصى 2000 حرف");
   const {warehouse, warehouseId, party, partyId} = await refs(db, session, body, "customer", existing, input.warehouseId);
-  if (paymentMethod !== "note") await paymentAccount(db, session, paymentMethod);
+  if (paymentMethod !== "note" && body.tenders===undefined) await paymentAccount(db, session, paymentMethod);
   const product = await db.collection("products").findOne({id: input.productId, isArchived: {$ne: true}}, {session});
   if (!product) throw new PerfumeInvoiceCommandError("عطر الدفعة غير موجود", 404);
   const liquid = prepareRemainderSale(product, input.lotId, warehouseId, input.quantityMl);
@@ -417,7 +417,7 @@ async function postRemainderSale(db: Db, session: ClientSession, body: Input, ex
 
 async function postPurchase(db: Db, session: ClientSession, body: Input, existing?: Record<string, unknown>) {
   const input = parseLines(body), paymentMethod = text(body.paymentMethod), { warehouse, warehouseId, party, partyId } = await refs(db, session, body, "supplier", existing);
-  if (paymentMethod !== "note") await paymentAccount(db, session, paymentMethod);
+  if (paymentMethod !== "note" && body.tenders===undefined) await paymentAccount(db, session, paymentMethod);
   const found = await db.collection("products").find({ id: { $in: input.map(line => line.productId) }, perfumeForm: "bottle", isArchived: { $ne: true } }, { session }).toArray();
   const products = new Map(found.map(product => [String(product.id), product]));
   if (products.size !== input.length) throw new PerfumeInvoiceCommandError("فاتورة شراء زجاج التقسيمات تقبل زجاج التقسيمات فقط", 409);
@@ -432,7 +432,7 @@ async function postPurchase(db: Db, session: ClientSession, body: Input, existin
   };
   doc.total = doc.lines.reduce((sum, line) => sum + line.lineTotal, 0);
   const split = body.tenders!==undefined || Array.isArray(existing?.tenders)
-    ? await resolveTenders(db,session,body,Number(doc.total.toFixed(6)),existing) : null;
+    ? await resolveTenders(db,session,body,doc.total,existing) : null;
   if(split)Object.assign(doc,{tenders:split.tenders});
   const suppliedCash = body.cashAmount;
   const settlementAmount = suppliedCash == null || suppliedCash === "" ? (paymentMethod === "note" ? 0 : doc.total) : positive(suppliedCash, "المبلغ المدفوع", true);
@@ -535,10 +535,11 @@ async function editInvoice(db: Db, session: ClientSession, body: Input, kind: "d
       unmatched.splice(index,1);return true;
     });
   }
-  const [oldParty, oldWarehouse, oldAccount, archivedProducts] = await Promise.all([
+  const oldMethods = (Array.isArray(existing.tenders) ? existing.tenders.map(part => text(part.method)) : [oldPayment]).filter(method => method && method !== "note");
+  const [oldParty, oldWarehouse, archivedAccounts, archivedProducts] = await Promise.all([
     oldPartyId ? db.collection("parties").findOne({ id: oldPartyId }, { session }) : null,
     warehouses(db).findOne({ _id: String(existing.warehouseId) }, { session }),
-    oldPayment && oldPayment !== "note" ? db.collection("paymentAccounts").findOne({ $or: [{ id: oldPayment }, { code: oldPayment }] }, { session }) : null,
+    db.collection("paymentAccounts").find({ isArchived:true, $or:[{id:{$in:oldMethods}}, {code:{$in:oldMethods}}] }, { session }).toArray(),
     db.collection("products").find({ id: { $in: oldProductIds }, isArchived: true }, { session }).toArray(),
   ]);
   // The exact opposite of posting runs first inside the SAME SQLite transaction.
@@ -582,7 +583,7 @@ async function editInvoice(db: Db, session: ClientSession, body: Input, kind: "d
     if (current && partyNet(current as { receivable?: unknown; payable?: unknown }) === 0 && Number(current.receivable ?? 0) === 0 && Number(current.payable ?? 0) === 0)
       await db.collection("parties").updateOne({ _id: current._id }, { $set: { isArchived: true, archivedAt: oldParty.archivedAt ?? new Date(), updatedAt: new Date() } }, { session });
   }
-  if (oldAccount?.isArchived === true) {
+  for (const oldAccount of archivedAccounts) {
     const current = await db.collection("paymentAccounts").findOne({ _id: oldAccount._id }, { session });
     if (current && Number(current.balance) === 0)
       await db.collection("paymentAccounts").updateOne({ _id: current._id }, { $set: { isArchived: true, isActive: oldAccount.isActive === true, archivedAt: oldAccount.archivedAt ?? new Date(), updatedAt: new Date() } }, { session });

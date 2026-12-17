@@ -92,6 +92,14 @@ test("explicit debt is a tender and never money received",()=>{
   assert.deepEqual([partial.due,partial.paid,partial.needsParty,partial.reason],[65,35,true,""]);
   assert.equal(split(0.3,[{...cash,amount:"0.1"},bank],accounts).rows[1].amount,0.2);
 });
+test("payments preserve the exact line total, including a repriced 400/3 invoice",()=>{
+  for(const total of [800/3,0.00000001,Number.MAX_SAFE_INTEGER]){
+    const r=split(total,[cash],accounts);
+    assert.deepEqual([r.reason,r.paid,r.left,r.allocations[0].amount],["",total,0,total]);
+  }
+  const r=split(800/3,[{...cash,amount:"100"},bank],accounts);
+  assert.deepEqual([r.reason,r.paid,r.left,r.rows[1].amount],["",800/3,0,166.6666666666667]);
+});
 test("invalid, excessive, duplicate and disabled allocations are blocked",()=>{
   for(const [a,b] of [[-1,5],[101,1],[0,100],["",100],["x",2],[40,61]])assert(split(100,[{...cash,amount:a},{...bank,amount:b}],accounts).reason);
   assert(split(100,[{...cash,amount:1},cash],accounts).reason);

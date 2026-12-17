@@ -80,32 +80,45 @@ export function editAmount(product,line,field,value) {
   return {...lockPack(product,line,field), lineTotal:value, lineTotalMode:"exact", [field]:value===""?"":String(+value/divisor),
     forceUnit:line.forceUnit || (plan.byBox?"carton":"piece")};
 }
+// Match the invoice's decimal sum, including exact totals with more than six
+// decimal places. A display or carton conversion must never round a payment.
+function paymentParts(value) {
+  const [mantissa, exponent="0"]=String(Number.isFinite(value)?value:0).split("e");
+  return { amount:BigInt(mantissa.replace(".","")), places:(mantissa.split(".")[1]?.length??0)-Number(exponent) };
+}
 export function split(total, draft, accounts) {
   const choices = accounts.filter(a=>a.isActive && !a.isArchived).map(a=>a.id).concat("note");
   const multi=draft.length>1;
-  let left=round(total), paid=0, credit=0, reason="";
+  const parts=[total,...draft.map(item=>Number(item.amount))].map(paymentParts);
+  const scale=Math.max(0,...parts.map(p=>p.places));
+  const [initial,...amounts]=parts.map(p=>p.amount*(10n**BigInt(scale-p.places)));
+  const asNumber=value=>Number(String(value)+"e-"+scale);
+  let remaining=initial, received=0n, credit=0n, reason="";
   const seen=new Set();
   const rows=draft.map(({method,amount},i)=>{
     const auto=!multi || (amount==null && i===draft.length-1);
-    const text=auto?decimal(Math.max(0,left)):String(amount??"");
+    const portion=auto?(remaining>0n?remaining:0n):amounts[i];
+    const text=auto?String(asNumber(portion)):String(amount??"");
     const value=+text;
     if(!choices.includes(method)) reason ||= "method";
     else if(seen.has(method)) reason ||= "duplicate";
-    else if(!Number.isFinite(value)||value<=0||round(value)!==value) reason ||= "amount";
+    else if(!Number.isFinite(value)||value<=0||value>Number.MAX_SAFE_INTEGER) reason ||= "amount";
     seen.add(method);
-    left=round(left-value);
+    remaining-=portion;
     if(choices.includes(method)&&Number.isFinite(value)&&value>0){
-      if(method==="note") credit=round(credit+value);
-      else paid=round(paid+value);
+      if(method==="note") credit+=portion;
+      else received+=portion;
     }
     return {method,amount:value,text,auto};
   });
+  const left=asNumber(remaining),paid=asNumber(received);
   if(left<0) reason="over";
-  if(!(total>0) || !Number.isSafeInteger(Math.round(total*1e6)))reason="total";
+  if(!(total>0) || !Number.isFinite(total)||total>Number.MAX_SAFE_INTEGER)reason="total";
   const implicit=multi && left>0 && !seen.has("note") && !reason;
   if(left>0&&!implicit) reason ||= "missing";
-  const due=round(credit+(implicit?left:0));
-  const unassigned=Math.max(0,round(total-paid-due));
+  const outstanding=credit+(implicit?remaining:0n);
+  const due=asNumber(outstanding);
+  const unassigned=Math.max(0,asNumber(initial-received-outstanding));
   const allocations=rows.map(({method,amount})=>({method,amount}));
   if(implicit)allocations.push({method:"note",amount:left});
   const needsParty=seen.has("note") || implicit;

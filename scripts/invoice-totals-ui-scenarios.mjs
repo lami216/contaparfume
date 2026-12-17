@@ -83,7 +83,7 @@ export async function runInvoiceTotalsScenarios({ cdp, origin, command, database
       await evaluate(`document.getElementById(${JSON.stringify("product-result-" + productId)}).click()`);
       await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(total)}))`), "added invoice product " + kind);
     };
-    const selectCash = () => fill(workspace + " .compact-payment select", cash.id);
+    const selectCash = () => fill(workspace + " .workspace-checkout .payment-account-select", cash.id);
     const submit = () => click(workspace + " .checkout-footer button.primary.wide");
     const invoiceNumber = document => String(document.sequence ?? document.number);
     const openHistory = async document => {
@@ -140,7 +140,8 @@ export async function runInvoiceTotalsScenarios({ cdp, origin, command, database
       await fill(total, invalid);
       await settle();
       close(await value(unit), 400 / 3, "Incomplete total preserves unit price");
-      await submit();
+      assert.equal(await evaluate(`document.querySelector(${JSON.stringify(workspace + " .checkout-footer button.primary.wide")})?.disabled`), true, "Incomplete total blocks submission");
+      await evaluate(`document.querySelector(${JSON.stringify(workspace + " .checkout-footer button.primary.wide")}).click()`);
       await settle();
       assert.equal(await evaluate("window.__smokeCommandCount||0"), countBeforeInvalid, "Incomplete total never reaches mutation route");
       assert.equal(await database.collection("documents").countDocuments({ kind }), documentsBeforeInvalid);
