@@ -25,10 +25,23 @@ function useLabels(){
   const {locale}=useI18n();
   return (ar:string,fr:string)=>locale==="ar"?ar:fr;
 }
+export function ShopPasswordHelp(){
+  const t=useLabels();
+  return <details style={{fontSize:12,lineHeight:1.6,color:"#475467"}}>
+    <summary style={{cursor:"pointer",fontWeight:700,color:"#145b47"}}>
+      {t("نسيت كلمة مرور المتجر؟","Mot de passe du magasin oublié ?")}
+    </summary>
+    <p style={{margin:"5px 0 0"}}>{t(
+      "اطلب من مسؤول ContaTools تغيير كلمة مرور الأجهزة من «المتاجر» ثم «إعدادات الدخول». أعد الدخول بالحساب نفسه دون فصل الجهاز أو إعادة تفعيله.",
+      "Demandez au responsable de ContaTools de changer le mot de passe des appareils dans « Magasins » puis « Paramètres de connexion ». Reconnectez-vous avec le même compte, sans dissocier ni réactiver l’appareil."
+    )}</p>
+  </details>;
+}
 function failure(t:ReturnType<typeof useLabels>,code:string){
   switch(code){
     case "denied":return t("لم تتم الموافقة على هذا الجهاز.","Cet appareil n’est pas autorisé.");
     case "credentials":return t("تحقق من اسم المستخدم وكلمة المرور.","Vérifiez vos identifiants.");
+    case "limited":return t("محاولات كثيرة. انتظر دقيقة ثم أعد المحاولة.","Trop de tentatives. Réessayez dans une minute.");
     case "owner":return t("ادخل بحساب المالك المحلي واربط الجهاز من إعدادات الترخيص.","Connectez-vous comme propriétaire local puis ouvrez les réglages de licence.");
     case "linked":return t("افصل المتجر السابق قبل الربط.","Dissociez le magasin précédent.");
     case "license":return t("يلزم ترخيص صالح لهذا الجهاز للعمل المحلي.","Une licence valide est nécessaire pour le mode local.");
@@ -40,6 +53,7 @@ export function useRemoteLogin(){
   const t=useLabels();
   const [reply,setReply]=useState<Reply>({}),[confirming,setConfirming]=useState(false);
   async function login(username:string,password:string){
+    setReply({});
     const r=await request("login",{username,password});
     if(r.status==="cloud"&&r.url&&r.url.startsWith("https://")){
       window.open(r.url,"_blank","noopener,noreferrer");
@@ -144,12 +158,14 @@ export function ManagerConnection(){
       if(result.error)setError(failure(t,result.error));else window.location.reload();
     }}>{t("فصل الربط","Dissocier")}</button>{error&&<p role="alert">{error}</p>}</>;
   else panel=<form style={{display:"grid",gap:8}} onSubmit={async e=>{
-    e.preventDefault();const form=e.currentTarget,body=new FormData(form);form.reset();
+    e.preventDefault();if(busy||remote.confirming)return;
+    const form=e.currentTarget,body=new FormData(form);form.reset();
     setBusy(true);await remote.login(String(body.get("username")||""),String(body.get("password")||""));setBusy(false);
   }}>{!remote.confirming&&<>
     <label>{t("اسم حساب المتجر","Compte du magasin")}<input required name="username" autoComplete="off"/></label>
     <label>{t("كلمة المرور","Mot de passe")}<input required type="password" name="password" autoComplete="off"/></label>
     <button className="primary" disabled={busy}>{t("طلب اعتماد الجهاز","Demander l’approbation")}</button>
+    <ShopPasswordHelp/>
   </>}{remote.message}</form>;
   return <details className="license-section"><summary style={{cursor:"pointer"}}>{t("ربط المتجر بحساب المدير","Associer le magasin au responsable")}</summary>{panel}</details>;
 }

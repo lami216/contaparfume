@@ -46,15 +46,31 @@ test("remote enrollment requires a configured secure origin and explicit authori
   for(const origin of ["http://example.invalid","https://example.invalid/path","https://user@example.invalid"]){
     process.env.ALKARNA_V7_ORIGIN=origin;assert.equal(serviceConfig(),null);
   }
-  let status=202,response={status:"pending"};
+  let status=202,response={status:"pending"},lastBody;
   globalThis.fetch=async (url,options)=>{
     assert.equal(url,binding.origin+"/v7/device/login");
     assert.equal(options.redirect,"error");
     const body=JSON.parse(options.body);
+    lastBody=body;
     assert.equal(body.deviceId,device);assert.equal(body.deviceKey,cfg.deviceKey);
     return Response.json(response,{status});
   };
+  for(const password of ["00001234","1","٠","a"," 9 "]){
+    const answer=await enroll(cfg,{username:"00001234",password},true);
+    assert.equal(answer.status,202);
+    assert.equal(lastBody.username,"00001234");
+    assert.equal(lastBody.password,password);
+    assert.equal((await answer.json()).password,undefined);
+  }
   const creds={username:"demo",password:"sample-only"};
+  lastBody=null;
+  assert.equal((await enroll(cfg,{...creds,password:""},true)).status,400);
+  assert.equal(lastBody,null);
+  status=429;
+  const limited=await enroll(cfg,creds,true);
+  assert.equal(limited.status,429);
+  assert.equal((await limited.json()).error,"limited");
+  status=202;
   assert.equal((await enroll(cfg,creds,false)).status,202);
   status=403;assert.equal((await enroll(cfg,creds,true)).status,403);
   status=200;response={status:"approved",mode:"cloud",ticket:"single-use"};

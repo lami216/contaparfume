@@ -50,6 +50,7 @@ export async function enroll(cfg:Config,body:Data,manager:boolean){
   const {status,result}=await remote(cfg,"/v7/device/login",{username:body.username.trim(),password:body.password,deviceId,deviceName,
     version:process.env.ALKARNA_BUILD_NUMBER??"v7"});
   if(status===202&&result?.status==="pending")return Response.json({status:"pending",deviceId},{status:202});
+  if(status===429)return fail("limited",429);
   if(status!==200||result?.status!=="approved")return fail(status===403?"denied":status===401?"credentials":"unavailable",status===403?403:401);
   if(result.mode==="cloud"&&typeof result.ticket==="string"&&result.ticket)
     return Response.json({status:"cloud",url:cfg.origin+"/v7/pos#ticket="+encodeURIComponent(result.ticket)});
