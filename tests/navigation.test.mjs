@@ -197,3 +197,12 @@ test("payment accounts never short-circuit bank navigation when selected from an
   assert.match(bankMenu,/\(view==="banks"&&item\.id===effectiveBankTab\)\|\|await navigate\("banks",\{replaceEditor:true\}\)/);
   assert.doesNotMatch(bankMenu,/if\(item\.id===effectiveBankTab\|\|await navigate\("banks"/);
 });
+
+test("the reports menu ends with expenses, changes, performance and the comprehensive report",async()=>{
+  const app=await readFile(new URL("../app/conta-app.tsx",import.meta.url),"utf8");
+  const order=app.match(/const reportOrder[^=]*=\s*(\[[^\]]+\])/);
+  assert.ok(order);
+  const items=JSON.parse(order[1]);
+  assert.deepEqual(items.slice(-4),["expenses","activity","performance","overview"]);
+  assert.equal(new Set(items).size,items.length);
+});

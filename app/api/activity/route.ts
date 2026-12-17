@@ -1,6 +1,7 @@
 import { requireValidLicense } from "../../../lib/license.ts";
 import { getPrincipalFromRequest, hasCapability } from "../../../lib/auth.ts";
 import { getDatabase } from "../../../lib/sqlite.ts";
+import { isReportChange } from "../../../lib/activity-changes.ts";
 import { projectActivity } from "../../../lib/activity.ts";
 import type { ActivityActor, ActivityRow } from "../../activity-types.ts";
 
@@ -42,10 +43,11 @@ export async function GET(request: Request) {
     if(from){filters.push("json_extract(data_json,'$.recordedAt')>=?");values.push(localBoundary(from));}if(to){filters.push("json_extract(data_json,'$.recordedAt')<=?");values.push(localBoundary(to,true));}
     for(const [parameter,key]of [["action","operation"],["entityType","entityType"]]){const value=url.searchParams.get(parameter);if(value){filters.push(`json_extract(data_json,'$.${key}')=?`);values.push(value);}}
     const actorId=url.searchParams.get("actorId");if(actorId){filters.push("COALESCE(json_extract(data_json,'$.actor.id'),json_extract(data_json,'$.actor.type'))=?");values.push(actorId);}
+    const changesOnly=url.searchParams.get("scope")==="changes";
     const ordering=url.searchParams.has("after")?"json_extract(data_json,'$.sequence') ASC":"json_extract(data_json,'$.recordedAt') DESC,json_extract(data_json,'$.sequence') DESC";
     const stored=db.native.prepare(`SELECT data_json FROM audit_events WHERE ${filters.join(" AND ")} ORDER BY ${ordering}`).iterate(...values) as Iterable<{data_json:string}>;
     const search=(url.searchParams.get("search")??"").trim().toLocaleLowerCase(),rows:ActivityRow[]=[],actors=new Map<string,ActivityActor>(),actions=new Set<string>();let total=0;
-    for(const item of stored){const row=projectActivity(JSON.parse(item.data_json),principal);if(!row||!matchesSearch(row,search))continue;actors.set(row.actor.id??row.actor.type,row.actor);actions.add(row.action);if(total>=(page-1)*pageSize&&rows.length<pageSize)rows.push(row);total++;}
+    for(const item of stored){const row=projectActivity(JSON.parse(item.data_json),principal);if(!row||(changesOnly&&!isReportChange(row))||!matchesSearch(row,search))continue;actors.set(row.actor.id??row.actor.type,row.actor);actions.add(row.action);if(total>=(page-1)*pageSize&&rows.length<pageSize)rows.push(row);total++;}
     const nextCursor=url.searchParams.has("after")?(rows.length?Math.max(after,...rows.map(row=>row.sequence)):through):through;
     return Response.json({rows,total,page,pageSize,through,nextCursor,actions:[...actions],actors:[...actors.values()]},{headers:{"cache-control":"no-store"}});
   }catch(error){return Response.json({error:error instanceof Error?error.message:"تعذر قراءة سجل النشاط"},{status:400});}

@@ -70,6 +70,9 @@ export interface ProductCategory {
 }
 export interface ExpenseCategory {id:string;name:string;kind?:"recurring"|"nonrecurring";isArchived?:boolean;revision?:number;createdAt?:string;updatedAt?:string}
 export interface Product {
+  packSize?:number;
+  boxCost?:number|null;
+  boxPrice?:number|null;
   id: string;
   name: string;
   sku: string;
@@ -152,6 +155,7 @@ export interface DocumentRecord {
   actualQuantity?: number;
   inventoryGain?: number;
   reconciliationDelta?: number;
+  tenders?:Array<{method:string;amount:number}>;
   id: string;
   number: string;
   sequence?: number;

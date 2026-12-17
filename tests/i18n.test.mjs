@@ -41,7 +41,7 @@ test("every statically translated application key exists in French", () => {
   assert.match(read("../app/i18n/messages.ts"), /Missing French translation/);
 });
 
-test("language switching is available in the shell and before authentication or activation", () => {
+test("language switching is available before authentication or activation", () => {
   assert.match(app, /className="language-switch soft"/);
   assert.match(app, /unlicensed-shell[\s\S]*language-switch/);
   assert.match(login, /className="language-switch soft"/);
@@ -54,12 +54,12 @@ test("root language and direction are server-rendered from the Next cookie", () 
   assert.match(layout, /<LocaleProvider initialLocale=\{locale\}>/);
 });
 
-test("main page bar contains localized date and language controls", () => {
+test("main page bar contains the localized date without a language switch", () => {
   const pageBar = app.slice(app.indexOf('<header className="page-bar">'), app.indexOf("</header>", app.indexOf('<header className="page-bar">')));
   assert.match(pageBar, /Intl|localizedDate/);
   assert.match(pageBar, /today-long/);
   assert.match(pageBar, /today-short/);
-  assert.match(pageBar, /language-switch/);
+  assert.doesNotMatch(pageBar, /language-switch|setLocale/);
 });
 
 

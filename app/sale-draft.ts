@@ -20,6 +20,7 @@ export function clearPersistedSaleDraft(storage: Pick<Storage, "setItem">) {
   storage.setItem("conta:sale-lines", "[]");
   storage.setItem("conta:sale-business-date", JSON.stringify(""));
   storage.setItem("conta:sale-payment", JSON.stringify(""));
+  storage.setItem("conta:sale-parts", JSON.stringify([{method:"",amount:null}]));
   storage.setItem("conta:sale-party", JSON.stringify(""));
   clearPendingLowStockWarning(storage);
 }

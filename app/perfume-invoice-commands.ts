@@ -1,3 +1,4 @@
+import {resolveTenders} from "./api/command/core-route.ts";
 import type { SqliteDatabase as Db, SqliteSession as ClientSession } from "../lib/sqlite.ts";
 import { nextDocumentSequence } from "../lib/document-sequences.ts";
 import { normalizePartyNet, partyNet } from "./party-balance.ts";
@@ -87,12 +88,25 @@ async function paymentAccount(db: Db, session: ClientSession, value: unknown, ac
 }
 
 async function financialMovement(db: Db, session: ClientSession, document: Record<string, unknown>, direction: "in" | "out", amount: number, type: string) {
+  if(Array.isArray(document.tenders)){
+    for(const t of document.tenders)if(t.method!=="note")
+      await postFinancialMovement(db,session,{...document,paymentMethod:t.method},direction,t.amount,type);
+    return;
+  }
   await postFinancialMovement(db, session, document, direction, amount, type);
 }
 
 async function reverseFinancialMovement(db: Db, session: ClientSession, document: Record<string, unknown>, kind: "decant-sale" | "decant-purchase") {
   const amount = Number(document.cashAmount ?? document.paidTotal ?? 0);
   if (!amount) return;
+  if(Array.isArray(document.tenders)){
+    const expected=document.tenders.filter(t=>t.method!=="note");
+    const active=await db.collection("financialMovements").find({documentId:document.id,type:kind,status:{$ne:"reversed"},isReversal:{$ne:true}},{session}).toArray();
+    if(expected.length!==active.length || expected.some(t=>!active.some(m=>m.paymentMethod===t.method&&m.amount===t.amount&&m.direction===(kind==="decant-sale"?"in":"out"))) ||
+      Math.abs(expected.reduce((n,t)=>n+t.amount,0)-amount)>1e-6)throw new PerfumeInvoiceCommandError("حركة الدفع الأصلية لا تطابق مبلغ الفاتورة",409);
+    for(const movement of active)await reverseStoredFinancialMovement(db,session,movement,"عكس دفعة التقسيمات");
+    return;
+  }
   const movement = await findActiveFinancialMovement(db, session, { documentId: document.id, type: kind });
   if (!movement) throw new PerfumeInvoiceCommandError("تعذر العثور على حركة الدفع الأصلية للفاتورة", 409);
   if (Number(movement.amount) !== amount || movement.direction !== (kind === "decant-sale" ? "in" : "out"))
@@ -303,10 +317,13 @@ async function persistInvoice(db: Db, session: ClientSession, document: Record<s
 
 async function finishSaleInvoice(db: Db, session: ClientSession, body: Input, doc: Record<string, unknown>, party: Record<string, unknown> | null | undefined, partyId: string, existing?: Record<string, unknown>) {
   const paymentMethod = text(doc.paymentMethod), total = Number(doc.total), suppliedCash = body.cashAmount;
+  const split = body.tenders!==undefined || Array.isArray(existing?.tenders)
+    ? await resolveTenders(db,session,body,Number(total.toFixed(6)),existing) : null;
   const settlementAmount = suppliedCash == null || suppliedCash === "" ? (paymentMethod === "note" ? 0 : total) : positive(suppliedCash, "المبلغ المستلم", true);
-  if (paymentMethod === "note" ? settlementAmount !== 0 : settlementAmount !== total)
+  if (!split && (paymentMethod === "note" ? settlementAmount !== 0 : settlementAmount !== total))
     throw new PerfumeInvoiceCommandError("الدفع الجزئي داخل الفاتورة غير مدعوم. الفاتورة إما مدفوعة بالكامل أو ملاحظة بالكامل، ثم تُسجل أي دفعة لاحقة من حساب الطرف.", 409);
-  const cashAmount = paymentMethod === "note" ? 0 : total, dueTotal = paymentMethod === "note" ? total : 0;
+  const cashAmount = split?.paid ?? (paymentMethod === "note" ? 0 : total), dueTotal = split?.due ?? (paymentMethod === "note" ? total : 0);
+  if(split)doc.tenders=split.tenders;
   if (dueTotal && !party) throw new PerfumeInvoiceCommandError("اختر عميلاً عند وجود مبلغ مستحق");
   const snapshot = dueTotal ? await applyPartyNetDelta(db, session, partyId, dueTotal) : null;
   Object.assign(doc, {cashAmount, paidTotal: cashAmount, dueTotal, ...(snapshot ? {partyBalanceBefore: snapshot.before, partyBalanceDelta: snapshot.delta, partyBalanceAfter: snapshot.after} : {})});
@@ -414,12 +431,15 @@ async function postPurchase(db: Db, session: ClientSession, body: Input, existin
     lines: input.map(line => ({ id: id("line"), productId: line.productId, description: String(products.get(line.productId)!.name), quantity: line.quantity, unitPrice: line.unitPrice, lineTotal: Math.round(line.quantity * line.unitPrice) })),
   };
   doc.total = doc.lines.reduce((sum, line) => sum + line.lineTotal, 0);
+  const split = body.tenders!==undefined || Array.isArray(existing?.tenders)
+    ? await resolveTenders(db,session,body,Number(doc.total.toFixed(6)),existing) : null;
+  if(split)Object.assign(doc,{tenders:split.tenders});
   const suppliedCash = body.cashAmount;
   const settlementAmount = suppliedCash == null || suppliedCash === "" ? (paymentMethod === "note" ? 0 : doc.total) : positive(suppliedCash, "المبلغ المدفوع", true);
-  if (paymentMethod === "note" ? settlementAmount !== 0 : settlementAmount !== doc.total) {
+  if (!split && (paymentMethod === "note" ? settlementAmount !== 0 : settlementAmount !== doc.total)) {
     throw new PerfumeInvoiceCommandError("الدفع الجزئي داخل الفاتورة غير مدعوم. الفاتورة إما مدفوعة بالكامل أو ملاحظة بالكامل، ثم تُسجل أي دفعة لاحقة من حساب الطرف.", 409);
   }
-  const cashAmount = paymentMethod === "note" ? 0 : doc.total, paidTotal = cashAmount, dueTotal = paymentMethod === "note" ? doc.total : 0, partyDelta = -dueTotal;
+  const cashAmount = split?.paid ?? (paymentMethod === "note" ? 0 : doc.total), paidTotal = cashAmount, dueTotal = split?.due ?? (paymentMethod === "note" ? doc.total : 0), partyDelta = -dueTotal;
   if (partyDelta && !party) throw new PerfumeInvoiceCommandError("اختر موردًا عند وجود مبلغ مستحق");
   const snapshot = partyDelta ? await applyPartyNetDelta(db, session, partyId, partyDelta) : null;
   Object.assign(doc, { cashAmount, paidTotal, dueTotal, ...(snapshot ? { partyBalanceBefore: snapshot.before, partyBalanceDelta: snapshot.delta, partyBalanceAfter: snapshot.after } : {}) });

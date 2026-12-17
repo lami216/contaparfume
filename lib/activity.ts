@@ -1,3 +1,4 @@
+import { localShopDay } from "./invoice-dates.ts";
 import { randomUUID } from "node:crypto";
 import type { SqliteDatabase, SqliteSession, DbDocument } from "./sqlite.ts";
 import { getPrincipalFromRequest, hasCapability, type Principal, type Capability } from "./auth.ts";
@@ -25,8 +26,9 @@ const fields: Record<string, string[]> = {
   session: ["id","username","name"],
   owner: ["id","name","activeFromMonth","month","closedAt","revision","createdAt","updatedAt"],
 };
-fields.document.push("ownerId","ownerName","paymentAccountName","fromAccountName","toAccountName","accountAdjustmentDirection","expenseCategoryName","perfumeManagementType","perfumeConversionType","perfumeStockOperationType","perfumeSaleMode","perfumeStockTreatment","quantityUnit","sourceProductId","decantProductId","partialProductId","managementProductId","perfumeLotId","stockDelta","bookValueBefore","bookValueAfter","inventoryLoss","inventoryGain","openingBottleCost","openingBottleCostSource","bottleStockReason","bottleProductId","bottleQuantity","replacesDocumentId","replacedByDocumentId","supersededByCatalog");
+fields.document.push("recordedDay","ownerId","ownerName","paymentAccountName","fromAccountName","toAccountName","accountAdjustmentDirection","expenseCategoryName","perfumeManagementType","perfumeConversionType","perfumeStockOperationType","perfumeSaleMode","perfumeStockTreatment","quantityUnit","sourceProductId","decantProductId","partialProductId","managementProductId","perfumeLotId","stockDelta","bookValueBefore","bookValueAfter","inventoryLoss","inventoryGain","openingBottleCost","openingBottleCostSource","bottleStockReason","bottleProductId","bottleQuantity","replacesDocumentId","replacedByDocumentId","supersededByCatalog");
 fields.document.push("partyOpeningDirection");
+fields.product.push("packSize", "boxPrice", "boxCost");
 fields.product.push("perfumeForm","parentProductId","decantSizeMl","decantPriceBasisMl","perfumeStockUnit","perfumeVolumeVersion","legacyDecantUnitMl","partialVolumeMl","partialSourceProductId","partialCost","perfumeNote");
 fields.settings.push("fillMl","bottleProductId");
 const lineFields = ["id","productId","description","quantity","unitPrice","lineTotal","lineTotalMode","costAtSale","grossProfit","warehouseId"];
@@ -45,6 +47,7 @@ const pick = (row: Row, keys: string[]) => {
 export function activityValues(kind: ActivityEntityType, row: Row | null | undefined): ActivityValues | null {
   if (!row) return null;
   const value = pick(row, fields[kind] ?? []);
+  if (kind === "document" && Array.isArray(row.tenders)) value.tenders = row.tenders.filter((part: unknown)=>part && typeof part==="object").map((part: Row)=>pick(part,["method","amount"]));
   if (kind === "document" && Array.isArray(row.lines)) value.lines = row.lines.map((line: Row) => {const selected=pick(line,lineFields);for(const field of ["perfumeAllocations","perfumeTransferAllocations"])if(Array.isArray(line[field]))selected[field]=line[field].map((allocation:Row)=>pick(allocation,allocationFields));return selected;});
   if(kind==="document")for(const field of ["perfumeLotBefore","perfumeLotAfter"])if(row[field]&&typeof row[field]==="object")value[field]=pick(row[field],lotFields);
   if(kind==="product"&&Array.isArray(row.perfumeLots))value.perfumeLots=row.perfumeLots.map((lot:Row)=>pick(lot,lotFields));
@@ -177,6 +180,9 @@ export async function finishActivity(db: SqliteDatabase, capture: ActivityCaptur
   if(issued&&resultId!==capture.primary.id)primary={collection:"documents",entityType:"document",id:resultId};
   if(!primary.id||!changes.some(change=>change.entityType===primary.entityType&&change.entityId===primary.id)){const first=changes.find(change=>change.entityType==="document"&&change.before===null&&change.after)??changes[0];primary={collection:"",entityType:first.entityType,id:first.entityId};}
   const primaryChange=changes.find(change=>change.entityType===primary.entityType&&change.entityId===primary.id),value=primaryChange?.after??primaryChange?.before;
+  if (["sale.post","purchase.post","decant-sale.post","decant-purchase.post","perfume-remainder-sale.post"].includes(capture.action) && value && typeof value.recordedAt === "string") {
+    value.recordedDay = localShopDay(new Date(value.recordedAt));
+  }
   let reference=primary.entityType==="document"?displayDocumentNumber(value??{}):String(value?.name??value?.username??value?.month??primary.id);
   if(capture.action.startsWith("account-opening-balance-correction.")||capture.action==="payment-account.create"){const movement=await db.collection("financialMovements").findOne(capture.action==="payment-account.create"?{paymentMethod:primary.id,type:"opening-balance"}:{$or:[{id:resultId},{id:text(capture.input.movementId??capture.input.documentId)}]});if(movement)reference=displayFinancialMovementDocumentNumber(movement);}
   return appendActivity(db,{action:capture.action,entityType:primary.entityType,entityId:primary.id,reference,actor:capture.actor,origin:capture.origin,changes,...(value?.kind?{documentKind:String(value.kind)}:{}),...(value?.businessDate?{businessDate:String(value.businessDate)}:{}),...(text(capture.input.reason)?{reason:text(capture.input.reason)}:{})});

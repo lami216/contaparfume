@@ -17,10 +17,10 @@ test("new transaction editors require explicit payment and preserve loaded edit 
   const pos = between("function Pos", "function CompactPaymentSelector");
   const purchase = between("function Purchases", "function Expenses");
   for (const [editor, key] of [[pos, "sale"], [purchase, "purchase"]]) {
-    assert.match(editor, new RegExp(`useSessionDraft\\("${key}-payment", ""\\)`));
-    assert.match(editor, /setPayment\(""\)/);
-    assert.match(editor, /const loadedPayment = document\.paymentMethod \?\? "note"/);
-    assert.match(editor, /setPayment\(loadedPayment\)/);
+    assert.match(editor, new RegExp(`useSessionDraft<TenderDraft\\[\\]>\\("${key}-parts", \\[\\{method:"",amount:null\\}\\]\\)`));
+    assert.match(editor, /resetTenders\(\)/);
+    assert.match(editor, /const loadedParts = restoredTenders\(document,data\)/);
+    assert.match(editor, /setTenders\(loadedParts\)/);
   }
   assert.match(pos, /payment === "note" \? !partyId : !payment/);
   assert.match(purchase, /payment !== "note" && !payment/);

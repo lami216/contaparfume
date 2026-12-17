@@ -157,3 +157,90 @@ test("decant sale and bottle purchase post and void preserve stock and accountin
     await harness.close();
   }
 });
+
+test("decant split payments reverse each account, debt, perfume lot and bottle exactly once", async () => {
+  const harness = await sqliteHarness();
+  const db = harness.db;
+  await harness.reset(); // Remove seeded sales-default warehouses before installing test fixtures.
+  const wh = "test-warehouse";
+  const command = body => db.transaction(session => execute(db, session, body));
+  try {
+    await db.collection("warehouses").insertOne({
+      id: wh, name: "Test warehouse", isSalesDefault: true, isArchived: false,
+    });
+    await db.collection("paymentAccounts").insertOne({
+      id: "cash-test", code: "cash-test", name: "Cash", balance: 1000,
+      isActive: true, isArchived: false,
+    });
+    await db.collection("parties").insertMany([
+      { id: "customer-test", name: "Customer", partyType: "customer", receivable: 0, payable: 0, net: 0 },
+      { id: "supplier-test", name: "Supplier", partyType: "supplier", receivable: 0, payable: 0, net: 0 },
+    ]);
+    await db.collection("products").insertMany([
+      {
+        id: "decant-test", name: "Decant", perfumeForm: "decant",
+        stocks: { [wh]: 4 }, piecePrice: 100,
+        perfumeLots: [{
+          id: "lot-test", sourceProductId: "original-perfume",
+          sourceProductName: "Source perfume", originalQuantity: 4,
+          remainingQuantity: 4, liquidUnitCost: 10, landedUnitCost: 10,
+          stocks: { [wh]: 4 }, createdAt: "2026-01-01T00:00:00.000Z",
+          conversionDocumentId: "split-test",
+        }],
+      },
+      {
+        id: "bottle-test", name: "Bottle", perfumeForm: "bottle",
+        stocks: { [wh]: 10 }, pieceCost: 5, lastPurchaseCost: 5, decantSizeMl: 10,
+      },
+    ]);
+
+
+    await db.collection("paymentAccounts").insertOne({
+      id: "bank-test", code: "wire", name: "Wire", balance: 200,
+      isActive: true, isArchived: false,
+    });
+    const check = async (cash, bank, receivable, payable, decants, bottles) => {
+      assert.equal((await db.collection("paymentAccounts").findOne({ id: "cash-test" })).balance, cash);
+      assert.equal((await db.collection("paymentAccounts").findOne({ id: "bank-test" })).balance, bank);
+      assert.equal((await db.collection("parties").findOne({ id: "customer-test" })).receivable, receivable);
+      assert.equal((await db.collection("parties").findOne({ id: "supplier-test" })).payable, payable);
+      const product = await db.collection("products").findOne({ id: "decant-test" });
+      assert.equal(product.stocks[wh], decants);
+      assert.equal(product.perfumeLots[0].remainingQuantity, decants);
+      assert.equal((await db.collection("products").findOne({ id: "bottle-test" })).stocks[wh], bottles);
+    };
+    const mixed = {
+      paymentMethod: "note", cashAmount: 150,
+      tenders: [
+        { method: "cash-test", amount: 100 },
+        { method: "bank-test", amount: 50 },
+        { method: "note", amount: 50 },
+      ],
+    };
+    const lines = [{ productId: "decant-test", quantity: 2, unitPrice: 100, bottleProductId: "bottle-test" }];
+    const saleId = await command({
+      type: "decant-sale.post", partyId: "customer-test", lines, ...mixed,
+    });
+    const sale = await db.collection("documents").findOne({ id: saleId });
+    assert.deepEqual(sale.tenders, mixed.tenders);
+    assert.equal(sale.lines[0].grossProfit, 170);
+    await check(1100, 250, 50, 0, 2, 8);
+    await command({
+      type: "decant-sale.update", documentId: saleId, expectedRevision: 0, partyId: "customer-test",
+      paymentMethod: "bank-test", cashAmount: 200, lines,
+      tenders: [{ method: "bank-test", amount: 130 }, { method: "cash-test", amount: 70 }],
+    });
+    await check(1070, 330, 0, 0, 2, 8);
+    await command({ type: "decant-sale.void", documentId: saleId });
+    await check(1000, 200, 0, 0, 4, 10);
+    const purchaseId = await command({
+      type: "decant-purchase.post", partyId: "supplier-test", ...mixed,
+      lines: [{ productId: "bottle-test", quantity: 4, unitPrice: 50 }],
+    });
+    await check(900, 150, 0, 50, 4, 14);
+    await command({ type: "decant-purchase.void", documentId: purchaseId });
+    await check(1000, 200, 0, 0, 4, 10);
+  } finally {
+    await harness.close();
+  }
+});

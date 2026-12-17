@@ -81,7 +81,7 @@ const fieldLabels: Record<string, MessageKey> = {
   sizeMl: "activity.bottleSize", bottleSizeMl: "activity.bottleSize", sourceProductName: "المنتج",
   perfumeLotBefore: "activity.lot", perfumeLotAfter: "activity.lot", lotId: "activity.lot",
 };
-const presentationMetadata = new Set(["id", "number", "sequence", "voucherSequence", "voucherPrefix", "settlementSequence", "revision", "createdAt", "updatedAt", "recordedAt", "voidedAt"]);
+const presentationMetadata = new Set(["id", "number", "sequence", "voucherSequence", "voucherPrefix", "settlementSequence", "revision", "createdAt", "updatedAt", "recordedAt", "voidedAt","recordedDay"]);
 const actorKey = (actor: ActivityActor) => actor.id ?? actor.type;
 const trimName = (name: string) => name.trim().replace(/[<>:"/\\|?*]/g, " ");
 const stableField = (value: unknown): string => JSON.stringify(value) ?? "";
@@ -101,7 +101,7 @@ function actualTimestamp(recordedAt: string) {
 }
 
 function fetchActivity(filters: Filters, page: number, signal?: AbortSignal, through?: number, exportMode = false) {
-  const query = new URLSearchParams({ page: String(page), pageSize: exportMode ? "250" : "50" });
+  const query = new URLSearchParams({ scope: "changes", page: String(page), pageSize: exportMode ? "250" : "50" });
   for (const [key, value] of Object.entries(filters)) if (value.trim()) query.set(key, value.trim());
   if (exportMode) query.set("export", "1");
   if (through !== undefined) query.set("through", String(through));
@@ -155,6 +155,7 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
     setDraft(previous => ({ ...previous, [key]: value }));
   }
   function activityLabel(action: string) {
+    if(action==="sale.post" || action==="purchase.post") return t("changes.otherDay")+" · "+t(action==="sale.post"?"فاتورة بيع":"فاتورة شراء");
     if (specificActions[action]) return t(specificActions[action]);
     const parts = action.split("."), group = groupLabels[parts[0]], verb = actionLabels[parts.at(-1) ?? ""];
     if (group && verb) return t(verb) + " · " + t(group);
@@ -202,7 +203,8 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
     const primary = activityPrimaryChange(row);
     const values = primary?.after ?? primary?.before;
     const name = row.entityType === "session" && values?.name === row.actor.name ? undefined : values?.name;
-    return [...new Set([row.reason, values?.note, values?.title, values?.partyName, values?.employeeName, values?.ownerName, name]
+    const date = ["sale.post","purchase.post","decant-sale.post","decant-purchase.post","perfume-remainder-sale.post"].includes(row.action) && typeof values?.businessDate === "string" ? t("invoice.accountingDate")+" "+displayActivityDay(values.businessDate) : undefined;
+    return [...new Set([date, row.reason, values?.note, values?.title, values?.partyName, values?.employeeName, values?.ownerName, name]
       .filter((value): value is string => typeof value === "string" && value.trim().length > 0))].join(" · ");
   }
   function cells(row: ActivityRow) {
@@ -268,7 +270,7 @@ export default function ActivityReport({ canExport, openDocument, outputDialog }
         </select></label>
         <label>{t("activity.entity")}<select value={draft.entityType} onChange={event => change("entityType", event.target.value)}>
           <option value="">{t("activity.allEntities")}</option>
-          {(Object.entries(entityLabels) as Array<[ActivityEntityType, MessageKey]>).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+          {(Object.entries(entityLabels).filter(([id])=>!["import","backup","session"].includes(id)) as Array<[ActivityEntityType, MessageKey]>).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
         </select></label>
         <label>{t("activity.actor")}<select value={draft.actorId} onChange={event => change("actorId", event.target.value)}>
           <option value="">{t("activity.allActors")}</option>

@@ -110,6 +110,18 @@ export function validateInvariants(b: ContaBackup) {
     if(d.warehouseId&&!warehouses.has(String(d.warehouseId)))throw new Error("فاتورة تشير إلى مخزن غير موجود");
     if(d.destinationWarehouseId&&!warehouses.has(String(d.destinationWarehouseId)))throw new Error("فاتورة تشير إلى مخزن وجهة غير موجود");
     if(d.partyId&&!parties.has(String(d.partyId)))throw new Error("فاتورة تشير إلى طرف غير موجود");
+    if((d.kind==="sale"||d.kind==="purchase"||d.kind==="decant-sale"||d.kind==="decant-purchase")&&d.tenders!=null){
+      if(!Array.isArray(d.tenders)||!d.tenders.length)throw new Error("بيانات توزيع الدفع غير صالحة");
+      const used=new Set<string>();let paid=0,due=0;
+      for(const part of d.tenders){
+        if(!part||typeof part.method!=="string"||used.has(part.method)||!Number.isFinite(part.amount)||part.amount<=0)throw new Error("توزيع دفع مكرر أو غير صالح");
+        used.add(part.method);
+        if(part.method==="note")due=part.amount;
+        else{if(!accountKeys.has(part.method))throw new Error("وسيلة دفع غير معروفة");paid+=part.amount}
+      }
+      if((due&&!d.partyId)||!Number.isFinite(d.total)||!Number.isFinite(d.paidTotal)||!Number.isFinite(d.dueTotal)||Math.abs(paid+due-d.total)>1e-6||Math.abs(paid-d.paidTotal)>1e-6||Math.abs(due-d.dueTotal)>1e-6)
+        throw new Error("توزيع الدفع لا يطابق الفاتورة");
+    }
     if(d.paymentMethod&&d.paymentMethod!=="note"&&!accountKeys.has(String(d.paymentMethod)))throw new Error("فاتورة تشير إلى حساب غير موجود");
     if(d.kind==="sale"&&d.businessDate&&d.dailySequence!=null){const sequence=`${d.businessDate}:${d.dailySequence}`;if(saleSequences.has(sequence))throw new Error("تسلسل البيع اليومي مكرر");saleSequences.add(sequence)}
     const documentLines: Document[] = Array.isArray(d.lines) ? d.lines : [];

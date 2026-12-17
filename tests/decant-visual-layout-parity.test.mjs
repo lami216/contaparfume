@@ -9,9 +9,9 @@ test("specialized sales and purchases use identical regular workspace, table and
   const sale = special.slice(special.indexOf("export function DecantSaleInvoice"), special.indexOf("export function DecantBottlePurchaseInvoice"));
   const purchase = special.slice(special.indexOf("export function DecantBottlePurchaseInvoice"));
 
-  for (const [name, block, workspace, payment] of [
-    ["sale", sale, "pos-workspace", "pos-payment-row"],
-    ["purchase", purchase, "purchase-workspace", "purchase-payment-row"],
+  for (const [name, block, workspace] of [
+    ["sale", sale, "pos-workspace"],
+    ["purchase", purchase, "purchase-workspace"],
   ]) {
     assert.match(block, new RegExp("transaction-workspace " + workspace), name + " workspace");
     assert.match(block, /className="workspace-discovery"/);
@@ -25,9 +25,9 @@ test("specialized sales and purchases use identical regular workspace, table and
     assert.match(block, /className="checkout-layout"/);
     assert.match(block, /className="checkout-footer"/);
     assert.match(block, /className="total invoice-total"/);
-    assert.match(block, /className="compact-payment"/);
-    assert.match(block, /className="payment-account-select"/);
-    assert.ok(block.includes(payment), name + " payment row");
+    assert.match(block, /<PaymentPanel draft=\{parts\}/);
+    assert.match(block, /tenders: result.allocations/);
+    assert.match(block, /partyField=\{<InvoicePartyPicker/);
     assert.match(block, /<InvoiceBarcodeScanner/);
   }
   assert.match(standard, /transaction-workspace pos-workspace/);

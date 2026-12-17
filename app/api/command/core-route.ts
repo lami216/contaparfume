@@ -23,7 +23,7 @@ import { assertInvoiceDateUnchanged, invoiceCreateDateTime } from "../../../lib/
 import { datedOperationFields, operationCreateDates, operationEditDates } from "../../../lib/operation-dates.ts";
 
 type Input = Record<string, unknown>;
-type Line = { id?: string; productId: string; quantity: number; description?: string; piecePrice?: number; unitPrice?: number; lineTotal?: unknown; lineTotalMode?: "exact"; actualQuantity?: number; costAtSale?: number | null; grossProfit?: number | null; perfumeAllocations?: PerfumeAllocation[]; saleCostRecovery?: Record<string, unknown> };
+type Line = { entry?:unknown; id?: string; productId: string; quantity: number; description?: string; piecePrice?: number; unitPrice?: number; lineTotal?: unknown; lineTotalMode?: "exact"; actualQuantity?: number; costAtSale?: number | null; grossProfit?: number | null; perfumeAllocations?: PerfumeAllocation[]; saleCostRecovery?: Record<string, unknown> };
 type WarehouseDoc = { _id: string; name: string; isSalesDefault?: boolean; [key: string]: unknown };
 const warehouses = (db: Db) => db.collection<WarehouseDoc>("warehouses");
 class CommandError extends Error {
@@ -75,7 +75,7 @@ const lines = (body: Input): Line[] => {
   return body.lines.map((raw) => {
     const r = raw as Input, productId = text(r.productId), quantity = positive(r.quantity, "الكمية");
     if (!productId || seen.has(productId)) throw new CommandError("المنتجات غير صالحة أو مكررة"); seen.add(productId);
-    return { productId, quantity, piecePrice: num(r.piecePrice), unitPrice: num(r.unitPrice), actualQuantity: num(r.actualQuantity), ...(Object.hasOwn(r,"lineTotal")?{lineTotal:r.lineTotal}:{}) };
+    return { productId, quantity, ...(r.entry?{entry:r.entry}:{}), piecePrice: num(r.piecePrice), unitPrice: num(r.unitPrice), actualQuantity: num(r.actualQuantity), ...(Object.hasOwn(r,"lineTotal")?{lineTotal:r.lineTotal}:{}) };
   });
 };
 const baseDocument = (kind: string, prefix: string) => ({
@@ -139,9 +139,99 @@ async function preserveHistoricalPartyArchiveIfBalanced(db:Db,session:ClientSess
   if(!party||partyNet(party as {receivable?:unknown;payable?:unknown})!==0)return;
   await db.collection("parties").updateOne({id:partyId},{$set:{isArchived:true,archivedAt:archivedAt??new Date(),updatedAt:new Date()}},{session});
 }
+type Tender = {method:string;amount:number};
+function packagingFields(body:Input,pieceCost:number|null){
+  if(!Object.hasOwn(body,"packSize"))return {};
+  const packSize=optionalNumber(body.packSize,"عدد الأفراد في الكرتون")??0;
+  if(packSize&&(!Number.isSafeInteger(packSize)||packSize<2))throw new CommandError("عدد الأفراد في الكرتون غير صالح");
+  const box=(value:unknown,unit:number|null)=>{
+    if(!packSize||unit==null)return null;
+    const price=optionalNumber(value,"سعر الكرتون")??Number((unit*packSize).toFixed(6));
+    if(!Number.isFinite(price)||price>Number.MAX_SAFE_INTEGER||Math.abs(price/packSize-unit)>0.000001)throw new CommandError("سعر الكرتون لا يطابق سعر الفرد");
+    return price;
+  };
+  return {packSize,boxCost:box(body.boxCost,pieceCost),boxPrice:box(body.boxPrice,optionalNumber(body.piecePrice,"سعر البيع"))};
+}
+
+// Only the validated piece count and amount can affect inventory and profit.
+// Preserve a small whitelist of presentation metadata for deterministic re-opening.
+function entryFields(line:Line,product:Input,old:Line|undefined,isSale:boolean,unitPrice:number,lineTotal:number){
+  const raw=line.entry;
+  const previous=old?.entry as Input|undefined;
+  const size=Number((previous?.packSnapshot as Input|undefined)?.size??(old?0:product.packSize??0));
+  if(!raw){
+    if(!previous)return {};
+    if(old&&Number(old.quantity)===line.quantity&&old.unitPrice===unitPrice&&Number(old.lineTotal)===lineTotal)return {entry:previous};
+    throw new CommandError("حدّث البرنامج قبل تغيير سطر الكراتين",409);
+  }
+  const entry=raw as Input, stated=Number((entry.packSnapshot as Input|undefined)?.size??0);
+  if(size!==stated)throw new CommandError("تغيّرت تعبئة المنتج. أعد فتح السطر",409);
+  if(size<2)return {};
+  const key=isSale?"piecePrice":"unitPrice";
+  const countUnit=entry.countUnit==="carton"?"carton":"piece",forceUnit=entry.forceUnit==="carton"?"carton":"piece";
+  const quantity=positive(entry.quantity,"الكمية"),price=positive(entry[key],"السعر");
+  const totalPieces=quantity*(countUnit==="carton"?size:1);
+  const expected=Number((totalPieces*(forceUnit==="carton"?price/size:price)).toFixed(6));
+  if(!Number.isSafeInteger(size)||!Number.isSafeInteger(totalPieces)||!Number.isSafeInteger(quantity)||totalPieces!==line.quantity||
+    Math.abs(expected-lineTotal)>0.00000051)throw new CommandError("تفصيل الكراتين والأفراد لا يطابق سطر الفاتورة");
+  const manual=entry.manualPack as Input|undefined;
+  const boxes=Number(manual?.boxes),loose=Number(manual?.loose);
+  if(manual&&(!Number.isSafeInteger(boxes)||!Number.isSafeInteger(loose)||boxes<0||loose<0||boxes*size+loose!==totalPieces))throw new CommandError("تفصيل الكمية غير صالح");
+  const reference=previous?.packSnapshot as Input|undefined;
+  const unit=Number(reference?.unit??(isSale?product.piecePrice:product.lastPurchaseCost??product.pieceCost)??0);
+  const box=Number(reference?.box??(isSale?product.boxPrice:product.boxCost)??unit*size);
+  return {entry:{productId:line.productId,quantity:String(quantity),piecePrice:"",unitPrice:"",actualQuantity:"",[key]:String(price),
+    countUnit,forceUnit,packSnapshot:{size,unit,box},...(manual?{manualPack:{size,boxes,loose}}:{}),
+    lineTotalMode:"exact",lineTotal:String(lineTotal)}};
+}
+
+export async function resolveTenders(db:Db,session:ClientSession,body:Input,total:number,original?:Input){
+  const parts=body.tenders,header=text(body.paymentMethod);
+  const previous=Array.isArray(original?.tenders)?original.tenders as Tender[]:[];
+  if(!parts&&previous.length>1)throw new CommandError("يلزم إرسال تفاصيل السداد عند تعديل فاتورة مختلطة",409);
+  if(parts!==undefined&&(!Array.isArray(parts)||!parts.length||parts.length>128))throw new CommandError("تفاصيل الدفع غير صالحة");
+  const requested=Array.isArray(parts)?parts:[{method:header,amount:total}];
+  const seen=new Set<string>(),tenders:Tender[]=[];
+  for(const part of requested){
+    const key=text(part?.method);
+    if(!key||typeof part.amount!=="number"||!Number.isFinite(part.amount)||(parts===undefined?part.amount<0:part.amount<=0))throw new CommandError("وسيلة الدفع أو المبلغ غير صالح");
+    let method=key;
+    if(key!=="note"){
+      const account=await paymentAccount(db,session,key,false);
+      const retained=original&&(previous.length?previous.map(p=>p.method):[original.paymentMethod]).some(m=>m===account.id||m===account.code);
+      if(!retained&&(account.isActive!==true||account.isArchived===true))throw new CommandError("يجب اختيار وسيلة دفع صالحة");
+      method=String(account.id);
+      if(retained)await reactivateHistoricalPaymentAccount(db,session,account,true);
+    }
+    if(seen.has(method))throw new CommandError("وسيلة الدفع مكررة");
+    seen.add(method);
+    tenders.push({method,amount:part.amount});
+  }
+  const due=tenders.find(t=>t.method==="note")?.amount??0;
+  const paid=parts===undefined?(header==="note"?0:total):sumInvoiceLineTotals(tenders.filter(t=>t.method!=="note").map(t=>t.amount),true,true);
+  if(parts!==undefined&&sumInvoiceLineTotals(tenders.map(t=>t.amount),true)!==total)throw new CommandError("توزيع الدفعات لا يطابق إجمالي الفاتورة");
+  if(Array.isArray(parts)&&header!==(due?"note":requested[0].method))throw new CommandError("وسيلة الدفع لا تطابق التوزيع");
+  const suppliedCash=body.cashAmount??body.paidAmount;
+  if(suppliedCash!=null&&suppliedCash!==""&&positive(suppliedCash,"المبلغ المدفوع",true)!==paid)
+    throw new CommandError("الدفع الجزئي داخل الفاتورة غير مدعوم دون توزيع المبالغ على وسائل الدفع والدين.",409);
+  return {tenders,paid,due};
+}
+async function postTenders(db:Db,session:ClientSession,doc:Input,kind:"sale"|"purchase",tenders:Tender[]){
+  for(const {method,amount} of tenders)if(method!=="note")
+    await financialMovement(db,session,{...doc,paymentMethod:method},kind==="sale"?"in":"out",amount,kind);
+}
+
 async function reverseInvoicePayment(db: Db, session: ClientSession, document: Record<string, unknown>, kind: "sale" | "purchase") {
   const amount = Number(document.cashAmount ?? document.paidTotal ?? 0);
   if (!amount) return;
+  if(Array.isArray(document.tenders)){
+    const active=await db.collection("financialMovements").find({documentId:document.id,type:kind,status:{$ne:"reversed"},isReversal:{$ne:true}},{session}).toArray();
+    const expected=(document.tenders as Tender[]).filter(t=>t.method!=="note");
+    if(expected.length!==active.length||expected.some(t=>!active.some(m=>m.paymentMethod===t.method&&m.amount===t.amount&&m.direction===(kind==="sale"?"in":"out")))||
+      sumInvoiceLineTotals(expected.map(t=>t.amount),true,true)!==amount)throw new CommandError("حركات الدفع لا تطابق الفاتورة",409);
+    for(const row of active)await reverseFinancialMovement(db,session,row,"عكس دفعة فاتورة");
+    return;
+  }
   const movement = await findActiveFinancialMovement(db, session, { documentId: document.id, type: kind });
   if (!movement) throw new CommandError("تعذر العثور على حركة الدفع الأصلية للفاتورة", 409);
   await reverseFinancialMovement(db, session, movement, "عكس دفعة فاتورة");
@@ -703,10 +793,15 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
     if (barcode && await db.collection("products").findOne({ barcode, ...(type === "product.update" ? { id: { $ne: productId } } : {}) }, { session })) throw new CommandError("هذا الباركود مستخدم لمنتج آخر", 409);
     const note = text(body.note);
     if (note.length > 1000) throw new CommandError("ملاحظة المنتج طويلة جدًا");
-    const pieceCost = optionalNumber(body.pieceCost, "سعر الشراء"), values = { name, barcode, expiryDate: optionalDate(body.expiryDate), note: note || null, categoryId: categoryId || null, pieceCost, piecePrice: optionalNumber(body.piecePrice, "سعر البيع"), wholesalePrice: optionalNumber(body.wholesalePrice, "سعر الجملة") };
+    const pieceCost = optionalNumber(body.pieceCost, "سعر الشراء"), values = { ...packagingFields(body,pieceCost), name, barcode, expiryDate: optionalDate(body.expiryDate), note: note || null, categoryId: categoryId || null, pieceCost, piecePrice: optionalNumber(body.piecePrice, "سعر البيع"), wholesalePrice: optionalNumber(body.wholesalePrice, "سعر الجملة") };
     if (type === "product.create") {
       const openingStock = optionalNumber(body.openingStock, "رصيد البداية") ?? 0;
-      if (!Number.isInteger(openingStock)) throw new CommandError("رصيد البداية غير صالح");
+      if (!Number.isSafeInteger(openingStock)) throw new CommandError("رصيد البداية غير صالح");
+      if(body.openingPieces!=null||body.openingCartons!=null){
+        const singles=Number(body.openingPieces??0),boxes=Number(body.openingCartons??0),size=Number(body.packSize??0);
+        if(!Number.isSafeInteger(singles)||!Number.isSafeInteger(boxes)||singles<0||boxes<0||(boxes&&size<2)||singles+boxes*size!==openingStock)
+          throw new CommandError("رصيد البداية لا يساوي مجموع الكراتين والأفراد");
+      }
       if (openingStock > 0 && (!pieceCost || pieceCost <= 0)) throw new CommandError("سعر الشراء للفرد مطلوب عند إدخال رصيد بداية");
       let warehouse = null;
       let openingWarehouseId: string | null = null;
@@ -776,7 +871,6 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
     const { warehouse, party, warehouseId, partyId } = await invoiceUpdateRefs(db, session, updateBody, original, paymentMethod === "note");
     const preserveOriginalPartyArchive=Boolean(party&&partyId===String(original.partyId??"")&&party.isArchived===true),originalPartyArchivedAt=party?.archivedAt;
     if (party && !supportsPartyRole(party, isSale ? "customer" : "supplier")) throw new CommandError(isSale ? "يجب اختيار عميل صالح" : "يجب اختيار مورد صالح");
-    const historicalPayment = paymentMethod !== "note" ? await paymentAccountForHistoricalEdit(db, session, paymentMethod, original.paymentMethod) : null;
     const oldLines = original.lines as Line[],oldProductIds=new Set(oldLines.map(line=>String(line.productId))),newProducts=await productsForUpdate(db,session,input,oldProductIds), oldByProduct = new Map(oldLines.map(line => [line.productId, line]));
     if (isSale && input.some(line => isProductExpired(newProducts.get(line.productId)!, original.invoiceDateVersion === 1 ? String(original.occurredAt).slice(0, 10) : String(original.businessDate ?? String(original.occurredAt).slice(0, 10))))) throw new CommandError("انتهت صلاحية هذا المنتج ولا يمكن بيعه.");
     const calculated = [] as Record<string, unknown>[];
@@ -792,10 +886,10 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
           : isOrdinaryStockCostProduct(product)
             ? await authoritativeCost(db, session, product, warehouseId)
             : await historicalCost(db, session, line.productId, String(original.occurredAt));
-        calculated.push({ id: old?.id ?? id("line"), productId: line.productId, description: product.name, quantity: line.quantity, unitPrice, lineTotal, ...amountMode, costAtSale: cost, grossProfit: cost == null ? null : lineTotal - line.quantity * Number(cost), ...(old?.saleCostRecovery ? { saleCostRecovery: old.saleCostRecovery } : {}) });
-      } else calculated.push({ id: old?.id ?? id("line"), productId: line.productId, description: product.name, quantity: line.quantity, unitPrice, lineTotal, ...amountMode });
+        calculated.push({ id: old?.id ?? id("line"), productId: line.productId, description: product.name, quantity: line.quantity, unitPrice, lineTotal, ...entryFields(line,product,old,isSale,unitPrice,lineTotal), ...amountMode, costAtSale: cost, grossProfit: cost == null ? null : lineTotal - line.quantity * Number(cost), ...(old?.saleCostRecovery ? { saleCostRecovery: old.saleCostRecovery } : {}) });
+      } else calculated.push({ id: old?.id ?? id("line"), productId: line.productId, description: product.name, quantity: line.quantity, unitPrice, lineTotal, ...entryFields(line,product,old,isSale,unitPrice,lineTotal), ...amountMode });
     }
-    const total = sumInvoiceLineTotals(calculated.map(line=>Number(line.lineTotal)),calculated.some(line=>line.lineTotalMode==="exact")), paidTotal = paymentMethod === "note" ? 0 : total, dueTotal = total - paidTotal;
+    const total = sumInvoiceLineTotals(calculated.map(line=>Number(line.lineTotal)),calculated.some(line=>line.lineTotalMode==="exact")), {paid:paidTotal,due:dueTotal,tenders}=await resolveTenders(db,session,body,total,original);
     if (dueTotal && !party) throw new CommandError(isSale ? "اختر عميلاً عند وجود مبلغ مستحق" : "اختر موردًا عند وجود مبلغ مستحق");
     const oldWarehouse = await warehouses(db).findOne({ _id: String(original.warehouseId) }, { session });
     if (!oldWarehouse) throw new CommandError("مخزن الفاتورة الأصلي غير موجود", 409);
@@ -815,12 +909,11 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
     }
     if (Number(original.dueTotal) > 0) await changePartyDebt(db, session, original.partyId, kind, -Number(original.dueTotal), true);
     await reverseInvoicePayment(db, session, original, kind);
-    if (historicalPayment) await reactivateHistoricalPaymentAccount(db, session, historicalPayment.account, historicalPayment.sameOriginal);
     const partyEffect = party ? (isSale ? dueTotal : -dueTotal) : 0;
     const snapshot = party ? await applyPartyNetDelta(db, session, partyId, partyEffect) : null;
-    const revised = { partyId: partyId || null, partyName: party?.name ?? (isSale ? "بيع مباشر" : "شراء مباشر"), warehouseId, warehouseName: warehouse.name, paymentMethod, total, paidTotal, cashAmount: paidTotal, dueTotal, lines: calculated, ...(snapshot ? { partyBalanceBefore: snapshot.before, partyBalanceDelta: snapshot.delta, partyBalanceAfter: snapshot.after } : {}), ...(isSale ? { pricingMode: body.pricingMode === "wholesale" ? "wholesale" : "retail" } : {}), updatedAt: new Date(), revision: Number(original.revision ?? 0) + 1 };
+    const revised = { partyId: partyId || null, partyName: party?.name ?? (isSale ? "بيع مباشر" : "شراء مباشر"), warehouseId, warehouseName: warehouse.name, paymentMethod, ...(Array.isArray(body.tenders)||Array.isArray(original.tenders)?{tenders}:{}), total, paidTotal, cashAmount: paidTotal, dueTotal, lines: calculated, ...(snapshot ? { partyBalanceBefore: snapshot.before, partyBalanceDelta: snapshot.delta, partyBalanceAfter: snapshot.after } : {}), ...(isSale ? { pricingMode: body.pricingMode === "wholesale" ? "wholesale" : "retail" } : {}), updatedAt: new Date(), revision: Number(original.revision ?? 0) + 1 };
     await db.collection("documents").updateOne({ id: documentId, status: "posted" }, { $set: revised, ...(!snapshot ? { $unset: { partyBalanceBefore: "", partyBalanceDelta: "", partyBalanceAfter: "" } } : {}) }, { session });
-    if (paidTotal) await financialMovement(db, session, { ...original, ...revised }, isSale ? "in" : "out", paidTotal, kind);
+    await postTenders(db,session,{...original,...revised},kind,tenders);
     if(partyId===String(original.partyId??""))await preserveHistoricalPartyArchiveIfBalanced(db,session,partyId,preserveOriginalPartyArchive,originalPartyArchivedAt);
     if (!isSale) await recomputePurchaseCosts(db, session, allIds);
     return documentId;
@@ -851,28 +944,24 @@ export async function execute(db: Db, session: ClientSession, body: Input) {
     if(partyId&&!party)throw new CommandError(isSale?"يجب اختيار عميل صالح":"يجب اختيار مورد صالح",404);
     if (party && !supportsPartyRole(party, isSale ? "customer" : "supplier")) throw new CommandError(isSale ? "يجب اختيار عميل صالح" : "يجب اختيار مورد صالح");
     if (isSale && input.some(line => isProductExpired(map.get(line.productId)!, new Date().toISOString().slice(0, 10)))) throw new CommandError("انتهت صلاحية هذا المنتج ولا يمكن بيعه.");
-    if (paymentMethod !== "note") await paymentAccount(db, session, paymentMethod);
     const costs = isSale ? new Map(await Promise.all(input.map(async line => [line.productId, await authoritativeCost(db, session, map.get(line.productId)!, warehouseId)] as const))) : new Map<string, number | null>();
     const calculated = input.map(line => {
       const p=map.get(line.productId)!,unitPrice=positive(isSale?line.piecePrice:line.unitPrice,isSale?"سعر الفرد":"سعر الشراء"),exact=Object.hasOwn(line,"lineTotal");
       const total=resolveInvoiceLineTotal(line.quantity,unitPrice,line.lineTotal,exact);
-      return {id:id("line"),productId:line.productId,description:p.name,quantity:line.quantity,unitPrice,lineTotal:total,...(exact?{lineTotalMode:"exact" as const}:{}),...(isSale?{costAtSale:costs.get(line.productId)??null,grossProfit:costs.get(line.productId)==null?null:total-line.quantity*Number(costs.get(line.productId))}:{})};
+      return {id:id("line"),productId:line.productId,description:p.name,quantity:line.quantity,unitPrice,lineTotal:total,...entryFields(line,p,undefined,isSale,unitPrice,total),...(exact?{lineTotalMode:"exact" as const}:{}),...(isSale?{costAtSale:costs.get(line.productId)??null,grossProfit:costs.get(line.productId)==null?null:total-line.quantity*Number(costs.get(line.productId))}:{})};
     });
     const total=sumInvoiceLineTotals(calculated.map(line=>line.lineTotal),calculated.some(line=>line.lineTotalMode==="exact"));
-    const suppliedCash = body.cashAmount ?? body.paidAmount;
-    const settlementAmount = suppliedCash == null || suppliedCash === "" ? (paymentMethod === "note" ? 0 : total) : positive(suppliedCash, isSale ? "المبلغ المستلم" : "المبلغ المدفوع", true);
-    if (paymentMethod === "note" ? settlementAmount !== 0 : settlementAmount !== total) throw new CommandError("الدفع الجزئي داخل الفاتورة غير مدعوم. الفاتورة إما مدفوعة بالكامل أو ملاحظة بالكامل، ثم تُسجل أي دفعة لاحقة من حساب الطرف.", 409);
-    const cashAmount = paymentMethod === "note" ? 0 : total, paidTotal = cashAmount, due = paymentMethod === "note" ? total : 0, partyDelta = isSale ? due : -due;
+    const {paid:paidTotal,due,tenders}=await resolveTenders(db,session,body,total),cashAmount=paidTotal,partyDelta=isSale?due:-due;
     if (due && !party) throw new CommandError(isSale ? "اختر عميلاً عند وجود مبلغ مستحق" : "اختر موردًا عند وجود مبلغ مستحق");
     const invoiceDate = invoiceCreateDateTime(body.businessDate), { businessDate } = invoiceDate;
     const dailySequence = isSale ? (Number((await db.collection("documents").find({ kind: "sale", businessDate }, { session }).sort({ dailySequence: -1 }).limit(1).next())?.dailySequence ?? 0) + 1) : undefined;
     const pricingMode = body.pricingMode === "wholesale" ? "wholesale" : "retail";
     const snapshot = partyDelta ? await applyPartyNetDelta(db, session, partyId, partyDelta) : null;
-    const doc = { ...await numberedDocument(db, session, isSale ? "sale" : "purchase", isSale ? "SAL" : "PUR"), ...invoiceDate, revision: 0, ...(isSale ? { dailySequence, pricingMode } : {}), partyId: partyId || null, partyName: party?.name ?? (isSale ? "بيع مباشر" : "شراء مباشر"), warehouseId, warehouseName: warehouse.name, destinationWarehouseId: null, destinationWarehouseName: null, parentDocumentId: null, paymentMethod, title: null, total, dueTotal: due, paidTotal, cashAmount, ...(snapshot ? { partyBalanceBefore:snapshot.before, partyBalanceDelta:snapshot.delta, partyBalanceAfter:snapshot.after } : {}), lines: calculated };
+    const doc = { ...await numberedDocument(db, session, isSale ? "sale" : "purchase", isSale ? "SAL" : "PUR"), ...invoiceDate, revision: 0, ...(isSale ? { dailySequence, pricingMode } : {}), partyId: partyId || null, partyName: party?.name ?? (isSale ? "بيع مباشر" : "شراء مباشر"), warehouseId, warehouseName: warehouse.name, destinationWarehouseId: null, destinationWarehouseName: null, parentDocumentId: null, paymentMethod, ...(Array.isArray(body.tenders)?{tenders}:{}), title: null, total, dueTotal: due, paidTotal, cashAmount, ...(snapshot ? { partyBalanceBefore:snapshot.before, partyBalanceDelta:snapshot.delta, partyBalanceAfter:snapshot.after } : {}), lines: calculated };
     for (const line of input) await changeStock(db, session, map.get(line.productId)!, warehouse, isSale ? -line.quantity : line.quantity, doc, isSale ? "sale" : "purchase");
     await db.collection("documents").insertOne(doc, { session });
     if (!isSale) for (const line of calculated) await db.collection("products").updateOne({ id: line.productId }, { $set: { lastPurchaseCost: line.unitPrice, lastPurchaseAt: doc.occurredAt, lastPurchaseCostSource: "purchase" } }, { session });
-    if (cashAmount) await financialMovement(db, session, doc, isSale ? "in" : "out", cashAmount, isSale ? "sale" : "purchase");
+    await postTenders(db,session,doc,isSale?"sale":"purchase",tenders);
     return doc.id;
   }
   if (type === "transfer.post") {
