@@ -14,10 +14,11 @@ const target = origin + "/v7/pos#ticket=single_use";
 function open(locale = "ar") {
   const alerts = [], calls = [];
   const { promise, resolve, reject } = Promise.withResolvers();
-  let pos, alarm;
+  const windows = [];
+  let alarm;
   class FakeWindow extends EventEmitter {
     webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {} });
-    constructor(config) { super(); this.visible = config.show; pos = this; }
+    constructor(config) { super(); this.visible = config.show; windows.push(this); }
     loadURL(url) { calls.push(url); return promise; }
     show() { this.visible = true; }
     isDestroyed() { return !!this.closed; }
@@ -33,8 +34,8 @@ function open(locale = "ar") {
     clearTimeout() { alarm = undefined; },
   });
   assert.equal(launch(target), true);
-  assert.equal(pos.visible, false);
-  return { resolve, reject, pos, alerts, calls, timeout: () => alarm?.() };
+  assert.equal(windows[0].visible, false);
+  return { resolve, reject, pos: windows[0], alerts, calls, timeout: () => alarm?.() };
 }
 
 test("first navigation timeout closes only the pending window and never replays a ticket", async () => {
