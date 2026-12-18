@@ -1,25 +1,31 @@
 "use client";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../i18n/provider";
 import { translateApiError } from "../i18n/api-errors";
+import { isDeviceInfo, request, type DeviceInfo, type Reply } from "./device-request";
 
-type DeviceInfo={online:boolean;setup:boolean;manager:boolean;shopName?:string;pending?:number};
-type Reply={status?:string;error?:string;token?:string;url?:string;shopId?:string;deviceId?:string;disconnected?:boolean}&Partial<DeviceInfo>;
-async function request(action:string,options:Record<string,string>={}):Promise<Reply>{
-  try{
-    const response=await fetch("/api/unified",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({action,...options})});
-    return await response.json();
-  }catch{return {error:"unavailable"}}
-}
 export function useAccess(enabled:boolean){
   const [info,setInfo]=useState<DeviceInfo>();
+  const [failed,setFailed]=useState(false),[attempt,setAttempt]=useState(0);
   useEffect(()=>{
     if(!enabled)return;
-    let stop=false;
-    void request("info").then(r=>{if(!stop)setInfo({online:!!r.online,manager:!!r.manager,setup:!!r.setup,shopName:r.shopName,pending:r.pending})});
-    return ()=>{stop=true};
-  },[enabled]);
-  return info;
+    const controller=new AbortController();
+    let timer:number|undefined;
+    async function check(retry=true){
+      const response=await request("info",{},controller.signal);
+      if(controller.signal.aborted)return;
+      if(isDeviceInfo(response)){
+        setInfo(response);setFailed(false);
+      }else{
+        // Only retry the read. Never fall back to local auth or resend passwords.
+        setFailed(true);
+        if(retry)timer=window.setTimeout(()=>void check(false),2000);
+      }
+    }
+    void check();
+    return ()=>{controller.abort();window.clearTimeout(timer)};
+  },[enabled,attempt]);
+  return {info,failed,retry:()=>{setFailed(false);setAttempt(n=>n+1)}};
 }
 function useLabels(){
   const {locale}=useI18n();
@@ -39,6 +45,7 @@ export function ShopPasswordHelp(){
 }
 function failure(t:ReturnType<typeof useLabels>,code:string){
   switch(code){
+    case "timeout":return t("تأخر الرد. تحقّق من الاتصال وحاول مجددًا.","Le délai de réponse est dépassé. Vérifiez la connexion et réessayez.");
     case "denied":return t("لم تتم الموافقة على هذا الجهاز.","Cet appareil n’est pas autorisé.");
     case "credentials":return t("تحقق من اسم المستخدم وكلمة المرور.","Vérifiez vos identifiants.");
     case "limited":return t("محاولات كثيرة. انتظر دقيقة ثم أعد المحاولة.","Trop de tentatives. Réessayez dans une minute.");
@@ -52,18 +59,26 @@ function failure(t:ReturnType<typeof useLabels>,code:string){
 export function useRemoteLogin(){
   const t=useLabels();
   const [reply,setReply]=useState<Reply>({}),[confirming,setConfirming]=useState(false);
+  const pending=useRef(false);
   async function login(username:string,password:string){
+    if(pending.current)return;
+    pending.current=true;
     setReply({});
-    const r=await request("login",{username,password});
-    if(r.status==="cloud"&&r.url&&r.url.startsWith("https://")){
-      window.open(r.url,"_blank","noopener,noreferrer");
-      setReply({status:"cloud"});
-    }else setReply(r);
+    try{
+      const r=await request("login",{username,password});
+      if(r.status==="cloud"&&r.url&&r.url.startsWith("https://")){
+        window.open(r.url,"_blank","noopener,noreferrer");
+        setReply({status:"cloud"});
+      }else setReply(r);
+    }catch{setReply({error:"unavailable"})}
+    finally{pending.current=false}
   }
   async function confirm(){
-    if(!reply.token)return;
+    if(!reply.token||pending.current)return;
+    pending.current=true;
     setConfirming(true);
     const result=await request("confirm",{token:reply.token});
+    pending.current=false;
     setConfirming(false);
     if(result.status==="mirror"){window.location.replace("/");return}
     setReply(result);
@@ -75,7 +90,7 @@ export function useRemoteLogin(){
     <div className="login-actions"><button type="button" className="primary" disabled={confirming} onClick={()=>void confirm()}>{t("تأكيد الربط","Confirmer")}</button>
     <button type="button" className="soft" disabled={confirming} onClick={clear}>{t("إلغاء","Annuler")}</button></div>
   </div>:reply.status==="pending"?<p role="status">{t("طلب اعتماد الجهاز قيد الانتظار. أعد الدخول بعد الموافقة.","Demande envoyée. Reconnectez-vous après approbation.")} <bdi>{reply.deviceId}</bdi></p>:
-  reply.status==="cloud"?<p role="status">{t("فُتحت نافذة المتجر المتصل.","Le magasin en ligne est ouvert.")}</p>:
+  reply.status==="cloud"?<p role="status">{t("تم تسجيل الدخول. يفتح المتجر في نافذة مستقلة.","Connexion réussie. Le magasin s’ouvre dans une autre fenêtre.")}</p>:
   reply.error?<p role="alert" className="login-error">{failure(t,reply.error)}</p>:null;
   return {login,message,clear,confirming:reply.status==="confirm"};
 }
@@ -138,7 +153,7 @@ export function MirrorSync(){
       window.clearTimeout(timer);
       const result=await request("sync");
       running=false;
-      if(!closed&&!result.disconnected)timer=window.setTimeout(pump,result.pending?1500:30000);
+      if(!closed&&!result.disconnected)timer=window.setTimeout(pump,result.pending||result.busy?1500:result.error?15000:5000);
     };
     window.addEventListener("online",pump);
     void pump();
@@ -147,8 +162,9 @@ export function MirrorSync(){
   return null;
 }
 export function ManagerConnection(){
-  const info=useAccess(windowAvailable()),remote=useRemoteLogin(),t=useLabels();
+  const {info,failed,retry}=useAccess(windowAvailable()),remote=useRemoteLogin(),t=useLabels();
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
+  if(failed)return <button type="button" className="soft" onClick={retry}>{t("إعادة تحميل إعدادات الربط","Recharger les paramètres de connexion")}</button>;
   if(!info?.manager||(!info.online&&!info.shopName))return null;
   let panel:ReactNode;
   if(info.shopName)panel=<><p>{info.shopName} · {t("حركات بانتظار الإرسال","Opérations en attente")} {info.pending}</p>
@@ -159,12 +175,15 @@ export function ManagerConnection(){
     }}>{t("فصل الربط","Dissocier")}</button>{error&&<p role="alert">{error}</p>}</>;
   else panel=<form style={{display:"grid",gap:8}} onSubmit={async e=>{
     e.preventDefault();if(busy||remote.confirming)return;
-    const form=e.currentTarget,body=new FormData(form);form.reset();
+    const form=e.currentTarget,body=new FormData(form);
+    if(!body.get("username")||!body.get("password"))return;
+    const secret=form.elements.namedItem("password");
+    if(secret instanceof HTMLInputElement)secret.value="";
     setBusy(true);await remote.login(String(body.get("username")||""),String(body.get("password")||""));setBusy(false);
   }}>{!remote.confirming&&<>
-    <label>{t("اسم حساب المتجر","Compte du magasin")}<input required name="username" autoComplete="off"/></label>
-    <label>{t("كلمة المرور","Mot de passe")}<input required type="password" name="password" autoComplete="off"/></label>
-    <button className="primary" disabled={busy}>{t("طلب اعتماد الجهاز","Demander l’approbation")}</button>
+    <label>{t("اسم حساب المتجر","Compte du magasin")}<input required name="username" disabled={busy} autoComplete="off"/></label>
+    <label>{t("كلمة المرور","Mot de passe")}<input required type="password" name="password" disabled={busy} autoComplete="off"/></label>
+    <button className="primary" disabled={busy}>{busy?t("جارٍ التحقق…","Vérification…"):t("طلب اعتماد الجهاز","Demander l’approbation")}</button>
     <ShopPasswordHelp/>
   </>}{remote.message}</form>;
   return <details className="license-section"><summary style={{cursor:"pointer"}}>{t("ربط المتجر بحساب المدير","Associer le magasin au responsable")}</summary>{panel}</details>;

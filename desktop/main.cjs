@@ -84,14 +84,38 @@ function approvedPOS(target){
      url.pathname!=='/v7/pos'||!url.hash.startsWith('#ticket='))return false;
   const isolated=session.fromPartition('pos-'+crypto.randomUUID(),{cache:false});
   isolated.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
-  const pos=new BrowserWindow({parent:window,width:1366,height:840,title:PRODUCT_NAME,webPreferences:{
+  const pos=new BrowserWindow({parent:window,show:false,width:1366,height:840,title:PRODUCT_NAME,webPreferences:{
    session:isolated,contextIsolation:true,nodeIntegration:false,sandbox:true,devTools:false
   }});
   const lock=(event,next)=>{try{if(new URL(next).origin===url.origin)return}catch{}event.preventDefault()};
   pos.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   pos.webContents.on('will-navigate',lock);
   pos.webContents.on('will-redirect',lock);
-  void pos.loadURL(target).catch(()=>{if(!pos.isDestroyed())pos.close()});
+  // Bound the first navigation only. Never replay a sign-in ticket or close
+  // an active checkout after a network interruption.
+  let pending=true;
+  const cancel=()=>{pending=false;clearTimeout(timer)};
+  const fail=()=>{
+   if(!pending)return;
+   cancel();
+   if(!pos.isDestroyed())pos.destroy();
+   void currentLocale().then(locale=>{
+    if(quitting||!window||window.isDestroyed())return;
+    return dialog.showMessageBox(window,{type:'warning',title:PRODUCT_NAME,
+     message:locale==='fr'?'Impossible d’ouvrir le magasin. Vérifiez la connexion puis reconnectez-vous.':
+       'تعذّر فتح المتجر. تحقّق من اتصال الإنترنت ثم سجّل الدخول مجددًا.'});
+   }).catch(()=>stamp('Unable to display the connection warning.'));
+  };
+  const timer=setTimeout(fail,15000);
+  pos.once('closed',cancel);
+  pos.webContents.once('did-navigate',(_event,_url,code)=>{if(code>=400)fail()});
+  try{
+   void pos.loadURL(target).then(()=>{
+    if(!pending)return;
+    cancel();
+    if(!pos.isDestroyed())pos.show();
+   },fail);
+  }catch{fail()}
   return true;
  }catch{return true}
 }
