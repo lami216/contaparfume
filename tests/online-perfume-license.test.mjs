@@ -28,11 +28,19 @@ function grant(perpetual=false){
   const signature=perpetual?"ppuPf1x9H3kjRseotldE-jPe-y8nn4WK90hOR4iDoo3eQEZjukUH5r9JUY5GP3iq9Zgiu5gMClrTLJVElFTBVw":"YAZGOc0gxwLZLloKecZn-UwaMPSD7KwJZl8jB_KULUmbdJkKP7pQ9vgdd4TQ2_G9pRykkyZegCK_qcY9_eMTtg";
   return {schema:"alkarna-license",version:2,keyId:"alkarna-online-windows-v1",algorithm:"ECDSA_P256_SHA256",payload,signature};
 }
-async function setup(t){
+async function setup(t,packaged=false){
   const dir=await mkdtemp(join(tmpdir(),"online-license-"));
   const environment={NODE_ENV:"test",ALKARNA_DESKTOP:"1",ALKARNA_V7_TRIAL:"0",
     ALKARNA_TEST_DEVICE_ID:deviceId,ALKARNA_USER_DATA:dir,ALKARNA_LICENSE_DISABLE_REGISTRY:"1",
     ALKARNA_LICENSE_STATE_PATH:join(dir,"state-v2.json")};
+  if(packaged){
+    const userData=join(dir,"AlKarna-Perfume-Trial9");
+    Object.assign(environment,{
+      ALKARNA_V7_TRIAL:"1",ALKARNA_USER_DATA:userData,
+      ALKARNA_DATABASE_PATH:join(userData,"data","alkarna-perfume.sqlite"),
+      ALKARNA_LICENSE_STATE_PATH:join(dir,"AlKarna-Perfume-Trial9-Licensing","state-v2.json"),
+    });
+  }
   resetLicenseRuntimeState();
   for(const [key,value] of Object.entries(environment)){
     const old=process.env[key];
@@ -69,6 +77,23 @@ async function setup(t){
   }
   return {db,request};
 }
+
+test("packaged perfume manager enrollment validates the profile and retains its official license offline",async t=>{
+  const {db,request}=await setup(t,true);
+  const path=process.env.ALKARNA_DATABASE_PATH;
+  try{
+    process.env.ALKARNA_DATABASE_PATH=join(process.env.ALKARNA_USER_DATA,"data","different.sqlite");
+    assert.equal((await confirmMirror(cfg,db,await request())).status,402);
+    assert.equal(await readInstalledLicense(),null);
+    assert.equal(mirrorBinding(db),null);
+  }finally{process.env.ALKARNA_DATABASE_PATH=path}
+  assert.equal((await confirmMirror(cfg,db,await request())).status,200);
+  resetLicenseRuntimeState();
+  const status=await getLicenseStatus();
+  assert.equal(status.valid,true);
+  assert.equal(status.license.onlineIssuer,ONLINE_WINDOWS_ISSUER);
+  assert.equal(mirrorBinding(db).shopId,"SHOP");
+});
 
 for(const perpetual of [false,true])test("approved perfume workstation "+(perpetual?"perpetual":"annual")+" survives offline restart and rejects replay",async t=>{
   const {db,request}=await setup(t);

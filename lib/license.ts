@@ -49,10 +49,11 @@ async function verifyV2(doc:LicenseDocument,device:string,keys:Record<string,Jso
   return doc;
 }
 
-// The public online key applies only to Perfume desktop enrollments.
+// The packaged Perfume client uses its isolated Trial9 data directory.
+// Approvals still require the official online signature, shop, device and perfume scope.
 function verifyOnlineDocument(doc:LicenseDocument,device:string){
   const p=doc.payload as LicensePayloadV2;
-  if(process.env.ALKARNA_DESKTOP!=="1"||process.env.ALKARNA_V7_TRIAL==="1"||
+  if(process.env.ALKARNA_DESKTOP!=="1"||(process.env.ALKARNA_V7_TRIAL==="1"&&!trialProfile())||
      doc.schema!=="alkarna-license"||doc.version!==2||doc.algorithm!==LICENSE_ALGORITHM||
      doc.keyId!==ONLINE_WINDOWS_ISSUER||p?.notes!=="online:perfume"||
      !((p.type==="temporary"&&p.durationSeconds===365*86400)||
