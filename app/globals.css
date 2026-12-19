@@ -2452,6 +2452,13 @@ input[type="date"]{height:34px;min-height:34px;font-size:10px}.expense-form inpu
 
 /* Content-driven Settings workspaces; the users matrix intentionally remains full width. */
 .general-settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"business branding" "currency document" "print print" "actions actions" "feedback feedback";align-items:start;gap:14px;width:min(100%,980px);margin-inline:auto}
+.settings-page:has(.day-cutoff-settings){overflow-y:auto}
+.general-settings:has(>.day-cutoff-settings){grid-template-areas:"business branding" "cutoff branding" "currency document" "print print" "actions actions" "feedback feedback"}
+.day-cutoff-settings{grid-area:cutoff;min-width:0}
+.day-cutoff-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.day-cutoff-row input[type="time"]{width:128px;max-width:100%;font-variant-numeric:tabular-nums}
+.day-cutoff-row .business-field-hint{flex:1 1 150px;font-size:11px;line-height:1.5;color:var(--muted)}
+@media(max-width:1050px){.general-settings:has(>.day-cutoff-settings){grid-template-areas:"business" "cutoff" "currency" "branding" "document" "print" "actions" "feedback"}}
 .general-settings>.erp-fieldset{height:auto;align-self:start;margin:0}.general-settings>.erp-fieldset:first-child{grid-area:business}.currency-settings{grid-area:currency}.branding-settings{grid-area:branding}.document-info-settings{grid-area:document}.print-settings-panel{grid-area:print}
 .business-settings-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.business-settings-fields label,.general-settings>fieldset>label{display:grid;gap:4px}.business-settings-fields .business-address{grid-column:1/-1}
 .general-settings :is(input:not([type="checkbox"]),select){height:37px;min-height:37px}.general-settings textarea{min-height:78px;max-height:120px;resize:vertical}
@@ -3251,4 +3258,11 @@ html[dir="rtl"] .name-cell:has(> .product-name-hover) {
 }
 @media print {
   .report-print-portal .activity-table { min-width:0; font-size:9px; }
+}
+
+.report-table-financial td.date-cell,
+.report-table-financial td:is([data-column="balanceBefore"],[data-column="balanceChange"],[data-column="balanceAfter"]),
+.report-table-financial .report-sort-header {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

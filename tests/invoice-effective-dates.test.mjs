@@ -140,7 +140,7 @@ test('a selected future reporting day cannot change expiry validation of an othe
   const before = await snapshot(); assert.equal((await post(sale({ businessDate: '2020-01-01' }))).status, 400); assert.deepEqual(await snapshot(), before, 'Backdating is not permission to sell an already expired product');
 });
 
-test('all commercial reports filter the selected day before totals/pages but current cash, inventory and action reports stay current', async () => {
+test('original cash tenders follow the selected invoice date while physical inventory retains its movement date', async () => {
   await command(purchase({ businessDate: '2026-02-27' }));
   await command(sale({ businessDate: '2026-02-28' })); await command(sale({ businessDate: '2026-03-01', lines: [{ productId: 'p', quantity: 1, piecePrice: 30 }] }));
   const before = await snapshot();
@@ -148,8 +148,10 @@ test('all commercial reports filter the selected day before totals/pages but cur
   assert.equal((await report('purchases', '2026-02-27')).summary.total, 100);
   const overview = await report('overview', '2026-02-28'); assert.deepEqual([overview.summary.salesCost, overview.summary.ownerAvailableProfit], [20, 20]);
   assert.equal(overview.invoices[0].businessDate, '2026-02-28'); assert.equal(overview.overviewDetails.sales[0].businessDate, '2026-02-28');
-  assert.equal((await report('financial', '2026-02-28')).rows.length, 0); assert.equal((await report('stock', '2026-02-28')).rows.length, 0);
-  const today = new Date().toISOString().slice(0, 10); assert.equal((await report('financial', today)).summary.net, -30); assert.equal((await report('stock', today)).summary.netChange, 7);
+  assert.equal((await report('financial', '2026-02-27')).summary.net, -100);
+  assert.equal((await report('financial', '2026-02-28')).summary.net, 40);
+  assert.equal((await report('financial', '2026-03-01')).summary.net, 30); assert.equal((await report('stock', '2026-02-28')).rows.length, 0);
+  const today = new Date().toISOString().slice(0, 10); assert.equal((await report('financial', today)).rows.length, 0); assert.equal((await report('stock', today)).summary.netChange, 7);
   const page = await report('sales', '2026-02-01', '2026-03-31', { unpaged: false, page: 2, pageSize: 1, sortKey: 'occurredAt', sortDirection: 'asc' });
   assert.equal(page.summary.netSales, 70); assert.equal(page.meta.totalRows, 2); assert.equal(page.rows[0].businessDate, '2026-03-01');
   const grouped = await report('sales', '2026-02-28', '2026-02-28', { groupBy: 'product' }); assert.deepEqual([grouped.summary.soldQuantity, grouped.summary.netSales], [2, 40]);
@@ -288,6 +290,26 @@ test('pooled reports include dated decant sales while preserving FIFO, saved COG
   await ok({ type: 'decant-sale.update', documentId: id, expectedRevision: saved.revision, businessDate: '2020-01-01', warehouseId: 'w', paymentMethod: 'cash', lines: [{ productId: f.productId, quantity: 2, bottleProductId: 'bottle', unitPrice: 210 }] });
   const priceEdit = await document(id); assert.equal(priceEdit.occurredAt, saved.occurredAt); assert.equal(priceEdit.recordedAt, saved.recordedAt); assert.equal(priceEdit.businessDate, '2020-01-01'); assert.deepEqual(priceEdit.lines[0].perfumeAllocations, allocations); assert.equal(priceEdit.lines[0].costAtSale, 102); assert.equal(await f.stock(), 80);
   assert.equal((await report('sales', '2020-01-01')).summary.netSales, 420);
+  assert.equal((await report('financial', '2025-01-02')).rows.some(row => row.documentId === id), false);
+  const corrected = (await report('financial', '2020-01-01')).rows.filter(row => row.documentId === id);
+  assert.equal(corrected.length, 1);
+  assert.equal(corrected[0].balanceChange, 420);
+  assert.equal(corrected[0].balanceAfter - corrected[0].balanceBefore, 420);
+  assert.equal(corrected[0].recordedAt, saved.recordedAt);
+  const history = await import('../app/api/history/route.ts');
+  const cashDay = async day => {
+    const request = new Request(origin + '/api/history?resource=financialMovements&scope=perfume&pageSize=1&from=' + day + '&to=' + day, {
+      headers: { Cookie: 'conta_session=' + auth.createSession({ principalType: 'owner' }) },
+    });
+    const response = await history.GET(request);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const currentHistory = await cashDay('2020-01-01');
+  assert.equal(currentHistory.rows[0].documentId, id);
+  assert.equal(currentHistory.rows[0].businessDate, '2020-01-01');
+  assert.equal(currentHistory.rows[0].recordedAt, saved.recordedAt);
+  assert.equal((await cashDay('2025-01-02')).total, 0);
   await ok({ type: 'decant-sale.update', documentId: id, expectedRevision: priceEdit.revision, warehouseId: 'w', paymentMethod: 'cash', lines: [{ productId: f.productId, quantity: 1, bottleProductId: 'bottle', unitPrice: 220 }] });
   const reduced = await document(id); assert.equal(reduced.occurredAt, saved.occurredAt); assert.equal(reduced.lines[0].costAtSale, 102); assert.equal(await f.stock(), 90); assert.equal(await f.cash(), startCash + 220); assert.deepEqual(await f.lots(), order);
   await ok({ type: 'decant-sale.void', documentId: id }); assert.equal(await f.stock(), 100); assert.equal(await f.cash(), startCash); assert.deepEqual(await f.lots(), order);

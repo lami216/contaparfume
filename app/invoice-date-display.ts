@@ -7,9 +7,11 @@ const formatCalendarDay = (day: string) => formatDate(day, { day: "2-digit", mon
 type InvoiceDisplayDates = Pick<DocumentRecord, "kind" | "invoiceDateVersion" | "operationDateVersion" | "businessDate" | "occurredAt" | "recordedAt" | "createdAt">;
 
 function displayedAccountingDay(document: InvoiceDisplayDates) {
-  return document.operationDateVersion === 1 || ((document.kind === "sale" || document.kind === "purchase") && document.invoiceDateVersion === 1)
-    ? invoiceEffectiveDay(document)
-    : null;
+  // The filter and the printed date must use the same day. In particular an
+  // old UTC timestamp is not a new calendar date when the PC offset changes.
+  if (document.kind === "sale" || document.kind === "purchase" || document.operationDateVersion === 1)
+    return validInvoiceDay(invoiceEffectiveDay(document));
+  return null;
 }
 
 export function invoiceHistoryDisplayDay(document: InvoiceDisplayDates) {
@@ -23,6 +25,14 @@ export function invoiceDateSortValue(document: InvoiceDisplayDates) {
   const [year, month, date] = day.split("-").map(Number);
   savedAt.setFullYear(year, month - 1, date);
   return savedAt.toISOString();
+}
+
+// Do not pair the hour of a later real posting with a different accounting day.
+export function invoiceTableDate(day: string, recordedAt: unknown, accounting: string, actual: string) {
+  const date = formatCalendarDay(day);
+  if (typeof recordedAt !== "string" || !Number.isFinite(Date.parse(recordedAt))) return date;
+  if (localBusinessDay(recordedAt) === day) return formatAccountingDateTime(day, recordedAt);
+  return date + " (" + accounting + ") · " + actual + " " + formatDateTime(recordedAt);
 }
 
 export function formatAccountingDateTime(day: string, savedAt: string) {
@@ -55,10 +65,17 @@ export function formatInvoiceDateTime(document: InvoiceDisplayDates) {
     return formatOperationDateTime({ ...document, recordedAt: document.recordedAt ?? document.createdAt ?? null });
   }
   const day = displayedAccountingDay(document);
+  if (day && document.invoiceDateVersion === 1 && (!document.recordedAt || localBusinessDay(document.recordedAt) !== day)) {
+    return formatCalendarDay(day);
+  }
   return day ? formatAccountingDateTime(day, document.occurredAt) : formatDateTime(document.occurredAt);
 }
 
 export function formatInvoiceReportDay(row: OperationDates & { kind?: unknown; invoiceDateVersion?: unknown }) {
+  if (row.kind === "sale" || row.kind === "purchase") {
+    const day = validInvoiceDay(invoiceEffectiveDay(row));
+    if (day) return formatCalendarDay(day);
+  }
   return row.invoiceDateVersion === 1 || row.operationDateVersion === 1 || row.kind === "expense" || isPayrollDocumentKind(row.kind)
     ? formatOperationDay(row)
     : formatDate(row.occurredAt);

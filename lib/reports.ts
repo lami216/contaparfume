@@ -1,6 +1,6 @@
 import { summarizePerformance } from "./performance.ts";
 import { payrollExpenseEntries, payrollSummary } from "./payroll.ts";
-import { datedOperationFields, financialMovementDateCondition, financialOperationDates, markedStockDocumentIds, operationDateSortKey, payrollOperationDates, stockMovementCandidates, stockMovementOperationDates, stockReferenceBatches } from "./operation-dates.ts";
+import { datedOperationFields, markedStockDocumentIds, operationDateSortKey, payrollOperationDates, stockMovementCandidates, stockMovementOperationDates, stockReferenceBatches } from "./operation-dates.ts";
 import { statementNote } from "./movement-statement.ts";
 import { expenseCategoryKind } from "./expense-categories.ts";
 import { accountTransferForMovement, accountTransfersByDocumentReference, financialMovementStatement, financialTransferStatement, isAccountTransferMovement } from "./document-read-model.ts";
@@ -18,7 +18,7 @@ import { inventoryUnitCost, isProductExpired, resolvePartyType } from "../app/do
 import { displayDocumentNumber, displayStockMovementDocumentNumber, displayFinancialMovementDocumentNumber } from "./document-sequences.ts";
 import { accountingDateSortKey, invoiceEffectiveDay, invoiceReportingFields } from "./invoice-dates.ts";
 import { classifyStockMovementType, collapseLegacyStockEditMovements, stockMovementInPeriod, stockMovementMatchesFilter } from "../app/stock-movement.ts";
-import { accountingDatedFinancialKinds } from "../app/bank-filters.ts";
+import { financialStatementRows } from "./financial-balances.ts";
 
 const TYPES: ReportType[] = ["overview", "sales", "purchases", "product-sales", "stock", "profit", "debts", "party-ledger", "financial", "expenses"];
 const SALE_KINDS = ["sale", "decant-sale"] as const;
@@ -34,7 +34,7 @@ const REPORT_SORT_KEYS: Record<ReportType, Set<string>> = {
   profit:new Set(["number","occurredAt","product","quantity","revenue","cost","profit","margin","invoiceCount"]),
   debts:new Set(["name","accountType","phone","balance","lastMovement"]),
   "party-ledger":new Set(["occurredAt","party","movementType","documentNumber","description","debit","credit","runningBalance","balanceBefore","balanceChange","balanceAfter","paymentMethod"]),
-  financial:new Set(["occurredAt","paymentMethod","movementType","description","incoming","outgoing","party","documentNumber"]),
+  financial:new Set(["occurredAt","paymentMethod","movementType","description","incoming","outgoing","balanceBefore","balanceChange","balanceAfter","party","documentNumber"]),
   expenses:new Set(["occurredAt","title","expenseCategory","expenseCategoryKind","paymentMethod","total","number"]),
 };
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -72,13 +72,10 @@ const matchDate = (f: ReportFilters): Document => f.allTime ? {} : ({ occurredAt
   $lt: isoDate(f.to!, true).toISOString(),
 } });
 
-function matchFinancialMovementDate(f: ReportFilters): Document {
-  return f.allTime ? {} : financialMovementDateCondition(f.from, f.to, accountingDatedFinancialKinds);
-}
 /** Explicit accounting dates are filterable even when the save happened outside the period. */
 async function accountingDocuments(db: Db, f: ReportFilters, query: Document): Promise<Document[]> {
   const candidates = f.allTime ? query : { $and: [query, { $or: [matchDate(f), {
-    invoiceDateVersion: 1, kind: { $in: ["sale", "purchase"] }, businessDate: { $gte: f.from, $lte: f.to },
+    invoiceDateVersion: 1, kind: { $in: [...SALE_KINDS, ...PURCHASE_KINDS] }, businessDate: { $gte: f.from, $lte: f.to },
   }, { operationDateVersion: 1, businessDate: { $gte: f.from, $lte: f.to } }] }] };
   const rows = await db.collection("documents").find(candidates).toArray();
   return f.allTime ? rows : rows.filter(document => {
@@ -145,10 +142,9 @@ async function filterFinancialSources(db: Db, movements: Document[], sources: re
   const needsParties = sources.some(source => partyFinancialSources.has(source));
   const partyIds = needsParties ? [...new Set(movements.filter(row => partyFinancialKinds.has(String(row.type)))
     .map(row => movementPartyId(row, linkedById.get(String(row.documentId)))).filter(Boolean))] : [];
-  const parties = partyIds.length
-    ? await db.collection("parties").find({ $or: [{ id: { $in: partyIds } }, { _id: { $in: partyIds } }] })
-      .project({ id: 1, _id: 1, partyType: 1 }).toArray()
-    : [];
+  const parties = (await Promise.all(stockReferenceBatches(partyIds).map(ids =>
+    db.collection("parties").find({ $or: [{ id: { $in: ids } }, { _id: { $in: ids } }] })
+      .project({ id: 1, _id: 1, partyType: 1 }).toArray()))).flat();
   const sourcesByPartyId = new Map(parties.map(party => [String(party.id ?? party._id), resolvePartyType(party)]));
   return movements.filter(row => {
     const kind = financialMovementKind(row.type);
@@ -440,7 +436,7 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
     const stored = await stockMovementCandidates(db, constraint ? { productId: constraint } : {}, matchDate(f), datedDocumentIds);
     const documentIds = [...new Set(stored.map(row => String(row.documentId ?? "")).filter(Boolean))];
     const projectedDocuments = (await Promise.all(stockReferenceBatches(documentIds).map(ids =>
-      db.collection("documents").find({id:{$in:ids}}).project({id:1,number:1,kind:1,title:1,openingCorrection:1,openingStockBefore:1,openingStockAfter:1,perfumeStockOperationType:1,perfumeManagementType:1,perfumeConversionType:1,productArchiveStockClearance:1,settlementSequence:1,voucherPrefix:1,voucherSequence:1,sequence:1,operationDateVersion:1,businessDate:1}).toArray(),
+      db.collection("documents").find({id:{$in:ids}}).project({id:1,number:1,kind:1,title:1,openingCorrection:1,openingStockBefore:1,openingStockAfter:1,perfumeStockOperationType:1,perfumeManagementType:1,perfumeConversionType:1,productArchiveStockClearance:1,settlementSequence:1,voucherPrefix:1,voucherSequence:1,sequence:1,operationDateVersion:1,businessDate:1,dayCutoff:1,recordedAt:1}).toArray(),
     ))).flat();
     // SQLite's compatibility projection materializes absent keys as undefined.
     // Restore true field presence before provenance classifiers inspect hasOwn.
@@ -453,20 +449,15 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
     const normalizedStored=stored.map(row=>presentVolumeMovement<Record<string, unknown>>({ ...row,
       ...stockMovementOperationDates(row,documentMap.get(String(row.documentId))),
     },movementProductsById.get(String(row.productId)))).filter(row => f.allTime || stockMovementInPeriod(row,f.from,f.to));
-    const classified:Array<Record<string,unknown>&{type:string}>=collapseLegacyStockEditMovements(normalizedStored.map(row=>({...row,type:classifyStockMovementType(row.type,documentMap.get(String(row.documentId??"")))}))),all=f.movementType?classified.filter(row=>stockMovementMatchesFilter(row.type,f.movementType)):classified,ordered=[...all].sort((a,b)=>String(b.occurredAt).localeCompare(String(a.occurredAt)));
+    const classified:Array<Record<string,unknown>&{type:string}>=collapseLegacyStockEditMovements(normalizedStored.map(row=>({...row,type:classifyStockMovementType(row.type,documentMap.get(String(row.documentId??"")))}))),all=f.movementType?classified.filter(row=>stockMovementMatchesFilter(row.type,f.movementType)):classified,ordered=[...all].sort((a,b)=>operationDateSortKey(b).localeCompare(operationDateSortKey(a)));
     const identities = movementProductsById;
     const allRows:ReportRow[]=ordered.map(row=>({id:String(row.id),documentId:String(row.documentId),occurredAt:String(row.occurredAt),...datedOperationFields(row),sku:String(identities.get(String(row.productId))?.sku??row.sku??"—")||"—",product:String(identities.get(String(row.productId))?.name??row.productName??"").trim()||"منتج غير متاح",productMissing:!String(identities.get(String(row.productId))?.name??row.productName??"").trim(),warehouse:String(row.warehouseName),unit:row.quantityUnit==="ml"?"مل":"وحدة",movementType:String(row.type),before:n(row.balanceBefore),change:n(row.quantityDelta),after:n(row.balanceAfter),documentReference:String(row.documentNumber??""),documentNumber:displayStockMovementDocumentNumber(row,documentMap.get(String(row.documentId)))})),rows=pageReportRows(sortReportRows(allRows,f),f),totalRows=allRows.length;
     return {report:f.type,from:f.from!,to:f.to!,summary:{hasVolumeUnits:all.some(row=>row.quantityUnit==="ml"),hasPieceUnits:all.some(row=>row.quantityUnit!=="ml"),incomingMl:all.filter(row=>row.quantityUnit==="ml").reduce((sum,row)=>sum+Math.max(0,n(row.quantityDelta)),0),outgoingMl:all.filter(row=>row.quantityUnit==="ml").reduce((sum,row)=>sum+Math.abs(Math.min(0,n(row.quantityDelta))),0),incomingPieces:all.filter(row=>row.quantityUnit!=="ml").reduce((sum,row)=>sum+Math.max(0,n(row.quantityDelta)),0),outgoingPieces:all.filter(row=>row.quantityUnit!=="ml").reduce((sum,row)=>sum+Math.abs(Math.min(0,n(row.quantityDelta))),0),movements:totalRows,expiredInventoryLoss:expiryLoss,incoming:all.reduce((sum,row)=>sum+Math.max(0,n(row.quantityDelta)),0),outgoing:all.reduce((sum,row)=>sum+Math.abs(Math.min(0,n(row.quantityDelta))),0),netChange:all.reduce((sum,row)=>sum+n(row.quantityDelta),0)},rows,meta:pagination(totalRows,f)};
   }
   if (f.type === "financial") {
-    const query:Document={...matchFinancialMovementDate(f),status:{$ne:"reversed"},isReversal:{$ne:true}};if(f.movementType)query.type=f.movementType==="sale"?{$regex:"^(?:sale(?::|$)|decant-sale$)"}:f.movementType==="purchase"?{$regex:"^(?:purchase(?::|$)|decant-purchase$)"}:f.movementType;
-    const noSources = f.movementSources?.length === 0;
-    if (f.paymentAccountId && !noSources) query.paymentMethod = { $in: await financialAccountReferences(db, f.paymentAccountId) };
-    if (f.direction) query.direction = f.direction;
-    const candidates = noSources ? [] : await db.collection("financialMovements").find(query).toArray();
-    const linkedIds = [...new Set(candidates.map(row => String(row.documentId ?? "")).filter(Boolean))];
-    const linked = linkedIds.length ? await db.collection("documents").find({ id: { $in: linkedIds } }).project({id:1,kind:1,number:1,sequence:1,voucherPrefix:1,voucherSequence:1,partyId:1,partyType:1,ownerId:1,operationDateVersion:1,businessDate:1,occurredAt:1,recordedAt:1,createdAt:1,note:1,expenseCategoryId:1,expenseCategoryName:1}).toArray() : [];
-    const linkedById = new Map(linked.map(row => [String(row.id), row]));
+    const { candidates: statement, linkedById } = await financialStatementRows(db, f);
+    const candidates = statement.filter(row => (!f.direction || row.direction === f.direction) &&
+      (!f.movementType || row.type === f.movementType || financialMovementKind(row.type) === f.movementType));
     const all = f.movementSources?.length ? await filterFinancialSources(db, candidates, f.movementSources, linkedById) : candidates;
     const usesExpenseCategories = all.some(row => financialMovementKind(row.type) === "expense"
       && linkedById.get(String(row.documentId))?.expenseCategoryId != null);
@@ -476,9 +467,10 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
     const expenseCategoryNames = new Map(expenseCategories.map(category => [String(category.id), String(category.name ?? "")]));
     const transferReferences = [...new Set(all.filter(isAccountTransferMovement)
       .flatMap(row => [row.documentId, row.transferId]).filter(Boolean).map(String))];
-    const transfers = transferReferences.length ? await db.collection("accountTransfers").find({
-      $or: [{ documentId: { $in: transferReferences } }, { id: { $in: transferReferences } }, { _id: { $in: transferReferences } }],
-    }).toArray() : [];
+    const transfers = (await Promise.all(stockReferenceBatches(transferReferences).map(refs =>
+      db.collection("accountTransfers").find({
+        $or: [{ documentId: { $in: refs } }, { id: { $in: refs } }, { _id: { $in: refs } }],
+      }).toArray()))).flat();
     const transfersByReference = accountTransfersByDocumentReference(transfers);
     const allRows: ReportRow[] = all.map(row => {
       const transfer = accountTransferForMovement(row, transfersByReference);
@@ -491,7 +483,8 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
         : String(row.employeeName ?? row.partyName ?? "");
       return {
         id: String(row.id), documentId: documentId || undefined, occurredAt: String(row.occurredAt),
-        ...financialOperationDates(row, linked), paymentMethod: String(row.paymentMethod ?? ""),
+        ...row.effectiveDates, paymentMethod: String(row.paymentMethod ?? ""),
+        balanceBefore: row.balanceBefore, balanceChange: row.balanceChange, balanceAfter: row.balanceAfter,
         movementType, partyId: String(row.partyId ?? ""),
         employeeId: row.employeeId ? String(row.employeeId) : undefined,
         partyType: row.employeeId ? "employee" : undefined,
@@ -504,10 +497,8 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
           : {}),
       };
     });
-    const dateDirection = f.sortKey === "occurredAt" && f.sortDirection === "asc" ? 1 : -1;
-    const byDate = allRows.map(row => ({ row, key: operationDateSortKey(row) }))
-      .sort((left, right) => left.key.localeCompare(right.key) * dateDirection).map(item => item.row);
-    const rows = pageReportRows(f.sortKey === "occurredAt" ? byDate : sortReportRows(byDate, f), f), totalRows = allRows.length;
+    const ordered = f.sortKey === "occurredAt" ? (f.sortDirection === "asc" ? allRows.reverse() : allRows) : sortReportRows(allRows, f);
+    const rows = pageReportRows(ordered, f), totalRows = allRows.length;
     const operating=all.filter(row=>isOperatingFinancialMovement(row.type)),businessIncoming=operating.filter(row=>row.direction==="in").reduce((sum,row)=>sum+n(row.amount),0),businessOutgoing=operating.filter(row=>row.direction==="out").reduce((sum,row)=>sum+n(row.amount),0),balanceNet=all.reduce((sum,row)=>sum+(row.direction==="in"?n(row.amount):-n(row.amount)),0);
     return {report:f.type,from:f.from!,to:f.to!,summary:{incoming:all.filter(row=>row.direction==="in").reduce((sum,row)=>sum+n(row.amount),0),outgoing:all.filter(row=>row.direction==="out").reduce((sum,row)=>sum+n(row.amount),0),net:balanceNet,businessIncoming,businessOutgoing,businessNet:businessIncoming-businessOutgoing,balanceNet,operatingIncoming:businessIncoming,operatingOutgoing:businessOutgoing,operatingNet:businessIncoming-businessOutgoing},rows,meta:pagination(totalRows,f)};
   }

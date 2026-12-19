@@ -19,8 +19,13 @@ test("new transaction editors require explicit payment and preserve loaded edit 
   for (const [editor, key] of [[pos, "sale"], [purchase, "purchase"]]) {
     assert.match(editor, new RegExp(`useSessionDraft<TenderDraft\\[\\]>\\("${key}-parts", \\[\\{method:"",amount:null\\}\\]\\)`));
     assert.match(editor, /resetTenders\(\)/);
-    assert.match(editor, /const loadedParts = restoredTenders\(document,data\)/);
-    assert.match(editor, /setTenders\(loadedParts\)/);
+    const loader = between(`function ${key}EditorValues(`, "\n}");
+    assert.match(loader, /tenders: restoredTenders\(document, data\)/);
+    assert.ok(editor.includes(`const loaded = ${key}EditorValues(document, data)`));
+    assert.match(editor, /setTenders\(loaded\.tenders\)/);
+    assert.match(editor, /const dateOnly = Boolean\(editingDocument && dates\.businessDate && !contentChanged\(\)\)/);
+    assert.ok(editor.indexOf("if(incomplete)return") > editor.indexOf("if (dateOnly && editingDocument && dates.businessDate)"));
+    assert.ok(editor.indexOf("if(incomplete)return") < editor.indexOf('type: wasEditing ? "' + key + '.update"'));
   }
   assert.match(pos, /payment === "note" \? !partyId : !payment/);
   assert.match(purchase, /payment !== "note" && !payment/);

@@ -13,6 +13,8 @@ import { validateOwnerSnapshot } from "./owners.ts";
 import { validateOwnerMonthSnapshots } from "./owner-months.ts";
 import { activityAuditCursor, activityForRestore, systemActivityAfter, validateActivityRecords } from "./activity.ts";
 import { assertInvoiceDateSnapshot } from "./invoice-dates.ts";
+import { validDayCutoff } from "./shop-day.ts";
+import { SHOP_DAY_SETTINGS_ID } from "./shop-day-settings.ts";
 import { assertOperationDateSnapshot } from "./operation-dates.ts";
 import { validateVoucherNumberingSnapshot } from "./document-sequences.ts";
 
@@ -62,11 +64,16 @@ function repairBackupPayroll(backup: ContaBackup): ContaBackup {
 const nonempty = (v: unknown) => typeof v === "string" && v.length > 0;
 function unique(rows: Document[], field: string, label: string, optional = false) { const seen = new Set<string>(); for (const row of rows) { const v = row[field]; if (optional && !nonempty(v)) continue; if (!nonempty(v) || seen.has(v)) throw new Error(`${label} مكرر أو غير صالح`); seen.add(v); } return seen; }
 export function validateInvariants(b: ContaBackup) {
+  const cutoffs = (b.collections.appSettings ?? []).filter(row => row._id === SHOP_DAY_SETTINGS_ID);
+  if (cutoffs.length > 1 || cutoffs.some(row => !validDayCutoff(row.dayCutoff))) throw new Error("وقت انتهاء اليوم المحاسبي غير صالح");
   validateActivityRecords(b.collections.auditEvents);
   validateVoucherNumberingSnapshot(b.collections.documents,b.collections.financialMovements);
   for(const document of b.collections.documents)assertInvoiceDateSnapshot(document);
   for (const name of ["documents", "stockMovements", "financialMovements", "accountTransfers"] as const) {
-    for (const row of b.collections[name]) assertOperationDateSnapshot(row);
+    for (const row of b.collections[name]) {
+      if (row.dayCutoff !== undefined && !validDayCutoff(row.dayCutoff)) throw new Error("وقت انتهاء اليوم المحاسبي غير صالح");
+      assertOperationDateSnapshot(row);
+    }
   }
   validateOwnerSnapshot(b.collections.owners??[], b.collections.documents, b.collections.financialMovements, b.collections.stockMovements);
   validateOwnerMonthSnapshots(b.collections.appSettings, b.collections.owners??[], b.collections.documents);

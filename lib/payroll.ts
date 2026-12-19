@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DbDocument as Row, SqliteDatabase, SqliteSession } from "./sqlite.ts";
 import { findActiveFinancialMovement, postFinancialMovement, reverseFinancialMovement } from "./transaction-lifecycle.ts";
 import { numberVoucherDocument } from "./document-sequences.ts";
+import { getDayCutoff } from "./shop-day-settings.ts";
+import { shopDayAt, cutoffFields } from "./shop-day.ts";
 import { localShopDay } from "./invoice-dates.ts";
 import { payrollSaveDates } from "./operation-dates.ts";
 
@@ -404,8 +406,8 @@ export function repairLegacyPayrollResume(employee: Employee, documents: Row[], 
   validateSchedule(schedule);
   return { ...employee, agreements: schedule.sort((a, b) => a.startDate.localeCompare(b.startDate)), revision: employee.revision + 1 };
 }
-async function paymentDate(db: SqliteDatabase, input: Row, employee: Employee, now: Date, previous?: Row) {
-  const date = day(input.occurredAt ?? today(now));
+async function paymentDate(db: SqliteDatabase, input: Row, employee: Employee, now: Date, dayCutoff: string, previous?: Row) {
+  const date = day(input.occurredAt ?? shopDayAt(now, dayCutoff));
   assertAfterOpening(await db.collection("documents").find({ employeeId: employee.id, kind: "employee-opening", status: "posted" }).toArray(), date);
   let historical = false;
   if (previous && date === previous.businessDate && date < employee.startDate) {
@@ -425,7 +427,8 @@ async function paymentDate(db: SqliteDatabase, input: Row, employee: Employee, n
   return date;
 }
 async function postPayment(db: SqliteDatabase, session: SqliteSession, employee: Employee, input: Row, now: Date, previous?: Row) {
-  const cents = money(input.amount), date = await paymentDate(db, input, employee, now, previous), ledger = await state(db, employee);
+  const dayCutoff = previous ? String(previous.dayCutoff ?? "00:00") : await getDayCutoff(db);
+  const cents = money(input.amount), date = await paymentDate(db, input, employee, now, dayCutoff, previous), ledger = await state(db, employee);
   const direction = input.direction ?? previous?.employeePaymentDirection ?? "withdraw";
   if (direction !== "withdraw" && direction !== "deposit") throw fail("نوع حركة حساب العامل غير صالح");
   const opening = ledger.documents.find(document => document.kind === "employee-opening" && document.status === "posted");
@@ -472,7 +475,7 @@ async function postPayment(db: SqliteDatabase, session: SqliteSession, employee:
     employeeAccountOrder: previous?.employeeAccountOrder ?? Math.max(0, ...ledger.documents.map(row => Number(row.employeeAccountOrder ?? 0))) + 1,
     paymentMethod: account.id, total: amount(cents), amount: amount(cents), paidTotal: amount(cents), dueTotal: 0,
     employeePaymentDirection: direction, ...(independent ? { employeePaymentVersion: 2 } : {}), ...(historicalRepayment ? { employeeHistoricalRepayment: historicalRepayment } : {}), ...(openingAnchor ? { employeeOpeningAnchor: openingAnchor } : {}), balanceDelta: (direction === "deposit" ? 1 : -1) * amount(cents),
-    ...payrollSaveDates(date, now, previous), allocations: independent ? [] : allocations, note: text(input.note), lines: [] };
+    ...cutoffFields(dayCutoff), ...payrollSaveDates(date, now, previous), allocations: independent ? [] : allocations, note: text(input.note), lines: [] };
   if (!openingAnchor) delete document.employeeOpeningAnchor;
   Object.assign(document, await numberVoucherDocument(db, document, session));
   const movement = await postFinancialMovement(db, session, document, direction === "deposit" ? "in" : "out", amount(cents), "employee-payment");

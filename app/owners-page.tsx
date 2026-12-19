@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { LockKeyhole, PencilLine, Plus, X } from "lucide-react";
 import { useAppConfirm } from "./app-confirm";
+import { useCurrentShopDay } from "./use-current-shop-day";
 import { readApiResponse } from "./api-response";
 import { activePaymentAccounts, money, type BootstrapData } from "./domain";
 import { formatOperationDateTime } from "./invoice-date-display";
@@ -13,7 +14,7 @@ import type { OwnerAccountSource, OwnerAccountsResponse, OwnerMonth, OwnerWithdr
 import { canUseCapability } from "./transaction-ui";
 
 type OwnerForm = { kind: "owner"; id?: string; revision?: number; name: string };
-type DrawForm = { kind: "draw"; ownerId: string; document?: OwnerWithdrawal; amount: string; account: string; date: string; initialDate: string; note: string };
+type DrawForm = { kind: "draw"; ownerId: string; document?: OwnerWithdrawal; amount: string; account: string; date: string; initialDate: string; useSaveDay: boolean; note: string };
 type PercentageForm = { kind: "percentages"; month: string; revision: number; values: Record<string, string> };
 type CarryChoice = "" | "carry" | "reset";
 type CloseForm = { kind: "close"; month: string; revision: number; choices: Record<string, CarryChoice> };
@@ -93,6 +94,7 @@ function MonthCloseDialog({ month, report, form, busy, problem, setForm, close, 
 
 export default function OwnersPage({ data, run, openDoc, source, clearSource, registerEditorGuard }: Props) {
   const { t, locale } = useI18n();
+  const today = useCurrentShopDay();
   const confirm = useAppConfirm();
   const canManage = canUseCapability(data.principal, "owners.manage");
   const canDraw = canUseCapability(data.principal, "owners.draw");
@@ -118,7 +120,7 @@ export default function OwnersPage({ data, run, openDoc, source, clearSource, re
         if (!controller.signal.aborted) setProblem(error instanceof Error ? error.message : "تعذر تحميل البيانات");
       });
     return () => controller.abort();
-  }, [data, period, refresh]);
+  }, [data, period, refresh, today]);
 
   const selectedOwner = report?.owners.find(owner => owner.id === (source?.ownerId || ownerId)) ?? report?.owners[0];
   const month = report?.months.find(row => row.month === (period === "current" ? report.currentMonth : period))
@@ -179,12 +181,12 @@ export default function OwnersPage({ data, run, openDoc, source, clearSource, re
         setOwnerId(id);
         setSelectedMonth(report?.currentMonth ?? "");
       }
-      if ((body.type === "owner-draw.post" || body.type === "owner-draw.update") && typeof body.occurredAt === "string") {
+      if (body.type === "owner-draw.post" || body.type === "owner-draw.update") {
         if (source) {
           setOwnerId(source.ownerId);
           clearSource();
         }
-        setSelectedMonth(body.occurredAt.slice(0, 7));
+        setSelectedMonth(typeof body.occurredAt === "string" ? body.occurredAt.slice(0, 7) : "");
       }
       setForm(null);
       setRefresh(value => value + 1);
@@ -202,7 +204,7 @@ export default function OwnersPage({ data, run, openDoc, source, clearSource, re
         : { type: "owner.create", name: form.name });
     }
     if (form.kind === "draw" && canDraw && Number(form.amount) > 0 && form.account && form.date) {
-      const fields = { amount: Number(form.amount), paymentMethod: form.account, occurredAt: form.date, note: form.note };
+      const fields = { amount: Number(form.amount), paymentMethod: form.account, ...(form.useSaveDay ? { useSaveDay: true } : { occurredAt: form.date }), note: form.note };
       void act(form.document
         ? { type: "owner-draw.update", documentId: form.document.id, expectedRevision: form.document.revision, ...fields }
         : { type: "owner-draw.post", ownerId: form.ownerId, ...fields });
@@ -213,7 +215,7 @@ export default function OwnersPage({ data, run, openDoc, source, clearSource, re
     const date = document?.businessDate ?? (month.month === report.currentMonth ? report.today : lastDayOfMonth(month.month));
     void replaceForm({ kind: "draw", ownerId: selectedOwner.id, document,
       amount: document ? String(document.total) : "", account: document?.paymentMethod ?? "",
-      date, initialDate: date, note: document?.note ?? "" });
+      date, initialDate: date, useSaveDay: !document && month.month === report.currentMonth, note: document?.note ?? "" });
   };
   const voidDraw = async (document: OwnerWithdrawal) => {
     if (!canDraw || document.status !== "posted" || !await replaceForm(null)) return;
@@ -324,7 +326,7 @@ export default function OwnersPage({ data, run, openDoc, source, clearSource, re
                   {availableAccounts.map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
                   {originalAccount && form.account === originalAccount.code && form.account !== originalAccount.id && <option value={originalAccount.code}>{originalAccount.name}</option>}
                 </select></label>
-                <label>{t("التاريخ")}<input type="date" required min={selectedOwner ? selectedOwner.activeFromMonth + "-01" : undefined} max={report.today} disabled={busy} value={form.date} onChange={event => setForm({ ...form, date: event.target.value })}/></label>
+                <label>{t("التاريخ")}<input type="date" required min={selectedOwner ? selectedOwner.activeFromMonth + "-01" : undefined} max={today} disabled={busy} value={form.useSaveDay ? today : form.date} onChange={event => setForm({ ...form, useSaveDay: false, date: event.target.value })}/></label>
                 <label>{t("ملاحظة")}<input maxLength={1000} disabled={busy} value={form.note} onChange={event => setForm({ ...form, note: event.target.value })}/></label>
               </>}
             <div className="owners-form-actions"><button type="submit" className="primary" disabled={busy}>{t("حفظ")}</button>

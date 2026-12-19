@@ -18,3 +18,12 @@ export const PUBLIC_LICENSE_KEYS = {
     ext: true, key_ops: ["verify"],
   },
 } as const;
+
+// Separate trust domain for approved Windows devices. Never use it for file imports.
+export const ONLINE_WINDOWS_ISSUER = "alkarna-online-windows-v1" as const;
+export const ONLINE_WINDOWS_PUBLIC_KEY: JsonWebKey = {
+  kty: "EC", crv: "P-256",
+  x: "Mk2DNuAkLXo78-0Tensa5SfRNZCLmgw8Lx6oibmxHTg",
+  y: "7HnhPTVhJJc2zagJKubJSO3xw_Ztk-SQiDZVh77dlkQ",
+  ext: true, key_ops: ["verify"],
+};

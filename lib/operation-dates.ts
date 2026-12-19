@@ -1,7 +1,11 @@
 import { localShopDay, partyLedgerDateSortKey, validInvoiceDay } from "./invoice-dates.ts";
 import type { SqliteDatabase } from "./sqlite.ts";
 
+import { cutoffFields, shopDayAt } from "./shop-day.ts";
+
 type DateSource = {
+  dayCutoff?: unknown;
+  invoiceDateVersion?: unknown;
   kind?: unknown;
   type?: unknown;
   businessDate?: unknown;
@@ -33,10 +37,10 @@ function checkedRecordingTime(now: Date) {
 }
 
 /** Keep accounting periods independent of the instant written to the journal. */
-export function operationCreateDates(value: unknown, now = new Date()) {
+export function operationCreateDates(value: unknown, now = new Date(), dayCutoff = "00:00") {
   const recordedAt = checkedRecordingTime(now);
-  const businessDate = value === undefined ? localShopDay(now) : checkedOperationDay(value);
-  return { operationDateVersion: 1 as const, businessDate, occurredAt: recordedAt, recordedAt, createdAt: recordedAt };
+  const businessDate = value === undefined ? shopDayAt(now, dayCutoff) : checkedOperationDay(value);
+  return { ...cutoffFields(dayCutoff), operationDateVersion: 1 as const, businessDate, occurredAt: recordedAt, recordedAt, createdAt: recordedAt };
 }
 
 export function operationEditDates(value: unknown, original: DateSource, now = new Date()) {
@@ -70,12 +74,12 @@ export function financialMovementDateCondition(from: string | undefined, to: str
   ] };
 }
 
-export function datedOperationFields(source?: DateSource): { operationDateVersion?: 1; businessDate?: string; recordedAt?: string } {
+export function datedOperationFields(source?: DateSource): { operationDateVersion?: 1; businessDate?: string; recordedAt?: string; dayCutoff?: string } {
   if (source?.operationDateVersion !== 1) return {};
   const businessDate = validInvoiceDay(source.businessDate);
   if (!businessDate) return {};
   const recordedAt = instant(source.recordedAt);
-  return { operationDateVersion: 1 as const, businessDate, ...(recordedAt ? { recordedAt } : {}) };
+  return { ...cutoffFields(source.dayCutoff), operationDateVersion: 1 as const, businessDate, ...(recordedAt ? { recordedAt } : {}) };
 }
 
 export function stockMovementOperationDates(movement: DateSource, document?: DateSource) {
@@ -84,7 +88,7 @@ export function stockMovementOperationDates(movement: DateSource, document?: Dat
   // A revised stock document can retain its original time while the movement
   // created by its edit or void was recorded at a later, independent instant.
   const recordedAt = instant(movement.createdAt) ?? instant(movement.occurredAt) ?? instant(movement.recordedAt);
-  return { operationDateVersion: 1 as const, businessDate: selected.businessDate, ...(recordedAt ? { recordedAt } : {}) };
+  return { ...cutoffFields(selected.dayCutoff), operationDateVersion: 1 as const, businessDate: selected.businessDate, ...(recordedAt ? { recordedAt } : {}) };
 }
 
 const stockDocumentKinds = ["adjustment", "transfer", "sale", "purchase", "decant-sale", "decant-purchase", "return"];
@@ -99,10 +103,12 @@ export function stockReferenceBatches<T>(values: readonly T[]) {
 }
 
 export async function markedStockDocumentIds(db: SqliteDatabase, from?: string | null, to?: string | null) {
-  const documents = await db.collection("documents").find({ operationDateVersion: 1, kind: { $in: stockDocumentKinds },
-    businessDate: { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) },
-  }).project({ id: 1 }).toArray();
-  return documents.map(document => String(document.id ?? "")).filter(Boolean);
+  const businessDate = { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) };
+  const [documents, movements] = await Promise.all([
+    db.collection("documents").find({ operationDateVersion: 1, kind: { $in: stockDocumentKinds }, businessDate }).project({ id: 1 }).toArray(),
+    db.collection("stockMovements").find({ operationDateVersion: 1, businessDate }).project({ documentId: 1 }).toArray(),
+  ]);
+  return [...new Set([...documents.map(row => String(row.id ?? "")), ...movements.map(row => String(row.documentId ?? ""))].filter(Boolean))];
 }
 
 export async function stockMovementCandidates(
@@ -124,11 +130,11 @@ export async function stockMovementCandidates(
     String(b.occurredAt).localeCompare(String(a.occurredAt)) || String(b.id).localeCompare(String(a.id)));
 }
 
-export function payrollOperationDates(document: DateSource) {
+export function payrollOperationDates(document: DateSource): { businessDate?: string; recordedAt?: string | null; dayCutoff?: string } {
   if (!isPayrollDocumentKind(document.kind)) return {};
   const businessDate = validInvoiceDay(document.businessDate) ?? validInvoiceDay(String(document.occurredAt ?? "").slice(0, 10));
   if (!businessDate) return {};
-  return { businessDate, recordedAt: instant(document.recordedAt) ?? instant(document.createdAt) };
+  return { ...cutoffFields(document.dayCutoff), businessDate, recordedAt: instant(document.recordedAt) ?? instant(document.createdAt) };
 }
 
 /** Keep the existing effective-day prefix for period queries and backup validation. */
@@ -142,7 +148,17 @@ export function payrollSaveDates(businessDate: string, now: Date, previous?: Dat
   return { businessDate, occurredAt: businessDate + (time?.slice(10) ?? "T12:00:00.000Z"), ...(recordedAt ? { recordedAt } : {}), updatedAt: now.toISOString() };
 }
 
-export function financialOperationDates(movement: DateSource, document?: DateSource) {
+export function financialOperationDates(movement: DateSource, document?: DateSource): { operationDateVersion?: 1; businessDate?: string; recordedAt?: string | null; dayCutoff?: string } {
+  // Resolve the original tender through the invoice at read time. A date-only
+  // correction never rewrites money, and independent receipts keep their own day.
+  const invoiceKind = typeof movement.type === "string" ? movement.type.split(":")[0] : "";
+  if (document?.invoiceDateVersion === 1 && document.kind === invoiceKind &&
+      (invoiceKind === "sale" || invoiceKind === "purchase")) {
+    const businessDate = validInvoiceDay(document.businessDate);
+    const recordedAt = instant(document.recordedAt) ?? instant(movement.recordedAt);
+    if (businessDate) return { ...cutoffFields(document.dayCutoff), operationDateVersion: 1 as const,
+      businessDate, ...(recordedAt ? { recordedAt } : {}) };
+  }
   const selected = datedOperationFields(document?.operationDateVersion === 1 ? document : movement);
   if (selected.businessDate) return selected;
   if (movement.type === "employee-payment") {
@@ -151,7 +167,7 @@ export function financialOperationDates(movement: DateSource, document?: DateSou
   if (document?.kind !== "expense") return {};
   const businessDate = validInvoiceDay(document.businessDate);
   const recordedAt = instant(document.recordedAt);
-  return businessDate ? { businessDate, ...(recordedAt ? { recordedAt } : {}) } : {};
+  return businessDate ? { ...cutoffFields(document.dayCutoff), businessDate, ...(recordedAt ? { recordedAt } : {}) } : {};
 }
 
 /** Match the day and local clock shown to the user across UTC midnight. */
@@ -160,5 +176,5 @@ export function operationDateSortKey(source: DateSource) {
   const occurredAt = instant(source.recordedAt) ?? instant(source.occurredAt);
   if (!occurredAt) return String(source.occurredAt ?? "");
   const businessDate = accountingDay ?? localShopDay(new Date(occurredAt));
-  return partyLedgerDateSortKey({ invoiceDateVersion: 1, businessDate, occurredAt });
+  return partyLedgerDateSortKey({ invoiceDateVersion: 1, businessDate, occurredAt, dayCutoff: source.dayCutoff });
 }

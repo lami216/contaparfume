@@ -2,9 +2,10 @@
 import {useEffect,useId,useState} from "react";
 import {statementNote} from "../lib/movement-statement";
 import {operationDateSortKey,payrollOperationDates} from "../lib/operation-dates";
+import {formatOperationDateTime,formatOperationDay} from "./invoice-date-display";
 import {Plus,PencilLine,X} from "lucide-react";
 import {activePaymentAccounts,displayDocumentNumber,money,type BootstrapData,type DocumentRecord,type Employee} from "./domain";
-import {formatOperationDateTime,formatOperationDay} from "./invoice-date-display";
+import {useCurrentShopDay} from "./use-current-shop-day";
 import {localBusinessDay} from "./history-filters";
 import {canUseCapability} from "./transaction-ui";
 import {useAppConfirm} from "./app-confirm";
@@ -31,7 +32,7 @@ function EmployeeOpeningFields({value,onChange,maxDate,disabled}:{value:OpeningD
   </div>;
 }
 const initial=()=>({name:"",phone:"",amount:"",startDate:localBusinessDay(),intervalMonths:"1",entitlement:"end"});
-const initialPayment = () => ({amount:"",paymentMethod:"",occurredAt:localBusinessDay(),note:"",direction:"withdraw" as PaymentDirection});
+const initialPayment = () => ({amount:"",paymentMethod:"",occurredAt:"",note:"",direction:"withdraw" as PaymentDirection});
 const paymentDirection = (document:DocumentRecord):PaymentDirection => document.employeePaymentDirection==="deposit"?"deposit":"withdraw";
 const balanceTone = (balance:number) => balance>0?"positive":balance<0?"negative":"neutral";
 const balanceLabel = (balance:number) => tr(balance>0?"مستحق للعامل":balance<0?"مستحق على العامل":"الحساب متوازن");
@@ -49,14 +50,15 @@ export default function EmployeesPage({data,run,openDoc,sourceId,clearSource,reg
   const openingStale=openingOpen&&(openingEditing?(!openingCurrent||openingCurrent.status!=="posted"||Number(openingCurrent.revision??0)!==Number(openingEditing.revision??0)):Boolean(activeOpening));
   const openingAmount=Number(opening.amount),openingValid=opening.amount.trim()!==""&&Number.isFinite(openingAmount)&&openingAmount>0&&Boolean(opening.occurredAt)&&opening.occurredAt<=openingMaxDate&&(!openingEditing||reason.trim()!=="");
   const openingSigned=opening.direction==="payable"?openingAmount:-openingAmount,openingPrevious=openingEditing?(openingEditing.employeeOpeningDirection==="receivable"?-openingEditing.total:openingEditing.total):0;
-  const currentDay=localBusinessDay(), firstResumeDay=employee && employee.startDate>currentDay ? employee.startDate : currentDay;
+  const currentDay=useCurrentShopDay(), civilDay=localBusinessDay();
+  const firstResumeDay=employee && employee.startDate>civilDay ? employee.startDate : civilDay;
   const chosenResumeDay=resumeDate||firstResumeDay;
   const originalAccount=editing && data.paymentAccounts.find(account=>account.id===editing.paymentMethod);
   const editAccounts=originalAccount && !accounts.some(account=>account.id===originalAccount.id) ? [...accounts,originalAccount] : accounts;
   const reset=()=>{setResumeDate("");setPayment(initialPayment());setEditing(null);setAccrualEdit(null);setReason("");setProfileEdit(false);setProfile(initial());setError("");setOpeningEnabled(false);setOpeningOpen(false);setOpeningEditing(null);setOpening(initialOpening())};
-  const dirty=Boolean(profile.name||profile.amount||profile.phone||profile.startDate!==localBusinessDay()||profile.intervalMonths!=="1"||profile.entitlement!=="end"||payment.amount||payment.note||payment.paymentMethod||payment.occurredAt!==localBusinessDay()||payment.direction!=="withdraw"||editing||accrualEdit||openingEnabled||openingOpen);
+  const dirty=Boolean(profile.name||profile.amount||profile.phone||profile.startDate!==localBusinessDay()||profile.intervalMonths!=="1"||profile.entitlement!=="end"||payment.amount||payment.note||payment.paymentMethod||Boolean(payment.occurredAt)||payment.direction!=="withdraw"||editing||accrualEdit||openingEnabled||openingOpen);
   const normalizedSearch=search.trim().toLocaleLowerCase(),visibleEmployees=employees.filter(row=>`${row.name} ${row.phone}`.toLocaleLowerCase().includes(normalizedSearch));
-  const paymentAmount=Number(payment.amount),validPayment=payment.amount.trim()!==""&&Number.isFinite(paymentAmount)&&paymentAmount>0&&Boolean(payment.paymentMethod)&&Boolean(payment.occurredAt);
+  const paymentAmount=Number(payment.amount),validPayment=payment.amount.trim()!==""&&Number.isFinite(paymentAmount)&&paymentAmount>0&&Boolean(payment.paymentMethod)&&(!editing||Boolean(payment.occurredAt));
   const previousPaymentFloor=employee&&(payment.direction==="deposit"&&employee.balance<0&&employee.accountStartDate&&employee.accountStartDate<employee.startDate?employee.accountStartDate:editing&&editing.occurredAt.slice(0,10)<employee.startDate?editing.occurredAt.slice(0,10):employee.startDate);
   const paymentDateFloor=employee?earliestDay(previousPaymentFloor,activeOpening?.occurredAt.slice(0,10)):undefined;
   useEffect(()=>{registerEditorGuard({isEditing:()=>dirty,isDirty:()=>dirty,discard:reset});return()=>registerEditorGuard(null)});
@@ -124,12 +126,12 @@ export default function EmployeesPage({data,run,openDoc,sourceId,clearSource,reg
         <legend>{tr(editing?"تعديل حركة حساب العامل":"حركة حساب العامل")}</legend>
         <form className="employee-form employee-payment-form" onSubmit={event=>{
           event.preventDefault();if(!validPayment)return;
-          void act({type:editing?"employee-payment.update":"employee-payment.post",...(editing?{documentId:editing.id,expectedRevision:editing.revision??0}:{employeeId:employee.id}),...payment,amount:paymentAmount,reason});
+          void act({type:editing?"employee-payment.update":"employee-payment.post",...(editing?{documentId:editing.id,expectedRevision:editing.revision??0}:{employeeId:employee.id}),...payment,occurredAt:payment.occurredAt||undefined,amount:paymentAmount,reason});
         }}>
           <label>{tr("نوع الحركة")}<select value={payment.direction} onChange={event=>setPayment({...payment,direction:event.target.value as PaymentDirection})}><option value="withdraw">{tr("سحب العامل")}</option><option value="deposit">{tr("إيداع العامل")}</option></select></label>
           <label>{tr("المبلغ")}<input type="number" step="0.01" min="0.01" required value={payment.amount} onChange={event=>setPayment({...payment,amount:event.target.value})}/></label>
           <label>{tr("وسيلة الدفع")}<select required value={payment.paymentMethod} onChange={event=>setPayment({...payment,paymentMethod:event.target.value})}><option value="">{tr("اختر وسيلة الدفع")}</option>{editAccounts.map(account=><option key={account.id} value={account.id}>{account.name}</option>)}</select></label>
-          <label>{tr("التاريخ")}<input type="date" required min={paymentDateFloor} max={localBusinessDay()} value={payment.occurredAt} onChange={event=>setPayment({...payment,occurredAt:event.target.value})}/></label>
+          <label>{tr("التاريخ")}<input type="date" required min={paymentDateFloor} max={civilDay} value={payment.occurredAt||(editing?"":currentDay)} onChange={event=>setPayment({...payment,occurredAt:!editing&&event.target.value===currentDay?"":event.target.value})}/></label>
           <label className="employee-wide">{tr("ملاحظة")}<input value={payment.note} onChange={event=>setPayment({...payment,note:event.target.value})}/></label>
           {editing&&<label className="employee-wide">{tr("سبب التعديل")}<input required value={reason} onChange={event=>setReason(event.target.value)}/></label>}
           <p className="employee-hint">{tr(payment.direction==="withdraw"?"سحب العامل ينقص رصيده، ويمكن تسجيل سلفة تتجاوز المستحق.":"إيداع العامل يزيد رصيده ويضيف المبلغ إلى وسيلة الدفع المختارة.")}</p>

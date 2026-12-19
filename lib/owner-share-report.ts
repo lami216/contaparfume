@@ -2,7 +2,9 @@ import type { OwnerAccountsResponse, OwnerMonth, OwnerWithdrawal } from "../app/
 import type { SqliteDatabase } from "./sqlite.ts";
 import { displayDocumentNumber } from "./document-sequences.ts";
 import { buildReport } from "./reports.ts";
-import { localShopDay } from "./invoice-dates.ts";
+import { getDayCutoff } from "./shop-day-settings.ts";
+import { cutoffFields, shopDayAt } from "./shop-day.ts";
+import { operationDateSortKey } from "./operation-dates.ts";
 import {
   adjacentOwnerMonth, allocateOwnerPercentages, defaultOwnerPercentages, firstAccountingOwnerMonth,
   lastOwnerMonthDay, loadOwnerMonthRecords, roundOwnerMoney, validOwnerMonth,
@@ -30,7 +32,7 @@ export function allocateOwnerProfit(profit: number, ownerIds: readonly string[])
 }
 
 export async function loadOwnerAccounting(db: SqliteDatabase, now: Date) {
-  const today = localShopDay(now), currentMonth = today.slice(0, 7);
+  const today = shopDayAt(now, await getDayCutoff(db)), currentMonth = today.slice(0, 7);
   const [storedOwners, documents, records] = await Promise.all([
     db.collection("owners").find().toArray(),
     db.collection("documents").find({ kind: "expense", ownerId: { $exists: true, $ne: null }, status: { $in: ["posted", "voided"] } }).toArray(),
@@ -53,12 +55,12 @@ export async function loadOwnerAccounting(db: SqliteDatabase, now: Date) {
       id: String(document.id), number: String(displayDocumentNumber(document)),
       ...(Number.isSafeInteger(document.sequence) && document.sequence > 0 ? { sequence: Number(document.sequence) } : {}),
       ownerId, ownerName: String(document.ownerName ?? owner.name), note: typeof document.note === "string" ? document.note : null,
-      total: document.total, occurredAt, businessDate,
+      total: document.total, occurredAt, businessDate, ...cutoffFields(document.dayCutoff),
       ...(typeof document.recordedAt === "string" ? { recordedAt: document.recordedAt } : {}),
       paymentMethod: String(document.paymentMethod ?? ""),
       status: document.status as "posted" | "voided", revision: Number(document.revision ?? 0),
     };
-  }).sort((left, right) => right.occurredAt.localeCompare(left.occurredAt) || right.id.localeCompare(left.id));
+  }).sort((left, right) => operationDateSortKey(right).localeCompare(operationDateSortKey(left)) || right.id.localeCompare(left.id));
   const drawnByMonth = new Map<string, Map<string, number>>();
   for (const withdrawal of withdrawals) {
     if (withdrawal.status !== "posted" || withdrawal.businessDate > today) continue;

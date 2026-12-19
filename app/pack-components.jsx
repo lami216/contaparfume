@@ -2,7 +2,7 @@ import { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Minus, Plus, X } from "lucide-react";
 import { useI18n } from "../app/i18n/provider";
-import { localShopDay } from "../lib/invoice-dates.ts";
+import { useCurrentShopDay } from "./use-current-shop-day";
 import { money } from "../app/domain";
 import { addMethod, decimal, round, packing, pricePair, removeMethod, withManualPack } from "./pack-math.mjs";
 
@@ -163,7 +163,7 @@ export function PackProduct({product,run,close,warehouses,categories,Picker,Num,
   const [sale,setSale]=useState([String(product?.piecePrice??""),false]);
   const [wholesale,setWholesale]=useState(String(product?.wholesalePrice??""));
   const [advanced,setAdvanced]=useState(false);
-  const [openingDate,setOpeningDate]=useState(localShopDay);
+  const [openingDate,setOpeningDate]=useState(""), today=useCurrentShopDay();
   const [qty,setQty]=useState(""),[boxes,setBoxes]=useState("");
   const [warehouse,setWarehouse]=useState(warehouses.find(w=>w.isSalesDefault)?.id||warehouses[0]?.id||"");
   const [expiry,setExpiry]=useState(product?.expiryDate||""),[barcode,setBarcode]=useState(product?.barcode||""),[note,setNote]=useState(product?.note||"");
@@ -183,7 +183,7 @@ export function PackProduct({product,run,close,warehouses,categories,Picker,Num,
     try {
       await run({type:product?"product.update":"product.create",id:product?.id,name:name.trim(),barcode,expiryDate:expiry,
         note,categoryId:category,pieceCost,piecePrice,wholesalePrice:wholesale,boxCost,boxPrice,packSize:+size||0,
-        ...(!product?{openingStock:opening,openingPieces:+qty,openingCartons:+boxes,openingWarehouseId:warehouse,businessDate:openingDate}:{})},product?t("تم تعديل المنتج"):t("تم إنشاء المنتج"));
+        ...(!product?{openingStock:opening,openingPieces:+qty,openingCartons:+boxes,openingWarehouseId:warehouse,...(openingDate?{businessDate:openingDate}:{})}:{})},product?t("تم تعديل المنتج"):t("تم إنشاء المنتج"));
       close();
     } catch(err){setError(err.message);setBusy(false)}
   }
@@ -227,7 +227,7 @@ export function PackProduct({product,run,close,warehouses,categories,Picker,Num,
               <span>{txt("الكراتين تحتوي على "+packed+" فردًا. احسب الكراتين وحدها، وأدخل فقط الأفراد الموجودة خارجها حتى لا تُحسب مرتين.","Les cartons contiennent "+packed+" unités. Saisissez uniquement les unités hors carton pour éviter de les compter deux fois.")}</span>
             </div>:
             <small className="p2-opening-hint">{txt("في رصيد الأفراد، أدخل فقط ما هو خارج الكراتين.","Saisissez uniquement les unités hors carton.")}</small>)}
-          {opening>0&&<label className="p2-opening-date">{t("invoice.accountingDate")}<input type="date" dir="ltr" required value={openingDate} onChange={e=>setOpeningDate(e.target.value)}/></label>}
+          {opening>0&&<label className="p2-opening-date">{t("invoice.accountingDate")}<input type="date" dir="ltr" required value={openingDate||today} onChange={e=>setOpeningDate(e.target.value===today?"":e.target.value)}/></label>}
           {opening>0&&<div className="p2-stock-total" aria-live="polite"><span>{txt("إجمالي المخزون","Stock total")}</span>
             <strong><bdi dir="ltr">{packed>0&&+qty>0&&<span>{+boxes} × {+size} + {+qty} = </span>}{decimal(opening)}</bdi> {txt("فرد","unités")}</strong></div>}
         </Frame>}

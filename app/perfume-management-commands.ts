@@ -8,6 +8,7 @@ import { splitReversalEvidence } from "./perfume-split-reversal.ts";
 import { currentProductCost } from "../lib/product-cost.ts";
 import { openingLiquidValue, resolveOpeningBottleCost } from "./perfume-opening-valuation.ts";
 import {assertSourceCleared, prepareLotDeltaUndo} from "./perfume-operation-guards.ts";
+import { getDayCutoff } from "../lib/shop-day-settings.ts";
 import { datedOperationFields, operationCreateDates, operationEditDates } from "../lib/operation-dates.ts";
 
 type Row = Record<string, unknown>;
@@ -138,7 +139,7 @@ export async function handlePerfumeManagementCommand(db: Db, session: Session, b
     }
     const dates = previous
       ? { ...datedOperationFields(previous), ...operationEditDates(input.businessDate, previous) }
-      : operationCreateDates(input.businessDate, new Date(String(d.occurredAt)));
+      : operationCreateDates(input.businessDate, new Date(String(d.occurredAt)), await getDayCutoff(db));
     Object.assign(added, dates);
     if (dates.operationDateVersion === 1) {
       await db.collection("stockMovements").updateMany({ documentId: d.id }, { $set: datedOperationFields(dates) }, { session });

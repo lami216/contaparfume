@@ -115,7 +115,8 @@ test("focused banking and transaction editor regressions stay explicit", () => {
   assert.match(bootstrap, /else if \(countsTowardBankIncomeOrExpenses\(kind\)\) \{/);
   const purchase = between("function Purchases", "function Expenses");
   assert.doesNotMatch(purchase, /purchase-locked|تأكيد المورد|تعديل المورد|disabled=\{!locked/);
-  assert.match(purchase, /disabled=\{!warehouseId \|\| !lines\.length \|\| incomplete\}/);
+  assert.match(purchase, /disabled=\{!dateOnly && \(!warehouseId \|\| !lines\.length \|\| incomplete\)\}/);
+  assert.match(between("function Pos", "function CompactPaymentSelector"), /disabled=\{!dateOnly && \(!lines\.length \|\| !wh \|\| incomplete\)\}/);
   assert.match(purchase, /placeholder="اختر المورد".*allowEmpty=\{payment !== "note"\}/s);
   assert.match(purchase, /aria-label="إضافة المورد" title="إضافة المورد"/); assert.match(purchase, /setQuickSupplier[^;]+><Plus \/><\/button>/);
   assert.doesNotMatch(purchase, /<span>إضافة المورد<\/span>/);

@@ -25,7 +25,8 @@ import {
   type Product,
 } from "./domain";
 import { tr } from "./i18n/messages";
-import { filterDocumentsByDate, localBusinessDay } from "./history-filters";
+import { filterDocumentsByDate } from "./history-filters";
+import { useCurrentShopDay, useShopRange } from "./use-current-shop-day";
 import { invoiceHistoryDisplayDay } from "./invoice-date-display";
 import { SortableTableHeader, useSortableRows } from "./table-sorting";
 import { canUseCapability } from "./transaction-ui";
@@ -44,14 +45,9 @@ function decantAccounts(data: BootstrapData, doc: DocumentRecord | null) {
 }
 function useDecantDate(key:string) {
   const [explicit,setExplicit] = useDecantSessionDraft(key, "");
-  const [today,setToday] = useState(localBusinessDay);
-  useEffect(() => {
-    const refresh = () => setToday(localBusinessDay());
-    const timer = window.setInterval(refresh, 60_000);
-    window.addEventListener("focus", refresh);
-    return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
-  }, []);
-  return [explicit || today, setExplicit] as const;
+  const today = useCurrentShopDay();
+  // Only a deliberate choice is posted; a draft crossing the cutoff uses the save-time clock.
+  return [explicit || today, setExplicit, explicit || undefined, today] as const;
 }
 
 type RunCommand = (body: Record<string, unknown>, message: string, afterSuccess?: () => void) => Promise<unknown>;
@@ -238,7 +234,7 @@ function InvoiceHistory({ title, emptyLabel, documents, openDoc, onEdit, canMana
   openDoc: (id: string) => void; onEdit: (document: DocumentRecord) => void; canManage: boolean;
   kind: "sale" | "purchase";
 }) {
-  const today = localBusinessDay(), [from, setFrom] = useState(today), [to, setTo] = useState(today),
+  const today = useCurrentShopDay(), [from, setFrom, to, setTo] = useShopRange(today),
     [allTime, setAllTime] = useState(false);
   const visible = filterDocumentsByDate(documents.filter(document => document.status === "posted"), from, to, allTime);
   const statusParty = (document: DocumentRecord) => {
@@ -291,7 +287,7 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
   const [parts,setParts] = useDecantSessionDraft<SplitPart[]>("sale-parts", [{method:"",amount:null}]);
   const [partyId, setPartyId] = useDecantSessionDraft("sale-party", "");
   const [lines, setLines] = useDecantSessionDraft<DraftLine[]>("sale-lines", []);
-  const [businessDate, setBusinessDate] = useDecantDate("sale-business-date");
+  const [businessDate, setBusinessDate, chosenDay, today] = useDecantDate("sale-business-date");
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
   const [printAfterSave, setPrintAfterSave] = useState(false);
@@ -393,7 +389,6 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
         if (stockInWarehouse(bottle, warehouseId) + restoredStock(bottle.id) < needed) { setLocalError(tr("مخزون زجاج التقسيمات غير كافٍ")); return; }
       }
     }
-    const today = localBusinessDay();
     const unchanged = editingDocument && businessDate === invoiceHistoryDisplayDay(editingDocument);
     if (!unchanged && businessDate !== today && !await confirmAction({tone:"warning", title:tr("invoice.accountingDate"), message:tr("changes.confirmDate", {day:businessDate, today})})) return;
     setBusy(true);
@@ -402,7 +397,7 @@ export function DecantSaleInvoice({ data, run, openDoc, requestPrint, editReques
         type: editingDocument ? "decant-sale.update" : "decant-sale.post",
         documentId: editingDocument?.id,
         expectedRevision: editingDocument?.revision ?? 0,
-        businessDate: editingDocument && businessDate === invoiceHistoryDisplayDay(editingDocument) ? undefined : businessDate,
+        businessDate: unchanged ? undefined : chosenDay,
         paymentMethod,
         partyId: partyId || null,
         tenders: result.allocations, cashAmount:result.paid,
@@ -488,7 +483,7 @@ export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, 
   const [parts,setParts] = useDecantSessionDraft<SplitPart[]>("purchase-parts", [{method:"",amount:null}]);
   const [partyId, setPartyId] = useDecantSessionDraft("purchase-party", "");
   const [lines, setLines] = useDecantSessionDraft<DraftLine[]>("purchase-lines", []);
-  const [businessDate, setBusinessDate] = useDecantDate("purchase-business-date");
+  const [businessDate, setBusinessDate, chosenDay, today] = useDecantDate("purchase-business-date");
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
   const [printAfterSave, setPrintAfterSave] = useState(false);
@@ -547,7 +542,6 @@ export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, 
     if (paymentMethod === "note" && !partyId) { setLocalError(tr("اختر موردًا عند الشراء الآجل")); return; }
     if (result.reason || !paymentMethod) { setLocalError(tr("اختر وسيلة الدفع")); return; }
     if (lines.some(line => !Number.isInteger(n(line.quantity)) || n(line.quantity) <= 0 || n(line.unitPrice) <= 0)) { setLocalError(tr("راجع الكمية وسعر الشراء")); return; }
-    const today = localBusinessDay();
     const unchanged = editingDocument && businessDate === invoiceHistoryDisplayDay(editingDocument);
     if (!unchanged && businessDate !== today && !await confirmAction({tone:"warning", title:tr("invoice.accountingDate"), message:tr("changes.confirmDate", {day:businessDate, today})})) return;
     setBusy(true);
@@ -556,7 +550,7 @@ export function DecantBottlePurchaseInvoice({ data, run, openDoc, requestPrint, 
         type: editingDocument ? "decant-purchase.update" : "decant-purchase.post",
         documentId: editingDocument?.id,
         expectedRevision: editingDocument?.revision ?? 0,
-        businessDate: editingDocument && businessDate === invoiceHistoryDisplayDay(editingDocument) ? undefined : businessDate,
+        businessDate: unchanged ? undefined : chosenDay,
         paymentMethod,
         partyId: partyId || null,
         tenders: result.allocations, cashAmount:result.paid,

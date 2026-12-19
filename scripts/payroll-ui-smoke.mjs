@@ -117,6 +117,7 @@ async function main() {
     import{ConfirmationProvider,useAppConfirm}from"./app/app-confirm";
     import{requestEditorReplacement}from"./app/editor-replacement";
     import{finishSuccessfulCommand}from"./app/command-lifecycle";
+    import{sendAccountingCommand}from"./app/invoice-editor-date";
     import{tr}from"./app/i18n/messages";
     function Shell(){
       const[data,setData]=useState(null),[sourceId,setSourceId]=useState(${JSON.stringify(employeeId)}),[view,setView]=useState("employees");
@@ -135,11 +136,12 @@ async function main() {
         window.__smokeEditExpense=async id=>{if(!await prepare())return false;await refresh();setView("expenses");setExpenseEditId(id);document.getElementById("root").className="app-shell section-expenses";return true};
         return()=>{delete window.__smokeSetView;delete window.__smokeSetLocale;delete window.__smokeEditExpense;delete window.__smokeOpenNoteDocument;delete window.__smokeEditPerfumeNote};
       },[setLocale]);
-      const run=async(body,_message,afterSuccess)=>{
+      const run=async(body,_message,afterSuccess,reviewDate)=>{
         window.__smokeCommandCount=(window.__smokeCommandCount||0)+1;
         window.__payrollBusy=true;pending.current=true;
         try{
-          const response=await fetch("/api/command",{method:"POST",headers:{"content-type":"application/json","Idempotency-Key":crypto.randomUUID()},body:JSON.stringify(body)});
+          const response=await sendAccountingCommand(JSON.stringify(body),reviewDate);
+          if(!response)return "";
           const value=await response.json();if(!response.ok){window.__smokeLastError=value;throw Object.assign(new Error(value.error),{payload:value,status:response.status})}
           await finishSuccessfulCommand(afterSuccess,refresh);
           window.__lastPayrollResult=value;return value.id;

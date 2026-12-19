@@ -4,6 +4,7 @@ import { perfumeLotEquals } from "./perfume-stock-reconciliation.ts";
 import { resolvePerfumeDefaults, reconcileVolumeLot, roundMl, volumeMl } from "./perfume-volume.ts";
 import {assertPerfumeLotCanReopen,assertPerfumeProductLotBalance,laterLotDocuments,perfumeOperationBlocked,prepareLotDeltaUndo} from "./perfume-operation-guards.ts";
 import { nextStockSettlementSequence } from "../lib/document-sequences.ts";
+import { getDayCutoff } from "../lib/shop-day-settings.ts";
 import { datedOperationFields, operationCreateDates } from "../lib/operation-dates.ts";
 
 type Delegate = (db: Db, session: Session, body: Row) => Promise<unknown>;
@@ -76,7 +77,7 @@ export async function handleVolumeCommand(db: Db, session: Session, body: Row, l
       for (const [wh,q] of Object.entries(lot.stocks)) stocks[wh] = roundMl((stocks[wh] ?? 0) + q);
     }
     for (const [wh,q] of Object.entries(product.stocks ?? {})) if (Math.abs(Number(q)*factor - Number(stocks[wh] ?? 0)) > 1e-6) throw fail("مخزون المنتج لا يطابق دفعاته؛ راجع الرصيد قبل التهيئة");
-    const document: Row = { id: id("adjustment"), number: `UNIT-${Date.now()}`, kind: "adjustment", status: "posted", ...operationCreateDates(body.businessDate), title: "تهيئة رصيد التقسيمات بالمل", note: typeof body.note === "string" ? body.note.trim() || null : null, perfumeStockOperationType: "unit-conversion", quantityUnit: "ml", total: 0, paidTotal: 0, dueTotal: 0, legacyPortionMl: factor, unitConversionBefore: before, lines: [] };
+    const document: Row = { id: id("adjustment"), number: `UNIT-${Date.now()}`, kind: "adjustment", status: "posted", ...operationCreateDates(body.businessDate, new Date(), await getDayCutoff(db)), title: "تهيئة رصيد التقسيمات بالمل", note: typeof body.note === "string" ? body.note.trim() || null : null, perfumeStockOperationType: "unit-conversion", quantityUnit: "ml", total: 0, paidTotal: 0, dueTotal: 0, legacyPortionMl: factor, unitConversionBefore: before, lines: [] };
     for (const [wh,actual] of Object.entries(stocks)) {
       const warehouse = await db.collection("warehouses").findOne({ _id: wh }, { session });
       if (!warehouse) { if (actual) throw fail("مخزن الدفعة غير موجود"); continue; }

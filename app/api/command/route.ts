@@ -3,6 +3,8 @@ import { requireValidLicense } from "../../../lib/license.ts";
 import type { SqliteSession as ClientSession, SqliteDatabase as Db } from "../../../lib/sqlite.ts";
 import { getDatabase } from "../../../lib/sqlite.ts";
 import { log } from "../../../lib/log.ts";
+import { saveDayCutoff } from "../../../lib/shop-day-settings.ts";
+import { consumeInvoiceReview, prepareInvoiceReview } from "../../../lib/invoice-date-review.ts";
 import { activityActor, beginActivity, finishActivity } from "../../../lib/activity.ts";
 import { getPrincipalFromRequest, hasCapability, requireCapability, validSameOrigin, type Capability } from "../../../lib/auth.ts";
 import { serializeBusinessError } from "../../../lib/business-error.ts";
@@ -30,8 +32,10 @@ async function executePerfumeCommand(db: Db, session: ClientSession, body: Input
   return result;
 }
 
-async function executeCommand(db: Db, session: ClientSession, body: Input) {
+type InvoiceReview = ReturnType<typeof consumeInvoiceReview>;
+async function executeCommand(db: Db, session: ClientSession, body: Input, review?: InvoiceReview) {
   const type = text(body.type);
+  if (type === "day-cutoff.update") return saveDayCutoff(db, body.dayCutoff);
   if(type.startsWith("owner.")||type.startsWith("owner-draw.")||type.startsWith("owner-month."))return handleOwnerCommand(db,session,body,executeCoreCommand);
   if(["expense.post","expense.update","expense.void"].includes(type)){
     if(Object.hasOwn(body,"ownerId")||Object.hasOwn(body,"ownerName"))throw new CommandError("استخدم أوامر سحب الملاك لهذا السند",409);
@@ -102,11 +106,11 @@ async function executeCommand(db: Db, session: ClientSession, body: Input) {
     return categoryId;
   }
   const perfumeCommands = new Set(["perfume-volume.migrate","perfume-defaults.update","product.delete","product.stock-zero","product.restore","perfume-bottle.create","decant-sale.post","decant-sale.update","decant-sale.void","decant-purchase.post","decant-purchase.update","decant-purchase.void","perfume-remainder-sale.post","perfume-remainder-sale.update","perfume-split.post","perfume-recombine.post","perfume-opening.post","perfume-lot-consume.post","perfume-lot-correct.post","perfume-stock-operation.void"]);
-  return perfumeCommands.has(type) ? executePerfumeCommand(db, session, body) : executeCoreCommand(db, session, body);
+  return perfumeCommands.has(type) ? executePerfumeCommand(db, session, body) : executeCoreCommand(db, session, body, review);
 }
 
-export async function execute(db: Db, session: ClientSession, body: Input) {
-  const result = await executeCommand(db, session, body);
+export async function execute(db: Db, session: ClientSession, body: Input, review?: InvoiceReview) {
+  const result = await executeCommand(db, session, body, review);
   await assignPendingVoucherNumbers(db, session);
   return result;
 }
@@ -127,7 +131,12 @@ async function executeAdmittedPost(request: Request, admission: CommandAdmission
   try {
     const body = await admission.readJson() as Input;
     type = text(body.type);
+    if (type === "day-cutoff.update") {
+      const manager = await getPrincipalFromRequest(request);
+      if (!manager || manager.principalType === "user") return Response.json({error:"ليس لديك صلاحية تنفيذ هذه العملية"}, {status:manager ? 403 : 401});
+    }
     const map: Record<string, Capability> = {
+      "day-cutoff.update":"settings.view",
       "owner.create":"owners.manage","owner.update":"owners.manage","owner-month.update":"owners.manage","owner-month.close":"owners.manage","owner-draw.post":"owners.draw","owner-draw.update":"owners.draw","owner-draw.void":"owners.draw",
       "party-opening.post":"party.opening.manage","party-opening.update":"party.opening.manage","party-opening.void":"party.opening.manage",
       "employee.create":"employees.manage","employee.update":"employees.manage","employee.archive":"employees.manage","employee.restore":"employees.manage","employee.delete":"employees.manage","employee-opening.post":"employees.manage","employee-opening.update":"employees.manage","employee-opening.void":"employees.manage","employee-accrual.sync":"employees.manage","employee-accrual.update":"employees.manage","employee-accrual.void":"employees.manage",
@@ -199,6 +208,10 @@ async function executeAdmittedPost(request: Request, admission: CommandAdmission
       return Response.json({ error: "العملية قيد التنفيذ" }, { status: 409 });
     }
     const activityPrincipal=await getPrincipalFromRequest(request);if(!activityPrincipal)return Response.json({error:"غير مصرح"},{status:401});
+    if (request.headers.get("X-Invoice-Date-Review") === "prepare") {
+      return await prepareInvoiceReview(db, request, body, idempotencyKey, fingerprint);
+    }
+    const review = consumeInvoiceReview(request, idempotencyKey, fingerprint);
     let result: unknown = "", response: unknown;
     try {
       admission.assertCanMutate();
@@ -207,7 +220,7 @@ async function executeAdmittedPost(request: Request, admission: CommandAdmission
         await receipts.insertOne({ _id: idempotencyKey as never, commandType: type, fingerprint, status: "processing", createdAt: new Date() }, { session });
         await db.collection("auditEvents").insertOne({ id: id("audit"), action: type, status: "started", createdAt: new Date() }, { session });
         const activity=await beginActivity(db,type,body,activityActor(activityPrincipal));
-        result = await execute(db, session, body);
+        result = await execute(db, session, body, review);
         response = typeof result === "object" && result ? result : { id: result };
         await finishActivity(db,activity,result);
         await db.collection("auditEvents").insertOne({ id: id("audit"), action: type, entityId: typeof result === "object" && result ? (result as { id?: unknown }).id : result, status: "committed", createdAt: new Date() }, { session });

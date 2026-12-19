@@ -19,7 +19,7 @@ import PerfumeStockRegister from "./perfume-stock-register";
 import {openSourceLots,type PerfumeDependency} from "./perfume-operation-guards";
 import type { PerfumeContext } from "./perfume-activity";
 import { DEFAULT_PERFUME_SETTINGS, roundMl } from "./perfume-volume";
-import { localBusinessDay } from "./history-filters";
+import { useCurrentShopDay } from "./use-current-shop-day";
 import { invoiceHistoryDisplayDay } from "./invoice-date-display";
 import { defaultWarehouse as preferredWarehouse, warehouseSelectionId } from "./warehouse-selection";
 import { DEFAULT_ORIGINAL_VOLUME_ML, openingLiquidValue, resolveOpeningBottleCost } from "./perfume-opening-valuation";
@@ -31,7 +31,7 @@ export type PerfumeManagementNavigation = {navigate:(next:Tab)=>Promise<boolean>
 type Values = Record<string, string | boolean>;
 const tabFor = managementTabForKind;
 
-const blank = (warehouseId: string): Values => ({ sourceProductId:"",decantProductId:"",lotId:"",warehouseId,businessDate:localBusinessDay(),divisionsCount:"10",volumeMl:"",originalVolumeMl:String(DEFAULT_ORIGINAL_VOLUME_ML),legacyPortionMl:"10",salePrice:"",name:"",sizeMl:"10",cost:"",quantity:"",remainingValue:"",actualQuantity:"",reason:"",reasonCode:"samples",bottleStockReason:"",consumeBottle:false,bottleQuantity:"1",bottleProductId:"",paymentMethod:"",partyId:"",note:"" });
+const blank = (warehouseId: string): Values => ({ sourceProductId:"",decantProductId:"",lotId:"",warehouseId,businessDate:"",divisionsCount:"10",volumeMl:"",originalVolumeMl:String(DEFAULT_ORIGINAL_VOLUME_ML),legacyPortionMl:"10",salePrice:"",name:"",sizeMl:"10",cost:"",quantity:"",remainingValue:"",actualQuantity:"",reason:"",reasonCode:"samples",bottleStockReason:"",consumeBottle:false,bottleQuantity:"1",bottleProductId:"",paymentMethod:"",partyId:"",note:"" });
 const normalize = (values: Record<string, unknown>): Values => Object.fromEntries(Object.entries(values).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,typeof v==="boolean"?v:String(v)]));
 const bottleSnapshot = (p: BootstrapData["products"][number]) => ({name:p.name,sizeMl:p.decantSizeMl,cost:p.pieceCost,isArchived:p.isArchived===true,note:p.note??null});
 const shortKindLabel: Record<ManagementKind, string> = {split:"pm.short.split",recombine:"pm.short.recombine",opening:"pm.short.opening",consumption:"pm.short.consumption","yield-correction":"pm.short.correction",bottle:"pm.short.bottle","bottle-stock":"pm.short.bottleStock"};
@@ -42,6 +42,7 @@ function RowAction({label, icon: Icon, text, disabled, danger, onClick}: {label:
 
 export default function PerfumeDivisions({ data, run, openDoc, onSource, editRequest, clearEditRequest, section="convert", onSectionChange, navigationRef }: Props) {
   const {locale}=useI18n(), confirm=useAppConfirm();
+  const today = useCurrentShopDay();
   const defaultWarehouse=preferredWarehouse(activeWarehouses(data.warehouses))?.id??"";
   const initialDocument=editRequest?data.documents.find(d=>d.id===editRequest&&(managementKind(d)||isRemainderSale(d))):undefined;
   const initialEditing=initialDocument?.status==="posted"?initialDocument:undefined;
@@ -151,7 +152,8 @@ export default function PerfumeDivisions({ data, run, openDoc, onSource, editReq
   async function save(){
     if(kind==="split"&&pendingSourceLots.length){setError(tr("pm.pendingDecantNotice"));return;}
     if(!validate())return;
-    const businessDate=kind==="bottle"||editing&&text("businessDate")===invoiceHistoryDisplayDay(editing)?undefined:text("businessDate");
+    const chosenDay = text("businessDate") || undefined;
+    const businessDate = kind === "bottle" || (editing && chosenDay === invoiceHistoryDisplayDay(editing)) ? undefined : chosenDay;
     if(remainderMode){
       if(editing&&!await confirm({message:tr("pm.editConfirm"),tone:"warning"}))return;
       const currentWarehouse=warehouseId;
@@ -224,7 +226,7 @@ export default function PerfumeDivisions({ data, run, openDoc, onSource, editReq
         {!editing&&!bottleEdit&&<div className="invoice-toolbar-modes pm-kind-tabs" role="group" aria-label={tr("العملية")}>{(tab==="convert"?["split","recombine"]:tab==="bottles"?["bottle","bottle-stock"]:["opening","consumption","yield-correction"]).map(k=><button type="button" className="selection-option" aria-pressed={kind===k} aria-label={tr(k==="recombine"?"بيع المتبقي":managementLabel[k as ManagementKind])} title={tr(k==="recombine"?"بيع المتبقي":managementLabel[k as ManagementKind])} disabled={busy} key={k} onClick={()=>void choose(k as ManagementKind)}>{tr(k==="recombine"?"بيع المتبقي":shortKindLabel[k as ManagementKind])}</button>)}</div>}
         <fieldset disabled={busy||!canManage} className="pm-fields">
           {kind!=="bottle"&&selectWarehouse}
-          {kind!=="bottle"&&<label className="invoice-accounting-date"><span>{tr("invoice.accountingDate")}</span><input type="date" dir="ltr" value={text("businessDate")} onChange={event=>set("businessDate",event.target.value)} required/></label>}
+          {kind!=="bottle"&&<label className="invoice-accounting-date"><span>{tr("invoice.accountingDate")}</span><input type="date" dir="ltr" value={text("businessDate") || today} onChange={event=>set("businessDate",event.target.value)} required/></label>}
           {(kind==="split"||kind==="opening")&&selectSource}
           {kind==="split"&&pendingSourceLots.length>0&&<div role="status" className="pm-hint pm-source-blocked pm-wide"><strong>{tr("pm.pendingDecantNotice")}</strong>{pendingSourceLots.map(l=>{const batch=batches.find(b=>b.product.id===l.productId&&b.lot.id===l.lotId),pendingWarehouse=batch?Object.entries(batch.lot.stocks).find(([,q])=>Number(q)>0)?.[0]??warehouseId:warehouseId;return <div key={l.lotId||l.productId} className="pm-source-actions"><span>{l.name} · {quantity(l.quantity)} {tr("مل")}</span><button type="button" className="soft" onClick={()=>showContext({productId:l.productId,lotId:l.lotId,conversionId:l.documentId,name:l.name})}>{tr("تفاصيل الدفعة")}</button>{batch&&<><button type="button" className="soft" onClick={()=>void choose("consumption",{decantProductId:l.productId,lotId:l.lotId,warehouseId:pendingWarehouse})}>{tr("تسجيل استهلاك")}</button><button type="button" className="soft" onClick={()=>void choose("yield-correction",{decantProductId:l.productId,lotId:l.lotId,warehouseId:pendingWarehouse})}>{tr("تسوية المتبقي")}</button></>}</div>})}</div>}
           {kind==="split"&&field(legacyEdit?"divisionsCount":"volumeMl",tr(legacyEdit?"عدد التقسيمات":"كمية العطر المبدئية بالمل"),{integer:legacyEdit})}

@@ -21,4 +21,8 @@ export const formatAccountingPercent = (locale: Locale, value: number, options: 
 export function formatDate(locale: Locale, value: Date | string | number, options: Intl.DateTimeFormatOptions = { day: "2-digit", month: "2-digit", year: "numeric" }) {
   return western(new Intl.DateTimeFormat(localeTag(locale), { ...options, numberingSystem: "latn" }).format(new Date(value)));
 }
+// Format stored invoice days without converting midnight to the machine's time zone.
+export function formatInvoiceDayLabel(locale: Locale, day: string) {
+  return formatDate(locale, day, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+}
 export const formatDateTime = (locale: Locale, value: Date | string | number) => formatDate(locale, value, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });

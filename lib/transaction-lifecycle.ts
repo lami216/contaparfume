@@ -4,6 +4,8 @@ import { currentProductCost } from "./product-cost.ts";
 import { reportCostNumber } from "./report-commerce.ts";
 import type { SqliteDatabase as Db, SqliteSession as ClientSession } from "./sqlite.ts";
 import { normalizePartyNet, partyCashDelta, partyNet } from "../app/party-balance.ts";
+import { getDayCutoff } from "./shop-day-settings.ts";
+import { cutoffFields } from "./shop-day.ts";
 import { datedOperationFields, operationCreateDates, operationEditDates } from "./operation-dates.ts";
 import type { PerfumeLot } from "../app/perfume-logic.ts";
 import { roundMl } from "../app/perfume-volume.ts";
@@ -656,7 +658,7 @@ async function partyCashPost(db: Db, session: ClientSession, body: Input) {
   if (!party) throw new LifecycleCommandError("الطرف غير موجود", 404);
   const amount = positive(body.amount, "المبلغ"), direction = text(body.direction);
   if (direction !== "receive" && direction !== "pay") throw new LifecycleCommandError("اتجاه الحركة غير صالح");
-  const dates = operationCreateDates(body.businessDate);
+  const dates = operationCreateDates(body.businessDate, new Date(), await getDayCutoff(db));
   const method = text(body.paymentMethod); await paymentAccount(db, session, method);
   const snapshot = await applyPartyNetDelta(db, session, partyId, partyCashDelta(direction, amount));
   const doc = { ...baseDocument("payment", "PAY"), ...dates, partyId, partyName: party.name, warehouseId: null, warehouseName: null, destinationWarehouseId: null, destinationWarehouseName: null, parentDocumentId: null, paymentMethod: method, title: direction === "receive" ? "استلام من الطرف" : "دفع للطرف", note: text(body.note) || null, total: amount, dueTotal: 0, paidTotal: amount, cashAmount: amount, partyCashDirection: direction, partyBalanceBefore: snapshot!.before, partyBalanceDelta: snapshot!.delta, partyBalanceAfter: snapshot!.after, lines: [] };
@@ -752,14 +754,14 @@ async function legacyPartyDocumentVoid(db: Db, session: ClientSession, body: Inp
 
 function storedBankDates(source: Stored) {
   return source.operationDateVersion === 1
-    ? { operationDateVersion: 1, businessDate: source.businessDate, recordedAt: source.recordedAt, createdAt: source.createdAt }
+    ? { ...cutoffFields(source.dayCutoff), operationDateVersion: 1, businessDate: source.businessDate, recordedAt: source.recordedAt, createdAt: source.createdAt }
     : {};
 }
 
 async function accountAdjustmentPost(db: Db, session: ClientSession, body: Input) {
   const account = await paymentAccount(db, session, body.accountId), direction = text(body.direction), amount = positive(body.amount, "المبلغ");
   if (direction !== "deposit" && direction !== "withdrawal") throw new LifecycleCommandError("نوع العملية غير صالح");
-  const doc = { ...baseDocument("account-adjustment", direction === "deposit" ? "DEP" : "WDR"), ...operationCreateDates(body.businessDate), paymentMethod: account.id, partyId: null, partyName: null, note: text(body.note) || null, total: amount, dueTotal: 0, paidTotal: amount, cashAmount: amount, accountAdjustmentDirection: direction, lines: [] };
+  const doc = { ...baseDocument("account-adjustment", direction === "deposit" ? "DEP" : "WDR"), ...operationCreateDates(body.businessDate, new Date(), await getDayCutoff(db)), paymentMethod: account.id, partyId: null, partyName: null, note: text(body.note) || null, total: amount, dueTotal: 0, paidTotal: amount, cashAmount: amount, accountAdjustmentDirection: direction, lines: [] };
   await postFinancialMovement(db, session, doc, direction === "deposit" ? "in" : "out", amount, direction === "deposit" ? "manual-deposit" : "manual-withdrawal");
   await db.collection("documents").insertOne(doc, { session });
   return doc.id;
@@ -796,7 +798,7 @@ async function accountAdjustmentVoid(db: Db, session: ClientSession, body: Input
 async function accountTransferPost(db: Db, session: ClientSession, body: Input) {
   const from = await paymentAccount(db, session, body.fromAccountId), to = await paymentAccount(db, session, body.toAccountId), amount = positive(body.amount, "المبلغ");
   if (from.id === to.id) throw new LifecycleCommandError("اختر حسابين مختلفين");
-  const dates = operationCreateDates(body.businessDate);
+  const dates = operationCreateDates(body.businessDate, new Date(), await getDayCutoff(db));
   const transferId = id("transfer"), base = baseDocument("account-transfer", "BTR"), doc = { ...base, ...dates, id: transferId, transferId, paymentMethod: from.id, fromAccountId: from.id, toAccountId: to.id, note: text(body.note) || null, partyId: null, partyName: null, total: amount, dueTotal: 0, paidTotal: amount, cashAmount: amount, lines: [] };
   await postFinancialMovement(db, session, doc, "out", amount, "transfer-out");
   await postFinancialMovement(db, session, { ...doc, paymentMethod: to.id }, "in", amount, "transfer-in");

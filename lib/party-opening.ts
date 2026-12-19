@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { normalizePartyNet } from "../app/party-balance.ts";
 import { resolvePartyType } from "../app/domain.ts";
 import { numberVoucherDocument } from "./document-sequences.ts";
+import { getDayCutoff } from "./shop-day-settings.ts";
 import { operationCreateDates, operationEditDates } from "./operation-dates.ts";
 import { reportCostNumber } from "./report-commerce.ts";
 import type { DbDocument, SqliteDatabase, SqliteSession } from "./sqlite.ts";
@@ -141,7 +142,7 @@ export function postPartyOpening(db: SqliteDatabase, session: SqliteSession, bod
     const input = values(body), detail = note(body.note), recorded = new Date(), now = recorded.toISOString();
     const dates = body.businessDate === undefined && body.occurredAt !== undefined
       ? { occurredAt: openingDate(body.occurredAt, now), createdAt: now }
-      : operationCreateDates(body.businessDate, recorded);
+      : operationCreateDates(body.businessDate, recorded, await getDayCutoff(db));
     const owner = await party(db, session, body.partyId);
     if (owner.value.isArchived === true) throw new PartyOpeningError("استعد الطرف المؤرشف قبل إضافة رصيد بداية", 409);
     if (await activeOpening(db, session, owner.value.id)) throw new PartyOpeningError("رصيد البداية موجود؛ عدّل مستنده الحالي بدل إضافته مرة أخرى", 409);

@@ -1,4 +1,7 @@
-import { localShopDay } from "./invoice-dates.ts";
+import { isDatedPost } from "./activity-changes.ts";
+import { invoiceEffectiveDay, localShopDay } from "./invoice-dates.ts";
+import { shopDayAt, MIDNIGHT } from "./shop-day.ts";
+import { SHOP_DAY_SETTINGS_ID, getDayCutoff } from "./shop-day-settings.ts";
 import { randomUUID } from "node:crypto";
 import type { SqliteDatabase, SqliteSession, DbDocument } from "./sqlite.ts";
 import { getPrincipalFromRequest, hasCapability, type Principal, type Capability } from "./auth.ts";
@@ -27,10 +30,10 @@ const fields: Record<string, string[]> = {
   owner: ["id","name","activeFromMonth","month","closedAt","revision","createdAt","updatedAt"],
 };
 fields.document.push("recordedDay","ownerId","ownerName","paymentAccountName","fromAccountName","toAccountName","accountAdjustmentDirection","expenseCategoryName","perfumeManagementType","perfumeConversionType","perfumeStockOperationType","perfumeSaleMode","perfumeStockTreatment","quantityUnit","sourceProductId","decantProductId","partialProductId","managementProductId","perfumeLotId","stockDelta","bookValueBefore","bookValueAfter","inventoryLoss","inventoryGain","openingBottleCost","openingBottleCostSource","bottleStockReason","bottleProductId","bottleQuantity","replacesDocumentId","replacedByDocumentId","supersededByCatalog");
-fields.document.push("partyOpeningDirection");
+fields.document.push("partyOpeningDirection", "dayCutoff", "overnightPosting");
 fields.product.push("packSize", "boxPrice", "boxCost", "perfumeBottleVolumeMl");
 fields.product.push("perfumeForm","parentProductId","decantSizeMl","decantPriceBasisMl","perfumeStockUnit","perfumeVolumeVersion","legacyDecantUnitMl","partialVolumeMl","partialSourceProductId","partialCost","perfumeNote");
-fields.settings.push("fillMl","bottleProductId");
+fields.settings.push("fillMl","bottleProductId","dayCutoff");
 const lineFields = ["id","productId","description","quantity","unitPrice","lineTotal","lineTotalMode","costAtSale","grossProfit","warehouseId"];
 lineFields.push("fillMl","liquidQuantityMl","bottleProductId","bottleProductName","bottleQuantity","bottleUnitCost","perfumeLotId","quantityUnit");
 const lotFields=["id","sourceProductId","sourceProductName","quantityUnit","originalQuantity","remainingQuantity","liquidUnitCost","bottleCost","landedUnitCost","decantSizeMl","stocks","createdAt","conversionDocumentId","openingBalance","quantityAdjustmentMl","settledAt","recombinedAt","partialProductId"];
@@ -68,6 +71,7 @@ export async function activityNotice(db: SqliteDatabase, actor: ActivityActor, a
 }
 const collectionTypes: Record<string, ActivityEntityType> = { documents:"document", products:"product", productCategories:"product-category", parties:"party", employees:"employee", owners:"owner", warehouses:"warehouse", paymentAccounts:"payment-account", expenseCategories:"expense-category", users:"user", appSettings:"settings" };
 function primaryTarget(action: string, input: Row): Target {
+  if (action === "day-cutoff.update") return { collection: "appSettings", entityType: "settings", id: SHOP_DAY_SETTINGS_ID };
   const group = action.split(".")[0], create = /\.(?:post|create)$/.test(action);
   if(group==="perfume-bottle")return {collection:"products",entityType:"product",id:create?"":text(input.id??input.productId)};
   if(group==="owner")return {collection:"owners",entityType:"owner",id:create?"":text(input.id)};
@@ -79,6 +83,9 @@ function primaryTarget(action: string, input: Row): Target {
 }
 async function loadTarget(db: SqliteDatabase, target: Target, action: string) {
   if (!target.id) return null;
+  if (target.entityType === "settings" && target.id === SHOP_DAY_SETTINGS_ID) {
+    return { id: target.id, dayCutoff: await getDayCutoff(db) };
+  }
   const criteria = target.collection === "warehouses" || target.collection === "appSettings"
     ? { $or: [{ id: target.id }, { _id: target.id }] } : { id: target.id };
   const stored = await db.collection(target.collection).findOne(criteria);
@@ -122,6 +129,7 @@ async function loadTarget(db: SqliteDatabase, target: Target, action: string) {
   const party = row.partyId ? await db.collection("parties").findOne({ id: row.partyId }) : null;
   return {
     ...row,
+    ...(row.kind === "sale" || row.kind === "purchase" ? { businessDate: invoiceEffectiveDay(row) } : {}),
     ...(party ? { partyType: party.partyType ?? "supplier" } : {}),
     paymentAccountName: accountNames.get(text(row.paymentMethod)),
     fromAccountName: accountNames.get(text(row.fromAccountId)),
@@ -188,10 +196,22 @@ export async function finishActivity(db: SqliteDatabase, capture: ActivityCaptur
   if(issued&&resultId!==capture.primary.id)primary={collection:"documents",entityType:"document",id:resultId};
   if(!primary.id||!changes.some(change=>change.entityType===primary.entityType&&change.entityId===primary.id)){const first=changes.find(change=>change.entityType==="document"&&change.before===null&&change.after)??changes[0];primary={collection:"",entityType:first.entityType,id:first.entityId};}
   const primaryChange=changes.find(change=>change.entityType===primary.entityType&&change.entityId===primary.id),value=primaryChange?.after??primaryChange?.before;
-  if (["sale.post","purchase.post","decant-sale.post","decant-purchase.post","perfume-remainder-sale.post"].includes(capture.action) && value && typeof value.recordedAt === "string") {
-    value.recordedDay = localShopDay(new Date(value.recordedAt));
+  if (isDatedPost(capture.action) && value && typeof value.recordedAt === "string" && Number.isFinite(Date.parse(value.recordedAt))) {
+    const stamp = new Date(value.recordedAt);
+    value.recordedDay = localShopDay(stamp);
+    // Freeze the reason at posting time. A later cutoff change, correction or
+    // restore must not turn an automatic rollover into a manual date alert.
+    if (typeof value.dayCutoff === "string") {
+      const expected = shopDayAt(stamp, value.dayCutoff);
+      if (expected !== value.recordedDay) {
+        const selected = capture.action === "expense.post" || capture.action === "employee-payment.post"
+          ? capture.input.occurredAt : capture.input.businessDate;
+        value.overnightPosting = selected === undefined && value.businessDate === expected ? "automatic" : "manual";
+      }
+    }
   }
   let reference=primary.entityType==="document"?displayDocumentNumber(value??{}):String(value?.name??value?.username??value?.month??primary.id);
+  if (capture.action === "day-cutoff.update") reference = String(value?.dayCutoff ?? MIDNIGHT);
   if(capture.action.startsWith("account-opening-balance-correction.")||capture.action==="payment-account.create"){const movement=await db.collection("financialMovements").findOne(capture.action==="payment-account.create"?{paymentMethod:primary.id,type:"opening-balance"}:{$or:[{id:resultId},{id:text(capture.input.movementId??capture.input.documentId)}]});if(movement)reference=displayFinancialMovementDocumentNumber(movement);}
   return appendActivity(db,{action:capture.action,entityType:primary.entityType,entityId:primary.id,reference,actor:capture.actor,origin:capture.origin,changes,...(value?.kind?{documentKind:String(value.kind)}:{}),...(value?.businessDate?{businessDate:String(value.businessDate)}:{}),...(text(capture.input.reason)?{reason:text(capture.input.reason)}:{})});
 }
@@ -229,7 +249,9 @@ export function canReadActivityChange(change: ActivityChange, principal: Princip
     case "expense-category": return any(principal,"expenses.view");
     case "product-category": return any(principal,"products.view");
     case "user": case "session": return any(principal,"settings.users.manage");
-    case "settings": return value.id==="perfume-defaults"?any(principal,"perfume.divisions.view","perfume.divisions.manage"):any(principal,"settings.branding.manage");
+    case "settings":
+      if (change.entityId === SHOP_DAY_SETTINGS_ID) return principal.principalType === "owner" || principal.principalType === "local";
+      return value.id==="perfume-defaults"?any(principal,"perfume.divisions.view","perfume.divisions.manage"):any(principal,"settings.branding.manage");
     case "backup": return any(principal,"settings.backup.manage");
     case "import": return any(principal,"settings.legacy.import");
   }

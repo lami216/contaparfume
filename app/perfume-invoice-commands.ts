@@ -10,6 +10,7 @@ import { supportsPartyRole } from "./domain.ts";
 import {assertRemainderSaleReversible, parseRemainderSaleInput, prepareRemainderSale} from "./perfume-remainder-sale.ts";
 import {assertPerfumeLotCanReopen,assertPerfumeProductLotBalance} from "./perfume-operation-guards.ts";
 import {resolveBottledSaleVolume} from "./perfume-bottle-fill.ts";
+import { getDayCutoff } from "../lib/shop-day-settings.ts";
 import { datedOperationFields, operationCreateDates, operationEditDates } from "../lib/operation-dates.ts";
 
 type Input = Record<string, unknown>;
@@ -72,7 +73,11 @@ async function numberedDocument(db: Db, session: ClientSession, kind: "decant-sa
 }
 
 async function datedInvoice(db: Db, session: ClientSession, kind: "decant-sale" | "decant-purchase", prefix: string, businessDate: unknown, existing?: ProductDoc) {
-  if (!existing) return { ...await numberedDocument(db, session, kind, prefix), ...operationCreateDates(businessDate) };
+  if (!existing) {
+    const document = await numberedDocument(db, session, kind, prefix);
+    const dayCutoff = await getDayCutoff(db);
+    return { ...document, ...operationCreateDates(businessDate, new Date(), dayCutoff) };
+  }
   return {
     id: String(existing.id), number: String(existing.number), sequence: existing.sequence, kind, status: "posted", occurredAt: String(existing.occurredAt),
     ...(existing.businessDate !== undefined ? { businessDate: existing.businessDate } : {}),

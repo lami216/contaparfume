@@ -4,7 +4,7 @@ import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promis
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { log } from "./log.ts";
-import { LICENSE_ALGORITHM, LICENSE_KEY_ID, LICENSE_V2_KEY_ID, PUBLIC_LICENSE_KEYS } from "./license-public-key.ts";
+import { LICENSE_ALGORITHM, LICENSE_KEY_ID, LICENSE_V2_KEY_ID, PUBLIC_LICENSE_KEYS, ONLINE_WINDOWS_ISSUER, ONLINE_WINDOWS_PUBLIC_KEY } from "./license-public-key.ts";
 
 export const MAX_LICENSE_BYTES=64*1024,LICENSE_FILENAME="license.alkarna-license",ROLLBACK_TOLERANCE_MS=120000;
 const DEVICE_ERROR="تعذر استخراج رقم الجهاز. تواصل مع الدعم.",execFileAsync=promisify(execFile),PERSIST_INTERVAL_MS=7000;
@@ -12,7 +12,7 @@ export type LicensePayloadV1={licenseId:string;storeId:string;customerName:strin
 export type LicensePayloadV2={licenseId:string;storeId:string;customerName:string;storeName:string;deviceId:string;edition:"desktop";type:"perpetual"|"temporary";durationSeconds:number|null;activationMode:"single-install";notes:string};
 export type LicensePayload=LicensePayloadV1|LicensePayloadV2;
 export type LicenseDocument={schema:string;version:number;keyId:string;algorithm:string;payload:LicensePayload;signature:string};
-export type LicenseInfo={licenseId:string;storeId:string;customerName:string;storeName:string;deviceId:string;type:"perpetual"|"temporary";durationSeconds:number|null;remainingSeconds:number|null;issuedAt?:string};
+export type LicenseInfo={onlineIssuer?:typeof ONLINE_WINDOWS_ISSUER;licenseId:string;storeId:string;customerName:string;storeName:string;deviceId:string;type:"perpetual"|"temporary";durationSeconds:number|null;remainingSeconds:number|null;issuedAt?:string};
 export type LicenseStatus={valid:false;reason?:string;code?:string}|{valid:true;license:LicenseInfo};
 export type LicenseClock={wallNow:()=>number;monotonicNow:()=>bigint};
 type ActiveLicense={licenseId:string;type:"perpetual"|"temporary";durationSeconds:number|null;remainingMs:number|null;lastWallClockMs:number;expired:boolean;clockRollbackDetected:boolean};
@@ -34,7 +34,32 @@ const validIso=(v:unknown):v is string=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}
 export function parseLicenseFile(content:string|Uint8Array){if((typeof content==="string"?Buffer.byteLength(content):content.byteLength)>MAX_LICENSE_BYTES)throw new LicenseError("ملف الترخيص أكبر من الحد المسموح",413);try{const v=JSON.parse(typeof content==="string"?content:Buffer.from(content).toString());if(!v||typeof v!=="object"||Array.isArray(v))throw Error();return v as LicenseDocument}catch{throw new LicenseError("ملف الترخيص غير مدعوم")}}
 async function verifySignature(doc:LicenseDocument,canonical:string,keys:Record<string,JsonWebKey>){let valid=false;try{const key=await webcrypto.subtle.importKey("jwk",keys[doc.keyId],{name:"ECDSA",namedCurve:"P-256"},false,["verify"]);valid=await webcrypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},key,strictSignature(doc.signature),new TextEncoder().encode(canonical))}catch{}if(!valid)throw new LicenseError("تعذر التحقق من توقيع الترخيص")}
 async function verifyV1(doc:LicenseDocument,device:string,keys:Record<string,JsonWebKey>){const p=doc.payload as LicensePayloadV1;if(doc.keyId!==LICENSE_KEY_ID||!keys[doc.keyId]||!p||![p.licenseId,p.storeId,p.customerName,p.storeName,p.deviceId,p.edition,p.type,p.issuedAt].every(required)||typeof p.notes!=="string"||p.edition!=="desktop"||p.type!=="perpetual"||!validIso(p.issuedAt))throw new LicenseError("هذا الترخيص غير صالح");await verifySignature(doc,canonicalLicensePayload(p),keys);if(p.deviceId!==device)throw new LicenseError("هذا الترخيص مخصص لجهاز آخر");return doc}
-async function verifyV2(doc:LicenseDocument,device:string,keys:Record<string,JsonWebKey>){const p=doc.payload as LicensePayloadV2,fields=["licenseId","storeId","customerName","storeName","deviceId","edition","type","durationSeconds","activationMode","notes"],exactFields=p&&Object.keys(p).length===fields.length&&fields.every(field=>Object.hasOwn(p,field));const durationValid=p?.type==="perpetual"?p.durationSeconds===null:Number.isSafeInteger(p?.durationSeconds)&&Number(p.durationSeconds)>0;if(doc.keyId!==LICENSE_V2_KEY_ID||!keys[doc.keyId]||!p||!exactFields||![p.licenseId,p.storeId,p.customerName,p.storeName,p.deviceId].every(required)||typeof p.notes!=="string"||p.edition!=="desktop"||!(p.type==="perpetual"||p.type==="temporary")||!durationValid||p.activationMode!=="single-install")throw new LicenseError("هذا الترخيص غير صالح");await verifySignature(doc,canonicalLicensePayloadV2(p),keys);if(p.deviceId!==device)throw new LicenseError("هذا الترخيص مخصص لجهاز آخر");return doc}
+async function verifyV2(doc:LicenseDocument,device:string,keys:Record<string,JsonWebKey>,issuer:typeof LICENSE_V2_KEY_ID|typeof ONLINE_WINDOWS_ISSUER=LICENSE_V2_KEY_ID){
+  const p=doc.payload as LicensePayloadV2;
+  const fields=["licenseId","storeId","customerName","storeName","deviceId","edition","type","durationSeconds","activationMode","notes"];
+  const exactFields=p&&Object.keys(p).length===fields.length&&fields.every(field=>Object.hasOwn(p,field));
+  const durationValid=p?.type==="perpetual"?p.durationSeconds===null:Number.isSafeInteger(p?.durationSeconds)&&Number(p.durationSeconds)>0;
+  if(doc.keyId!==issuer||!keys[issuer]||!p||!exactFields||
+     ![p.licenseId,p.storeId,p.customerName,p.storeName,p.deviceId].every(required)||
+     typeof p.notes!=="string"||p.edition!=="desktop"||!(p.type==="perpetual"||p.type==="temporary")||
+     !durationValid||p.activationMode!=="single-install")
+    throw new LicenseError("هذا الترخيص غير صالح");
+  await verifySignature(doc,canonicalLicensePayloadV2(p),keys);
+  if(p.deviceId!==device)throw new LicenseError("هذا الترخيص مخصص لجهاز آخر");
+  return doc;
+}
+
+// The public online key applies only to Perfume desktop enrollments.
+function verifyOnlineDocument(doc:LicenseDocument,device:string){
+  const p=doc.payload as LicensePayloadV2;
+  if(process.env.ALKARNA_DESKTOP!=="1"||process.env.ALKARNA_V7_TRIAL==="1"||
+     doc.schema!=="alkarna-license"||doc.version!==2||doc.algorithm!==LICENSE_ALGORITHM||
+     doc.keyId!==ONLINE_WINDOWS_ISSUER||p?.notes!=="online:perfume"||
+     !((p.type==="temporary"&&p.durationSeconds===365*86400)||
+       (p.type==="perpetual"&&p.durationSeconds===null)))
+    throw new LicenseError("ترخيص المتجر غير صالح لهذا الجهاز");
+  return verifyV2(doc,device,{[ONLINE_WINDOWS_ISSUER]:ONLINE_WINDOWS_PUBLIC_KEY},ONLINE_WINDOWS_ISSUER);
+}
 const TRIAL_KEY_ID="alkarna-v7-trial";
 // A trial can never replace a normal key, activate the regular profile or
 // issue a perpetual license. Only the public coordinates ship with the app.
@@ -93,6 +118,54 @@ async function evaluateTemporary(l:Ledger,clock:LicenseClock,force=false){const 
 function ensureTimer(clock:LicenseClock){if(persistTimer)return;persistTimer=setInterval(()=>{if(memoryLedger?.activeLicense?.type==="temporary")void evaluateTemporary(memoryLedger,clock,true).catch(()=>{})},PERSIST_INTERVAL_MS);persistTimer.unref?.()}
 const info=(p:LicensePayload,remainingSeconds:number|null=null):LicenseInfo=>({licenseId:p.licenseId,storeId:p.storeId,customerName:p.customerName,storeName:p.storeName,deviceId:p.deviceId,type:p.type,durationSeconds:"durationSeconds" in p?p.durationSeconds:null,remainingSeconds,issuedAt:"issuedAt" in p?p.issuedAt:undefined});
 export async function readInstalledLicense(){try{return await readFile(getLicensePath(),"utf8")}catch{return null}}
-export async function getLicenseStatus(clockInput:LicenseClock|(()=>number)=systemLicenseClock,currentDeviceId?:string,keys?:Record<string,JsonWebKey>):Promise<LicenseStatus>{const content=await readInstalledLicense();if(!content)return{valid:false};try{const device=currentDeviceId??await getDeviceId(),d=await verifyLicenseFile(content,device,keys),clock=normalizeClock(clockInput);if(d.version===1)return{valid:true,license:info(d.payload)};const l=await ledger(device),a=l.activeLicense;if(!a||a.licenseId!==d.payload.licenseId)return{valid:false,reason:"يجب تفعيل ترخيص الجهاز",code:"LICENSE_REQUIRED"};let remaining:null|number=null;if(a.type==="temporary"){remaining=await evaluateTemporary(l,clock);ensureTimer(clock)}else{const failure=licenseFailure(a);if(failure)throw failure}return{valid:true,license:info(d.payload,remaining===null?null:Math.max(0,Math.ceil(remaining/1000)))}}catch(e){return{valid:false,reason:e instanceof Error?e.message:"هذا الترخيص غير صالح",code:e instanceof LicenseError?e.code:"LICENSE_INVALID"}}}
+export async function getLicenseStatus(
+  clockInput:LicenseClock|(()=>number)=systemLicenseClock,
+  currentDeviceId?:string,
+  keys?:Record<string,JsonWebKey>
+):Promise<LicenseStatus>{
+  const content=await readInstalledLicense();
+  if(!content)return {valid:false};
+  try{
+    const device=currentDeviceId??await getDeviceId();
+    const doc=parseLicenseFile(content);
+    const online=doc.keyId===ONLINE_WINDOWS_ISSUER;
+    if(online)await verifyOnlineDocument(doc,device);
+    else await verifyLicenseFile(content,device,keys);
+    if(doc.version===1)return {valid:true,license:info(doc.payload)};
+    const state=await ledger(device),active=state.activeLicense;
+    if(!active||active.licenseId!==doc.payload.licenseId)
+      return {valid:false,reason:"يجب تفعيل ترخيص الجهاز",code:"LICENSE_REQUIRED"};
+    let remaining:number|null=null;
+    if(active.type==="temporary"){
+      const clock=normalizeClock(clockInput);
+      remaining=await evaluateTemporary(state,clock);
+      ensureTimer(clock);
+    }else{
+      const failure=licenseFailure(active);
+      if(failure)throw failure;
+    }
+    const license=info(doc.payload,remaining===null?null:Math.max(0,Math.ceil(remaining/1000)));
+    if(online)license.onlineIssuer=ONLINE_WINDOWS_ISSUER;
+    return {valid:true,license};
+  }catch(e){
+    return {valid:false,reason:e instanceof Error?e.message:"هذا الترخيص غير صالح",
+      code:e instanceof LicenseError?e.code:"LICENSE_INVALID"};
+  }
+}
 export async function requireValidLicense(){const test=process.execArgv.includes("--test")||process.env.NODE_TEST_CONTEXT!==undefined;if(test&&process.env.ALKARNA_TEST_LICENSE_BYPASS==="1")return null;const s=await getLicenseStatus();return s.valid?null:Response.json({error:s.reason??"يجب تفعيل ترخيص الجهاز",code:s.code??"LICENSE_REQUIRED"},{status:402})}
-export async function installLicense(content:string|Uint8Array,currentDeviceId?:string,keys?:Record<string,JsonWebKey>,clockInput:LicenseClock|(()=>number)=systemLicenseClock){const device=currentDeviceId??await getDeviceId(),doc=await verifyLicenseFile(content,device,keys),path=getLicensePath(),clock=normalizeClock(clockInput);if(doc.version===2){const l=await ledger(device),p=doc.payload as LicensePayloadV2;if(l.consumedLicenseIds.includes(p.licenseId))throw new LicenseError("تم استخدام ملف التفعيل مسبقًا على هذا الجهاز.",409,"LICENSE_ALREADY_USED");const prepared=`${path}.${process.pid}.prepared`;await mkdir(dirname(path),{recursive:true});await writeFile(prepared,typeof content==="string"?content:Buffer.from(content),{mode:0o600});const now=clock.wallNow();l.consumedLicenseIds.push(p.licenseId);l.activeLicense={licenseId:p.licenseId,type:p.type,durationSeconds:p.durationSeconds,remainingMs:p.type==="temporary"?p.durationSeconds!*1000:null,lastWallClockMs:now,expired:false,clockRollbackDetected:false};runtime=p.type==="temporary"?{licenseId:p.licenseId,checkpointRemainingMs:p.durationSeconds!*1000,checkpointWallClockMs:now,checkpointMonotonicNs:clock.monotonicNow()}:undefined;await persistLedger(l).catch(async e=>{await unlink(prepared).catch(()=>{});throw e});await rename(prepared,path);if(p.type==="temporary")ensureTimer(clock)}else{await mkdir(dirname(path),{recursive:true});const tmp=`${path}.${process.pid}.tmp`,h=await open(tmp,"wx",0o600);try{await writeFile(h,typeof content==="string"?content:Buffer.from(content));await h.sync()}finally{await h.close()}await rename(tmp,path)}log("info","license.install.success",{licenseId:doc.payload.licenseId});return info(doc.payload,doc.version===2&&doc.payload.type==="temporary"?(doc.payload as LicensePayloadV2).durationSeconds:null)}
+export async function installLicense(content:string|Uint8Array,currentDeviceId?:string,keys?:Record<string,JsonWebKey>,clockInput:LicenseClock|(()=>number)=systemLicenseClock){
+  const device=currentDeviceId??await getDeviceId(),doc=await verifyLicenseFile(content,device,keys);
+  return persistLicense(content,device,doc,normalizeClock(clockInput));
+}
+
+export async function installOnlineLicense(content:string,shopId:string){
+  const device=await getDeviceId();
+  const doc=await verifyOnlineDocument(parseLicenseFile(content),device);
+  if(!required(shopId)||doc.payload.storeId!==shopId)
+    throw new LicenseError("هذا الترخيص مخصص لمتجر آخر");
+  return persistLicense(content,device,doc,systemLicenseClock);
+}
+
+async function persistLicense(content:string|Uint8Array,device:string,doc:LicenseDocument,clock:LicenseClock){
+  const path=getLicensePath();
+  if(doc.version===2){const l=await ledger(device),p=doc.payload as LicensePayloadV2;if(l.consumedLicenseIds.includes(p.licenseId))throw new LicenseError("تم استخدام ملف التفعيل مسبقًا على هذا الجهاز.",409,"LICENSE_ALREADY_USED");const prepared=`${path}.${process.pid}.prepared`;await mkdir(dirname(path),{recursive:true});await writeFile(prepared,typeof content==="string"?content:Buffer.from(content),{mode:0o600});const now=clock.wallNow();l.consumedLicenseIds.push(p.licenseId);l.activeLicense={licenseId:p.licenseId,type:p.type,durationSeconds:p.durationSeconds,remainingMs:p.type==="temporary"?p.durationSeconds!*1000:null,lastWallClockMs:now,expired:false,clockRollbackDetected:false};runtime=p.type==="temporary"?{licenseId:p.licenseId,checkpointRemainingMs:p.durationSeconds!*1000,checkpointWallClockMs:now,checkpointMonotonicNs:clock.monotonicNow()}:undefined;await persistLedger(l).catch(async e=>{await unlink(prepared).catch(()=>{});throw e});await rename(prepared,path);if(p.type==="temporary")ensureTimer(clock)}else{await mkdir(dirname(path),{recursive:true});const tmp=`${path}.${process.pid}.tmp`,h=await open(tmp,"wx",0o600);try{await writeFile(h,typeof content==="string"?content:Buffer.from(content));await h.sync()}finally{await h.close()}await rename(tmp,path)}log("info","license.install.success",{licenseId:doc.payload.licenseId});return info(doc.payload,doc.version===2&&doc.payload.type==="temporary"?(doc.payload as LicensePayloadV2).durationSeconds:null)}

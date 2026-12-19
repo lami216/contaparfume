@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { DbDocument as Row, SqliteDatabase, SqliteSession } from "./sqlite.ts";
 import { expenseBusinessDate } from "../app/expense-date-time.ts";
-import { localShopDay } from "./invoice-dates.ts";
+import { getDayCutoff } from "./shop-day-settings.ts";
+import { shopDayAt } from "./shop-day.ts";
 import { loadOwnerAccounting, projectOwnerMonth } from "./owner-share-report.ts";
 import {
   adjacentOwnerMonth, assertOwnerMonthOpen, defaultOwnerPercentages, inputOwnerPercentages, ownerCarryChoices,
@@ -36,9 +37,9 @@ async function ownerFor(db: SqliteDatabase, session: SqliteSession, id: string) 
   if (!owner) throw fail("المالك غير موجود", 404);
   return owner;
 }
-function drawDay(value: unknown, owner: BusinessOwner, now: Date) {
+function drawDay(value: unknown, owner: BusinessOwner, today: string) {
   const day = expenseBusinessDate(value);
-  if (day > localShopDay(now)) throw fail("لا يمكن تسجيل سحب مالك بتاريخ مستقبلي");
+  if (day > today) throw fail("لا يمكن تسجيل سحب مالك بتاريخ مستقبلي");
   if (day < `${owner.activeFromMonth}-01`) throw fail("تاريخ السحب يسبق شهر انضمام المالك", 409);
   return day;
 }
@@ -106,8 +107,9 @@ export async function handleOwnerCommand(db: SqliteDatabase, session: SqliteSess
   const work = async (activeSession: SqliteSession) => {
     const type = text(input.type);
     if (type === "owner-month.update" || type === "owner-month.close") return saveOwnerMonth(db, activeSession, input, now);
+    const today = shopDayAt(now, await getDayCutoff(db));
     if (type === "owner.create") {
-      const owner: BusinessOwner = { id: `owner-${randomUUID()}`, name: nameInput(input.name), activeFromMonth: localShopDay(now).slice(0, 7), revision: 0, createdAt: now.toISOString(), updatedAt: now.toISOString() };
+      const owner: BusinessOwner = { id: `owner-${randomUUID()}`, name: nameInput(input.name), activeFromMonth: today.slice(0, 7), revision: 0, createdAt: now.toISOString(), updatedAt: now.toISOString() };
       await db.collection("owners").insertOne(owner, { session: activeSession });
       await audit(db, activeSession, type, null, owner, now);
       return owner.id;
@@ -124,7 +126,9 @@ export async function handleOwnerCommand(db: SqliteDatabase, session: SqliteSess
       return owner.id;
     }
     if (type === "owner-draw.post") {
-      const owner = await ownerFor(db, activeSession, text(input.ownerId)), occurredAt = drawDay(input.occurredAt, owner, now);
+      const owner = await ownerFor(db, activeSession, text(input.ownerId));
+      // Check the month and pass this exact day to the expense writer once.
+      const occurredAt = drawDay(input.occurredAt === undefined ? today : input.occurredAt, owner, today);
       await assertOwnerMonthOpen(db, activeSession, occurredAt.slice(0, 7));
       await assertAccount(db, activeSession, text(input.paymentMethod));
       const note = Object.hasOwn(input, "note") ? noteInput(input.note) : null;
@@ -151,7 +155,7 @@ export async function handleOwnerCommand(db: SqliteDatabase, session: SqliteSess
       await audit(db, activeSession, type, original, after, now);
       return String(original.id);
     }
-    const occurredAt = drawDay(Object.hasOwn(input, "occurredAt") ? input.occurredAt : originalDay, owner, now);
+    const occurredAt = drawDay(Object.hasOwn(input, "occurredAt") ? input.occurredAt : originalDay, owner, today);
     await assertOwnerMonthOpen(db, activeSession, occurredAt.slice(0, 7));
     const paymentMethod = Object.hasOwn(input, "paymentMethod") ? text(input.paymentMethod) : String(original.paymentMethod);
     await assertAccount(db, activeSession, paymentMethod, original);

@@ -85,6 +85,22 @@ export async function runMovementStatementScenarios({ cdp, command, database, sc
     if (role) { await fill('.party-ledger-role-select', role); await click('.party-ledger-filter .combobox-trigger'); await until(() => evaluate('Boolean(document.querySelector(".party-ledger-filter [role=listbox]"))'), 'ledger picker'); await evaluate(`(()=>{const o=[...document.querySelectorAll('.party-ledger-filter [role=option]')].find(o=>o.textContent.includes(${JSON.stringify(name)}));if(!o)throw Error('Missing statement account');o.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true}))})()`); }
     await textClick('.reports-workspace button', 'عرض الكل'); await until(() => evaluate('!document.querySelector(".report-loading")&&Boolean(document.querySelector(".report-body tbody tr"))'), 'real statement report');
   };
+  const reportBalances = async number => {
+    const documentNumber = JSON.stringify(number);
+    await until(() => evaluate(`[...document.querySelectorAll('.report-body [data-column=documentNumber]')].some(td => td.textContent.trim()===${documentNumber})`), 'financial report balance row');
+    const state = await evaluate(`(()=>{
+      const cell=[...document.querySelectorAll('.report-body [data-column=documentNumber]')].find(td=>td.textContent.trim()===${documentNumber});
+      const row=cell.closest('tr'), change=row.querySelector('[data-column=balanceChange] .financial-amount');
+      return {
+        keys:[...row.querySelectorAll('[data-column]')].map(td=>td.dataset.column),
+        balances:['balanceBefore','balanceChange','balanceAfter'].map(key=>row.querySelector('[data-column='+key+']')?.textContent.trim().split(/\\s+/)[0]),
+        positive:change?.classList.contains('money-positive'),
+      };
+    })()`);
+    assert.deepEqual(state.keys,['occurredAt','paymentMethod','movementType','balanceBefore','balanceChange','balanceAfter','party','documentNumber']);
+    assert.deepEqual(state.balances,['0','+7','7']);
+    assert.equal(state.positive,true);
+  };
   const reportStatement = async (number, expected) => { await until(() => evaluate(`(()=>{const t=document.querySelector('.report-body table');if(!t)return false;const i=[...t.querySelectorAll('th')].findIndex(e=>e.textContent.replace(/[↑↓]/g,'').trim()==='البيان'),r=[...t.querySelectorAll('tbody tr')].find(r=>[...r.cells].some(e=>e.textContent.trim()===${JSON.stringify(number)}));return i>=0&&r?.cells[i]?.textContent.trim()===${JSON.stringify(expected)}})()`), 'literal report statement'); };
   await evaluate(`(()=>{window.__statementPreviousPrinting=window.alkarnaPrinting;window.__statementExports=[];window.alkarnaPrinting={getSettings:async()=>({deviceName:null,profile:'a4'}),saveExport:async o=>{window.__statementExports.push({name:o.suggestedName,bytes:Array.from(o.data)});return{ok:true}}}})()`);
   try {
@@ -101,7 +117,7 @@ export async function runMovementStatementScenarios({ cdp, command, database, sc
     const legacyId = await command({ type: 'account-adjustment.post', accountId, direction: 'deposit', amount: 7, note: longNote }), legacy = await doc(legacyId), legacyMovement = await database.collection('financialMovements').findOne({ documentId: legacyId, type: 'manual-deposit', status: 'posted' });
     await movementCell(legacy, longNote); layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: '.bank-tab-movements', name: 'movement-statement-bank-ar', widths: [1280, 480] })); await evaluate('window.__smokeSetLocale("fr")'); layouts.push(...await captureControlLayouts({ cdp, screenshot, scope: '.bank-tab-movements', name: 'movement-statement-bank-fr', widths: [480] })); await evaluate('window.__smokeSetLocale("ar")');
     await assertTextFits('.bank-tab-movements .movement-statement-cell', longNote); await preview(legacy, longNote, true); assert.deepEqual(await doc(legacyId), legacy); assert.deepEqual(await database.collection('financialMovements').findOne({ id: legacyMovement.id }), legacyMovement); assert.equal(await bank(), 7);
-    await report(null, null); await reportStatement(displayDocumentNumber(legacy), longNote);
+    await report(null, null); await reportBalances(displayDocumentNumber(legacy));
     const sourceFilter = '.financial-source-filter';
     const toggleAll = sourceFilter + ' .financial-source-reset';
     const options = () => evaluate(`[...document.querySelectorAll("${sourceFilter} input[type=checkbox]")].map(input=>[input.value,input.checked])`);
@@ -119,7 +135,7 @@ export async function runMovementStatementScenarios({ cdp, command, database, sc
     await click('.financial-source-filter .combobox-trigger');
     await click(sourceFilter + ' input[value="manual-deposit"]');
     assert.deepEqual((await options()).filter(([, checked]) => checked).map(([value]) => value), ['manual-deposit']);
-    await reportStatement(displayDocumentNumber(legacy), longNote);
+    await reportBalances(displayDocumentNumber(legacy));
     assert(await evaluate(`[...document.querySelectorAll(".report-table-financial tbody [data-column=movementType]")].every(cell=>cell.textContent.trim()==="إيداع")`), 'Only deposits appear in the report');
     await click(toggleAll);
     assert.deepEqual(await options(), allOptions, 'The bulk button selects all again after a partial selection');
@@ -146,9 +162,14 @@ export async function runMovementStatementScenarios({ cdp, command, database, sc
     await evaluate('window.__smokeSetLocale("ar")');
     layouts.push(...sourceLayouts);
     checkpoints.push('The financial source selector toggles all and none in place, filters the report to one source, and exports an explicit empty selection. The three controls share one row in Arabic and French at desktop and narrow widths.');
-    const requestCount = cdp.network.length; await textClick('.report-sort-header', 'البيان'); await until(() => cdp.network.slice(requestCount).some(entry => typeof entry.url === 'string' && entry.url.includes('/api/reports?') && new URL(entry.url).searchParams.get('sortKey') === 'description' && new URL(entry.url).searchParams.get('sortDirection') === 'asc'), 'real statement sort request'); await reportStatement(displayDocumentNumber(legacy), longNote);
-    await exportExcel('.report-print-button', longNote); await voidBank(legacy); assert.equal(await bank(), 0);
-    checkpoints.push('A preexisting saved multiline note becomes visible in bank history, native/print preview and financial report/Excel without rewriting its source or cash; AR1280/480 and FR480 controls remain reachable');
+    const requestCount = cdp.network.length; await textClick('.report-sort-header', 'التغيير'); await until(() => cdp.network.slice(requestCount).some(entry => typeof entry.url === 'string' && entry.url.includes('/api/reports?') && new URL(entry.url).searchParams.get('sortKey') === 'balanceChange' && new URL(entry.url).searchParams.get('sortDirection') === 'desc'), 'real cash change sort request'); await reportBalances(displayDocumentNumber(legacy));
+    await exportExcel('.report-print-button', 'الرصيد قبل');
+    const cashHeaders = spreadsheetText((await evaluate('window.__statementExports.at(-1)')).bytes);
+    const start = cashHeaders.indexOf('الرصيد قبل');
+    assert.deepEqual(cashHeaders.slice(start, start + 3), ['الرصيد قبل', 'التغيير', 'الرصيد بعد']);
+    assert(!cashHeaders.includes(longNote));
+    await voidBank(legacy); assert.equal(await bank(), 0);
+    checkpoints.push('Saved notes remain visible in bank history and native/print preview. Cash report and Excel show account balances, signed change and sortable columns without rewriting the source or cash; AR1280/480 and FR480 controls remain reachable');
 
     const partyNote = 'بيان العميل الخاص لا يُستبدل بعبارة استلام من الطرف', partyDocumentId = await command({ type: 'party-cash.post', partyId, direction: 'receive', amount: 11, paymentMethod: accountId, note: partyNote }), partyDocument = await doc(partyDocumentId);
     await report('customer', partyName); await reportStatement(displayDocumentNumber(partyDocument), partyNote); await exportExcel('.report-print-button', partyNote); await command({ type: 'party-cash.void', documentId: partyDocumentId }); assert.equal(await bank(), 0);

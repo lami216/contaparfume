@@ -21,6 +21,7 @@ export async function runInvoiceActivityScenarios({ cdp, origin, command, databa
     }
     throw Error("Timed out waiting for " + label);
   }
+  const printedDay = day => new Intl.DateTimeFormat("ar-MR-u-nu-latn", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(day));
   const click = selector => evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e||e.disabled)throw Error('Unavailable '+${JSON.stringify(selector)});e.click()})()`);
   const fill = (selector, value) => evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(String(value))});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))})()`);
   async function choose(selector, label) {
@@ -106,7 +107,7 @@ export async function runInvoiceActivityScenarios({ cdp, origin, command, databa
     const started = Date.now();
     await click(workspace + " .checkout-footer button.primary.wide");
     await until(() => evaluate('Boolean(document.querySelector(".app-confirm-actions button.warn"))'), "different accounting date warning");
-    assert((await evaluate('document.querySelector(".app-confirm-dialog").textContent')).includes(dates[kind]));
+    assert((await evaluate('document.querySelector(".app-confirm-dialog").textContent')).includes(printedDay(dates[kind])));
     await click(".app-confirm-actions button.warn");
     await until(async () => {
       stored[kind] = (await database.collection("documents").find({ kind, status: "posted", partyId }).toArray()).find(item => item.lines?.some(line => line.productId === productId));

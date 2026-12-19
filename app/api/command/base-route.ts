@@ -11,6 +11,8 @@ import { handlePerfumeInvoiceCommand, PerfumeInvoiceCommandError } from "../../p
 import { normalizePartyNet, partyCashDelta, partyNet } from "../../party-balance.ts";
 import { nextDocumentSequence, nextStockSettlementSequence, type SequencedDocumentKind } from "../../../lib/document-sequences.ts";
 import { restoreProductArchiveStockClearance } from "../../../lib/transaction-lifecycle.ts";
+import { getDayCutoff } from "../../../lib/shop-day-settings.ts";
+import { datedOperationFields, operationCreateDates } from "../../../lib/operation-dates.ts";
 import { handleVolumeCommand } from "../../perfume-volume-commands.ts";
 import { reconcileQuantityLot, roundMl } from "../../perfume-volume.ts";
 import { assertPerfumeLotCanReopen, assertPerfumeProductLotBalance } from "../../perfume-operation-guards.ts";
@@ -161,7 +163,7 @@ async function changeStock(db: Db, session: ClientSession, product: Record<strin
   if (!result.matchedCount) throw new CommandError("تغير المخزون أثناء العملية، أعد المحاولة", 409);
   const currentStocks = (product.stocks ??= {}) as Record<string, number>;
   currentStocks[warehouseId] = after;
-  await db.collection("stockMovements").insertOne({ id: id("mov"), documentId: document.id, documentNumber: document.number, warehouseId, warehouseName: warehouse.name, productId, productName: product.name, type, quantityDelta, balanceBefore: before, balanceAfter: after, quantityUnit:product.perfumeStockUnit==="ml"?"ml":"piece", occurredAt: document.occurredAt, createdAt:new Date().toISOString() }, { session });
+  await db.collection("stockMovements").insertOne({ id: id("mov"), documentId: document.id, documentNumber: document.number, warehouseId, warehouseName: warehouse.name, productId, productName: product.name, type, quantityDelta, balanceBefore: before, balanceAfter: after, quantityUnit:product.perfumeStockUnit==="ml"?"ml":"piece", occurredAt: document.occurredAt, ...datedOperationFields(document), createdAt:new Date().toISOString() }, { session });
   return { before, after };
 }
 
@@ -253,7 +255,7 @@ async function zeroProductStockForArchive(db: Db, session: ClientSession, produc
     const warehouse = await warehouses(db).findOne({ _id: entry.warehouseId }, { session });
     if (!warehouse) throw new CommandError("تعذر تصفير المخزون لأن أحد المخازن المرتبطة بالمنتج غير موجود", 409);
     const doc = {
-      ...baseDocument("adjustment", "ADJ"), revision: 0, productArchiveStockClearance: true,
+      ...baseDocument("adjustment", "ADJ"), ...operationCreateDates(undefined, new Date(), await getDayCutoff(db)), revision: 0, productArchiveStockClearance: true,
       productArchiveStockClearanceGroupId: clearanceGroupId, productArchiveProductId: String(product.id),
       ...(perfumeLotsBeforeArchive ? { productArchivePerfumeLotsBefore: perfumeLotsBeforeArchive } : {}),
       partyId: null, partyName: null, warehouseId: entry.warehouseId, warehouseName: warehouse.name,

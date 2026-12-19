@@ -3,7 +3,7 @@ import { getDatabase } from "../../../lib/sqlite.ts";
 import { getPrincipalFromRequest, hasCapability, type Capability } from "../../../lib/auth.ts";
 import { accountTransferForMovement, accountTransfersByDocumentReference, canReadDocument, canReadDocumentKind, financialDocumentNeedsLegacyNote, financialTransferStatement, isAccountTransferMovement, isEffectiveFinancialMovement, resolveCurrentPartyName, withLegacyFinancialDocumentNotes } from "../../../lib/document-read-model.ts";
 import { invoiceEffectiveDay } from "../../../lib/invoice-dates.ts";
-import { financialMovementDateCondition, financialOperationDates, markedStockDocumentIds, stockMovementCandidates, stockMovementOperationDates } from "../../../lib/operation-dates.ts";
+import { operationDateSortKey, stockReferenceBatches, financialMovementDateCondition, financialOperationDates, markedStockDocumentIds, stockMovementCandidates, stockMovementOperationDates } from "../../../lib/operation-dates.ts";
 import { accountingDatedFinancialKinds } from "../../bank-filters";
 import { resolvePartyType } from "../../domain.ts";
 import { validateRequiredDateRange } from "../../date-range-validation.ts";
@@ -49,7 +49,14 @@ export async function GET(request:Request){
    else if (resource === "stockMovements") {
      stockActualDate = actual;
      stockDatedDocumentIds = await markedStockDocumentIds(db, from, to);
-   } else Object.assign(query, financialMovementDateCondition(from ? start : undefined, to ? end : undefined, accountingDatedFinancialKinds));
+   } else {
+     const dates = financialMovementDateCondition(from ? start : undefined, to ? end : undefined, accountingDatedFinancialKinds);
+     // Corrected invoice dates live on documents, not on the original payment record.
+     const invoices = await db.collection("documents").find({$or:[{invoiceDateVersion:1},{operationDateVersion:1}], kind:{ $in:["sale","purchase","decant-sale","decant-purchase"] }, businessDate}).project({id:1}).toArray();
+     if (!invoices.length) Object.assign(query, dates);
+     else if (invoices.length <= 1000) query.$or = [dates, {documentId:{$in:invoices.map(row=>row.id)}}];
+     // Large ranges are filtered after resolving dates, avoiding unbounded SQL parameters.
+   }
  }
  await ensureStockSettlementNumberingReady(db);
  const perfumeOnly=url.searchParams.get("scope")==="perfume",productId=url.searchParams.get("productId")??"",lotId=url.searchParams.get("lotId")??"",status=url.searchParams.get("status");
@@ -73,6 +80,7 @@ export async function GET(request:Request){
    const operation=url.searchParams.get("managementKind");
    if(operation){if(!["opening","consumption","yield-correction"].includes(operation))return Response.json({error:"نوع حركة المخزون غير صالح"},{status:400});authorized=authorized.filter(d=>managementKind(d)===operation)}
    const visible=authorized.filter(document=>(!from||invoiceEffectiveDay(document)>=from.slice(0,10))&&(!to||invoiceEffectiveDay(document)<=to.slice(0,10))&&(!search||[...documentReferenceSearchValues(document),document.partyName,document.title,document.note,document.warehouseName,(document.perfumeLotBefore as {sourceProductName?:unknown}|undefined)?.sourceProductName,(document.perfumeLotAfter as {sourceProductName?:unknown}|undefined)?.sourceProductName,...(Array.isArray(document.lines)?document.lines:[]).map((l:Record<string,unknown>)=>l.description),document.kind,document.status].map(value=>String(value??"")).join(" ").toLocaleLowerCase().includes(search)));
+   visible.sort((a,b) => invoiceEffectiveDay(b).localeCompare(invoiceEffectiveDay(a)));
    const total=visible.length,rows=visible.slice((page-1)*pageSize,page*pageSize);
    const missingNotes = rows.filter(financialDocumentNeedsLegacyNote);
    const missingNoteIds = missingNotes.map(row => String(row.id ?? row._id ?? "")).filter(Boolean);
@@ -94,16 +102,22 @@ export async function GET(request:Request){
    const total=presented.length,rows=presented.slice((page-1)*pageSize,page*pageSize);
    return Response.json({resource,page,pageSize,total,totalPages:Math.ceil(total/pageSize),rows});
  }
- if(perfumeOnly){
-   const [candidates,documents,products]=await Promise.all([collection.find(query).sort({occurredAt:-1,id:-1}).toArray(),db.collection("documents").find().toArray(),db.collection("products").find().toArray()]);
-   const byId=new Map(documents.filter(d=>isPerfumeBusinessDocument(d,products)).map(d=>[d.id,d]));
-   const visible=candidates.filter(row=>byId.has(row.documentId)),total=visible.length,rows=visible.slice((page-1)*pageSize,page*pageSize);
-   return Response.json({resource,page,pageSize,total,totalPages:Math.ceil(total/pageSize),rows:rows.map(({_id,...row})=>({id:row.id??String(_id),...row,documentReference:row.documentNumber,documentNumber:displayFinancialMovementDocumentNumber(row,byId.get(row.documentId))}))});
- }
- const total=await collection.countDocuments(query),rows=await collection.find(query).sort({occurredAt:-1,id:-1}).skip((page-1)*pageSize).limit(pageSize).toArray();
- const linkedIds = [...new Set(rows.map(row => String(row.documentId ?? "")).filter(Boolean))];
- const linked = linkedIds.length ? await db.collection("documents").find({ id: { $in: linkedIds } }).project({id:1,kind:1,number:1,sequence:1,voucherPrefix:1,voucherSequence:1,operationDateVersion:1,businessDate:1,occurredAt:1,recordedAt:1,createdAt:1,note:1}).toArray() : [];
+ const candidates = await collection.find(query).sort({occurredAt:-1,id:-1}).toArray();
+ const linkedIds = [...new Set(candidates.map(row => String(row.documentId ?? "")).filter(Boolean))];
+ const products = perfumeOnly ? await db.collection("products").find().toArray() : [];
+ const linked = (await Promise.all(stockReferenceBatches(linkedIds).map(ids => {
+   const docs = db.collection("documents").find({ id: { $in: ids } });
+   return perfumeOnly ? docs.toArray() : docs.project({id:1,kind:1,number:1,sequence:1,voucherPrefix:1,voucherSequence:1,invoiceDateVersion:1,dayCutoff:1,operationDateVersion:1,businessDate:1,occurredAt:1,recordedAt:1,createdAt:1,note:1}).toArray();
+ }))).flat();
  const linkedById = new Map(linked.map(row => [String(row.id), row]));
+ const ordered = candidates.filter(row => !perfumeOnly || isPerfumeBusinessDocument(linkedById.get(String(row.documentId)) ?? {}, products)).map(row => {
+   const dates = financialOperationDates(row, linkedById.get(String(row.documentId)));
+   const legacyDay = accountingDatedFinancialKinds.some(kind=>kind===row.type) ? String(row.occurredAt).slice(0,10) : undefined;
+   const key = operationDateSortKey({ ...row, ...dates, businessDate: dates.businessDate ?? legacyDay });
+   return { row, key };
+ }).filter(({key})=>(!from || key.slice(0,10)>=from.slice(0,10)) && (!to || key.slice(0,10)<=to.slice(0,10)))
+   .sort((a,b)=>b.key.localeCompare(a.key));
+ const total=ordered.length, rows=ordered.slice((page-1)*pageSize,page*pageSize).map(item=>item.row);
  const transferReferences = [...new Set(rows.filter(isAccountTransferMovement)
    .flatMap(row => [row.documentId, row.transferId]).filter(Boolean).map(String))];
  const transfers = transferReferences.length ? await db.collection("accountTransfers").find({

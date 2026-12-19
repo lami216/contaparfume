@@ -5,7 +5,7 @@ import type { EditorReplacementGuard } from "./editor-replacement";
 import type { DocumentRecord, Party } from "./domain";
 import { money } from "./domain";
 import { partyNet } from "./party-balance";
-import { localBusinessDay } from "./history-filters";
+import { useCurrentShopDay } from "./use-current-shop-day";
 import { invoiceHistoryDisplayDay } from "./invoice-date-display";
 import { validInvoiceDay } from "../lib/invoice-dates";
 import { useAppConfirm } from "./app-confirm";
@@ -13,7 +13,7 @@ import { useI18n } from "./i18n/provider";
 
 type Direction = "receivable" | "payable";
 export type PartyOpeningDraft = { enabled: boolean; direction: Direction; amount: string; note: string; businessDate: string };
-export const emptyPartyOpeningDraft = (): PartyOpeningDraft => ({ enabled: false, direction: "receivable", amount: "", note: "", businessDate: localBusinessDay() });
+export const emptyPartyOpeningDraft = (): PartyOpeningDraft => ({ enabled: false, direction: "receivable", amount: "", note: "", businessDate: "" });
 type OpeningDocument = DocumentRecord & {
   partyOpeningAmount?: number;
   partyOpeningDirection?: Direction;
@@ -43,10 +43,11 @@ const copies = {
   },
 };
 
-function OpeningFields({ value, onChange, disabled = false }: {
-  value: PartyOpeningDraft; onChange: (value: PartyOpeningDraft) => void; disabled?: boolean;
+function OpeningFields({ value, onChange, disabled = false, editing = false }: {
+  value: PartyOpeningDraft; onChange: (value: PartyOpeningDraft) => void; disabled?: boolean; editing?: boolean;
 }) {
   const { locale } = useI18n(), copy = copies[locale], noteId = useId();
+  const today = useCurrentShopDay();
   const [noteExpanded, setNoteExpanded] = useState(Boolean(value.note));
   return <div className="party-opening-fields">
     <label>{copy.direction}<select value={value.direction} disabled={disabled}
@@ -55,8 +56,8 @@ function OpeningFields({ value, onChange, disabled = false }: {
     </select></label>
     <label>{copy.amount}<input type="number" inputMode="decimal" step="any" min="0" required value={value.amount}
       disabled={disabled} onChange={event => onChange({ ...value, amount: event.target.value })}/></label>
-    <label>{copy.date}<input type="date" dir="ltr" required value={value.businessDate} disabled={disabled}
-      onChange={event => onChange({ ...value, businessDate: event.target.value })}/></label>
+    <label>{copy.date}<input type="date" dir="ltr" required value={value.businessDate || (editing ? "" : today)} disabled={disabled}
+      onChange={event => onChange({ ...value, businessDate: !editing && event.target.value === today ? "" : event.target.value })}/></label>
     <button type="button" className="soft party-opening-note-toggle" disabled={disabled} aria-expanded={noteExpanded} aria-controls={noteId}
       onClick={() => setNoteExpanded(current => !current)}>{copy.note}</button>
     {noteExpanded && <label id={noteId} className="party-opening-note">{copy.note}<input value={value.note} maxLength={1000} disabled={disabled}
@@ -85,7 +86,7 @@ export function PartyOpeningPanel({ party, documents, canManage, run, registerGu
   const [pending, setPending] = useState(false);
   const opening = documents.find(document => document.kind === "party-opening" && document.status === "posted" && document.partyId === party.id) as OpeningDocument | undefined;
   const current = partyNet(party), permitted = canManage && party.isArchived !== true;
-  const amount = Number(draft.amount), valid = draft.amount.trim() !== "" && Number.isFinite(amount) && amount > 0 && Boolean(validInvoiceDay(draft.businessDate));
+  const amount = Number(draft.amount), valid = draft.amount.trim() !== "" && Number.isFinite(amount) && amount > 0 && ((!editing && !draft.businessDate) || Boolean(validInvoiceDay(draft.businessDate)));
   const signed = draft.direction === "receivable" ? amount : -amount;
   const originalContribution = editing ? Number(opening?.partyOpeningContribution ?? 0) : 0;
   const result = current + signed - originalContribution;
@@ -101,7 +102,7 @@ export function PartyOpeningPanel({ party, documents, canManage, run, registerGu
   useEffect(() => {
     registerGuard({
       isEditing: () => expanded,
-      isDirty: () => expanded && (editing ? JSON.stringify(draft) !== editing.baseline : Boolean(draft.amount || draft.note || draft.direction !== "receivable" || draft.businessDate !== localBusinessDay())),
+      isDirty: () => expanded && (editing ? JSON.stringify(draft) !== editing.baseline : Boolean(draft.amount || draft.note || draft.direction !== "receivable" || draft.businessDate !== "")),
       discard: reset,
     });
     return () => registerGuard(null);
@@ -130,7 +131,7 @@ export function PartyOpeningPanel({ party, documents, canManage, run, registerGu
     try {
       await run({ type: editing ? "party-opening.update" : "party-opening.post",
         ...(editing ? { documentId: editing.id, expectedRevision: editing.revision } : { partyId: party.id }),
-        ...(draft.businessDate !== editing?.businessDate ? { businessDate: draft.businessDate } : {}),
+        ...(draft.businessDate && draft.businessDate !== editing?.businessDate ? { businessDate: draft.businessDate } : {}),
         direction: draft.direction, amount, note: draft.note }, copy.saved, reset);
     } catch {
       // The shared runner displays the error and the draft stays available.
@@ -144,7 +145,7 @@ export function PartyOpeningPanel({ party, documents, canManage, run, registerGu
     <form aria-label={editing ? copy.edit : copy.title} onSubmit={event => { event.preventDefault(); void save(); }}>
       <strong className="party-opening-editor-title">{editing ? copy.edit : copy.title}</strong>
       {!editing && current !== 0 && <small>{copy.additive}</small>}
-      <OpeningFields key={editing?.id ?? "new"} value={draft} onChange={setDraft} disabled={!permitted || pending}/>
+      <OpeningFields key={editing?.id ?? "new"} value={draft} editing={Boolean(editing)} onChange={setDraft} disabled={!permitted || pending}/>
       <div className="party-opening-preview"><span>{copy.current} · {summary(current)}</span>
         {valid && <strong>{copy.result} · {summary(result)}</strong>}</div>
       {stale && <div className="error" role="alert">{copy.changed}</div>}
