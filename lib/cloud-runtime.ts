@@ -16,7 +16,7 @@ export function cloudCookie(request:Request) {
     .find(item=>item.startsWith("conta_session=cloud."))?.slice("conta_session=".length);
 }
 export function isCloudRequest(request:Request) {
-  return !cloudScope() && (!!cloudCookie(request)||request.headers.has("X-Cloud-Shop"));
+  return !cloudScope() && (!!cloudCookie(request)||request.headers.has("X-Cloud-Shop")||request.headers.has("X-Cloud-Revision"));
 }
 export function localOnly() {
   return Response.json({error:"هذه العملية تخص بيانات الجهاز المحلي."},{status:403});

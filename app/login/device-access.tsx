@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/provider";
 import { translateApiError } from "../i18n/api-errors";
-import styles from "./store-access.module.css";
 import { isDeviceInfo, request, type DeviceInfo, type Reply } from "./device-request";
 
 export function useAccess(enabled:boolean,loginScreen=false){
@@ -71,25 +70,25 @@ function LinkChoice({reply,info,busy,confirm,cancel}:{
   const source=linked?"existing":chosen;
   const canCreate=!(reply.hasFreshShop??info?.hasFreshShop)&&!(reply.isFresh??info?.isFresh);
   const ownerChoice=linked||(source==="existing"&&(reply.hasUsers??info?.hasUsers)===true);
-  return <div className={styles.decision}>
+  return <div className="store-link-decision">
     <div><strong>{linked?t("الدخول بحساب المتجر","Connexion au magasin"):t("متابعة المدير","Suivi par le responsable")}</strong>
       <p><bdi>{reply.shopName}</bdi> · <bdi>{reply.shopId}</bdi></p>
     </div>
-    {!linked&&<fieldset disabled={busy} className={styles.sources}>
+    {!linked&&<fieldset disabled={busy} className="store-link-sources">
       <legend>{t("أي سجل تريد ربطه؟","Quel historique associer ?")}</legend>
-      {canCreate&&<label className={styles.option}>
+      {canCreate&&<label className="store-link-option">
         <input type="radio" name="source" value="fresh" checked={source==="fresh"} onChange={()=>{setChosen("fresh");setAllowOwnerLogin(false)}}/>
         <span><strong>{t("متجر جديد من الصفر","Nouveau magasin vide")}</strong>
           <small>{t("يبدأ المدير بمتابعة الحركات الجديدة فقط. تبقى بياناتك الحالية على هذا الجهاز.","Seules les nouvelles opérations seront partagées. Vos données actuelles restent sur cet appareil.")}</small></span>
       </label>}
-      <label className={styles.option}>
+      <label className="store-link-option">
         <input type="radio" name="source" value="existing" checked={source==="existing"} onChange={()=>setChosen("existing")}/>
         <span><strong>{t("المتجر الحالي","Magasin actuel")}</strong>
           <small>{t("يُرسل سجل هذا المتجر وحركاته القادمة إلى المدير للقراءة فقط.","Son historique et ses prochaines opérations seront transmis au responsable en lecture seule.")}</small></span>
       </label>
       {!canCreate&&<small>{info?.isFresh?t("أنت في المتجر المنفصل حاليًا.","Vous utilisez le magasin séparé."):t("لديك متجر منفصل. يمكنك فتحه من إعدادات الربط.","Un magasin séparé existe déjà. Ouvrez-le depuis les réglages de liaison.")}</small>}
     </fieldset>}
-    {ownerChoice&&<label className={styles.option}>
+    {ownerChoice&&<label className="store-link-option">
       <input type="checkbox" name="allowOwnerLogin" disabled={busy} checked={allowOwnerLogin} onChange={e=>setAllowOwnerLogin(e.target.checked)}/>
       <span><strong>{t("السماح بالدخول بصلاحيات حسابي المحلي","Utiliser les droits de mon compte local")}</strong>
         <small>{t("كل من لديه بيانات حساب المتجر يستطيع الدخول على هذا الجهاز بنفس صلاحيات حسابي المحلي.","Sur cet appareil, toute personne disposant des identifiants du magasin aura les mêmes droits que mon compte local.")}</small></span>
@@ -156,7 +155,7 @@ export function useRemoteLogin(info?:DeviceInfo){
     finish(result);
   }
   const message=reply.status==="confirm"?<LinkChoice reply={reply} info={info} busy={confirming} confirm={confirm} cancel={clear}/>:
-  reply.status==="pending"?<div className={styles.decision}>
+  reply.status==="pending"?<div className="store-link-decision">
     <div role="status">
       <strong>{t("طلب اعتماد الجهاز قيد الانتظار","Approbation de l’appareil en attente")}</strong>
       <p>{t("سيُفتح المتجر تلقائيًا بعد الموافقة. اترك هذه الشاشة مفتوحة.","Le magasin s’ouvrira après approbation. Gardez cet écran ouvert.")}</p>
@@ -258,7 +257,7 @@ export function ManagerConnection(){
       <p><bdi>{info.shopName}</bdi> · {t("حركات بانتظار الإرسال","Opérations en attente")} {info.pending}</p>
       <button type="button" className="soft" disabled={busy} onClick={()=>void change("unlink")}>{t("فصل الربط","Dissocier")}</button>
     </>}
-    {!remote.confirming&&(info.isFresh||info.hasFreshShop)&&<div className={styles.profile}>
+    {!remote.confirming&&(info.isFresh||info.hasFreshShop)&&<div className="store-link-profile">
       <small>{info.isFresh?t("هذا هو المتجر المنفصل.","Ce magasin est séparé."):t("يوجد متجر منفصل على هذا الجهاز.","Un autre magasin existe sur cet appareil.")} {linked&&t("افصل الربط قبل التبديل.","Dissociez le magasin avant de changer.")}</small>
       {!linked&&<button type="button" className="soft" disabled={busy} onClick={()=>void change(info.isFresh?"original":"resume")}>
         {info.isFresh?t("العودة إلى المتجر الأصلي","Revenir au magasin d’origine"):t("فتح المتجر المنفصل","Ouvrir le magasin séparé")}

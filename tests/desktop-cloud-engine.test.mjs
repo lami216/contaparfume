@@ -114,3 +114,36 @@ test("the server dispatch table excludes local-only routes and rejects malformed
   assert.equal((await engine(device,{...write(0,create),body:"{"})).status,400);
   assert.equal(ok(await engine(device,read("/api/cloud/changes"))).revision,0);
 });
+
+test("settings and overnight sales use the same day, activity and financial statement on both devices",async t => {
+  const engine = await setup(t);
+  const timezone = process.env.TZ;
+  process.env.TZ = "Africa/Nouakchott";
+  t.after(() => { if (timezone == null) delete process.env.TZ; else process.env.TZ = timezone; });
+  t.mock.timers.enable({apis:["Date"],now:Date.parse("2026-12-20T00:30:00Z")});
+  const initial = ok(await engine(device,read()));
+  const settings = {...write(initial.revision,{...initial.body.branding,storeName:"Oud boutique"}),
+    path:"/api/settings/branding",method:"PUT"};
+  const branded = ok(await engine(device,settings));
+  assert.equal(ok(await engine(device,settings)).revision,branded.revision);
+  const currency = ok(await engine(second,{...write(branded.revision,{code:"MRU",availableCodes:["MRU","EUR"]}),
+    path:"/api/settings/currency",method:"PUT"}));
+  assert.equal(currency.revision,branded.revision+1);
+  const scheduled = ok(await engine(second,write(currency.revision,cutoff())));
+  const product = ok(await engine(device,write(scheduled.revision,create)));
+  const sale = ok(await engine(second,write(product.revision,sell(product.body.id))));
+  const posted = sale.events.find(e=>e.kind==="sale");
+  assert.equal(posted.day,"2026-12-19");
+  assert.equal(posted.at,"2026-12-20T00:30:00.000Z");
+  const first = ok(await engine(device,read()));
+  assert.equal(first.body.branding.storeName,"Oud boutique");
+  assert.equal(first.body.dayCutoff,"04:00");
+  assert.ok(first.body.currency.availableCodes.includes("EUR"));
+  const financial = ok(await engine(device,read("/api/reports?type=financial&from=2026-12-19&to=2026-12-19")));
+  assert.deepEqual(financial.body.rows.map(r=>[r.balanceBefore,r.balanceChange,r.balanceAfter]),[[0,200,200]]);
+  const journal = ok(await engine(device,read("/api/activity?from=2026-12-20&to=2026-12-20")));
+  assert.ok(journal.body.rows.some(row=>row.entityId===sale.body.id));
+  const removed = ok(await engine(device,write(sale.revision,{type:"sale.void",documentId:sale.body.id})));
+  assert.equal(removed.events.filter(e=>e.kind==="product").at(-1).stock,3);
+  assert.equal(removed.events.filter(e=>e.kind==="sale").at(-1).action,"void");
+});

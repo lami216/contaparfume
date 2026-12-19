@@ -3272,3 +3272,47 @@ html[dir="rtl"] .name-cell:has(> .product-name-hover) {
 .shop-connection.connected::before{background:#35d399}
 .shop-connection.stale::before{background:#fbbf24}
 .shop-connection.offline::before{background:#fb7185}
+
+.store-link-decision, .store-link-sources, .store-link-profile {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+  text-align: start;
+  line-height: 1.6;
+  color: #16392e;
+  overflow-wrap: anywhere;
+}
+.store-link-profile { margin-block: 12px; }
+.store-link-decision p { margin: 2px 0; color: #435c54; }
+.store-link-sources { padding: 0; margin: 0; border: 0; }
+.store-link-sources legend { font-weight: 700; padding: 0 0 8px; }
+.store-link-decision label.store-link-option {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  align-items: start;
+  gap: 9px;
+  border: 1px solid #d6e1dd;
+  border-radius: 8px;
+  padding: 11px;
+  background: #fff;
+  font-size: 13px;
+  color: #1b3930;
+  cursor: pointer;
+}
+.store-link-decision label.store-link-option:has(input:checked) { border-color: #13856a; background: #f0faf6; }
+.store-link-decision label.store-link-option input {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 3px 0 0;
+  padding: 0;
+  accent-color: #145b47;
+}
+.store-link-decision small, .store-link-profile small {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.65;
+  color: #435c54;
+}
