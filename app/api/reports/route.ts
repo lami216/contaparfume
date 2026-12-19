@@ -1,3 +1,5 @@
+import { isCloudRequest } from "../../../lib/cloud-runtime.ts";
+import { cloudRoute } from "../../../lib/cloud-gateway.ts";
 import { requireValidLicense } from "../../../lib/license.ts";
 import { requireCapability } from "../../../lib/auth";
 import { getDatabase } from "../../../lib/sqlite";
@@ -6,7 +8,9 @@ import { ensurePerfumeSystemCategories } from "../../../lib/perfume-system-categ
 import { accrueDueEmployees } from "../../../lib/payroll.ts";
 import { automaticActivity } from "../../../lib/activity.ts";
 import { ensureStockSettlementNumberingReady } from "../../../lib/document-sequences.ts";
-export async function GET(request: Request) {const licenseDenied=await requireValidLicense();if(licenseDenied)return licenseDenied; const denied=await requireCapability(request,"reports.view");if(denied)return denied;try {
+export async function GET(request: Request) {
+  if(isCloudRequest(request))return cloudRoute(request,GET);
+const licenseDenied=await requireValidLicense();if(licenseDenied)return licenseDenied; const denied=await requireCapability(request,"reports.view");if(denied)return denied;try {
     const url=new URL(request.url);
     if(url.searchParams.get("view")==="performance"){
       const result=await buildSalesPerformance(await getDatabase(),url.searchParams.get("from")??"",url.searchParams.get("to")??"");

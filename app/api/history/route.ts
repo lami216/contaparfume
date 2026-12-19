@@ -1,3 +1,5 @@
+import { isCloudRequest } from "../../../lib/cloud-runtime.ts";
+import { cloudRoute } from "../../../lib/cloud-gateway.ts";
 import { requireValidLicense } from "../../../lib/license.ts";
 import { getDatabase } from "../../../lib/sqlite.ts";
 import { getPrincipalFromRequest, hasCapability, type Capability } from "../../../lib/auth.ts";
@@ -25,6 +27,8 @@ const documentCapabilities: Capability[] = [
 
 /** Paginated audit history uses the same per-document authorization as bootstrap. */
 export async function GET(request:Request){
+  if(isCloudRequest(request))return cloudRoute(request,GET);
+
  const licenseDenied=await requireValidLicense();if(licenseDenied)return licenseDenied;
  const principal=await getPrincipalFromRequest(request);if(!principal)return Response.json({error:"غير مصرح"},{status:401});
  const url=new URL(request.url),resource=url.searchParams.get("resource")??"documents",page=bounded(url.searchParams.get("page"),1,1_000_000),pageSize=bounded(url.searchParams.get("pageSize"),100,250),kind=url.searchParams.get("kind"),from=url.searchParams.get("from"),to=url.searchParams.get("to"),id=url.searchParams.get("id")?.trim()??"",search=url.searchParams.get("q")?.trim().toLocaleLowerCase()??"";

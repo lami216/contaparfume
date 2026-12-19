@@ -1,3 +1,5 @@
+import { isCloudRequest } from "../../../lib/cloud-runtime.ts";
+import { cloudRoute } from "../../../lib/cloud-gateway.ts";
 import { getDatabase } from "../../../lib/sqlite.ts";
 import { requireValidLicense } from "../../../lib/license.ts";
 import { getPrincipalFromRequest } from "../../../lib/auth.ts";
@@ -5,6 +7,8 @@ import { accountingHealth } from "../../../lib/sale-cost-recovery.ts";
 import { serializeBusinessError } from "../../../lib/business-error.ts";
 
 export async function GET(request: Request) {
+  if(isCloudRequest(request))return cloudRoute(request,GET);
+
   const licenseDenied = await requireValidLicense();
   if (licenseDenied) return licenseDenied;
   try {

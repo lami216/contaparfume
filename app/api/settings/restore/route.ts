@@ -1,3 +1,4 @@
+import { isCloudRequest, localOnly } from "../../../../lib/cloud-runtime.ts";
 import { requireValidLicense } from "../../../../lib/license.ts";
 import { createNativeBackup, parseAndValidateBackup, restoreNativeBackup, stringifyBackup } from "../../../../lib/backup.ts";
 import { requireCapability, SESSION_COOKIE, sessionCookieOptions, validSameOrigin } from "../../../../lib/auth.ts";
@@ -5,6 +6,8 @@ import { getDatabase } from "../../../../lib/sqlite.ts";
 import { activityNotice, requestActivityActor } from "../../../../lib/activity.ts";
 export const runtime = "nodejs";
 export async function POST(request: Request) {
+  if(isCloudRequest(request))return localOnly();
+
  const licenseDenied=await requireValidLicense();if(licenseDenied)return licenseDenied;
  const denied=await requireCapability(request,"settings.backup.manage");if(denied)return denied;
  if(!validSameOrigin(request))return Response.json({error:"طلب غير صالح"},{status:403});

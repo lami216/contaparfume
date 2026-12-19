@@ -31,10 +31,14 @@ export function editorIsCurrent(id: string | null, version: EditorVersion | null
 
 // Only the date control supplies a reviewer. A plain command cannot silently
 // promote its businessDate to a reviewed change. Send the same bytes both times.
-export async function sendAccountingCommand(payload: string, review?: ReviewInvoiceDay) {
+type CloudVersion={shopId:string;revision:number};
+export function cloudHeaders(cloud?:CloudVersion):Record<string,string>{
+  return cloud?{"X-Cloud-Shop":cloud.shopId,"X-Cloud-Revision":String(cloud.revision)}:{};
+}
+export async function sendAccountingCommand(payload: string, review?: ReviewInvoiceDay,cloud?:CloudVersion) {
   const key = crypto.randomUUID();
   const send = (approval?: string) => fetch("/api/command", {
-    method:"POST", body:payload, headers:{"content-type":"application/json", "Idempotency-Key":key,
+    method:"POST", body:payload, headers:{"content-type":"application/json", "Idempotency-Key":key,...cloudHeaders(cloud),
       ...(approval ? {"X-Invoice-Date-Review":approval} : {})},
   });
   if (!review) return send();

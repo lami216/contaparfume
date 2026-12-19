@@ -1,3 +1,4 @@
+import { cloudScope } from "./cloud-runtime.ts";
 import { createHash, createHmac, timingSafeEqual, webcrypto } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
@@ -153,7 +154,7 @@ export async function getLicenseStatus(
       code:e instanceof LicenseError?e.code:"LICENSE_INVALID"};
   }
 }
-export async function requireValidLicense(){const test=process.execArgv.includes("--test")||process.env.NODE_TEST_CONTEXT!==undefined;if(test&&process.env.ALKARNA_TEST_LICENSE_BYPASS==="1")return null;const s=await getLicenseStatus();return s.valid?null:Response.json({error:s.reason??"يجب تفعيل ترخيص الجهاز",code:s.code??"LICENSE_REQUIRED"},{status:402})}
+export async function requireValidLicense(){if(cloudScope())return null;const test=process.execArgv.includes("--test")||process.env.NODE_TEST_CONTEXT!==undefined;if(test&&process.env.ALKARNA_TEST_LICENSE_BYPASS==="1")return null;const s=await getLicenseStatus();return s.valid?null:Response.json({error:s.reason??"يجب تفعيل ترخيص الجهاز",code:s.code??"LICENSE_REQUIRED"},{status:402})}
 export async function installLicense(content:string|Uint8Array,currentDeviceId?:string,keys?:Record<string,JsonWebKey>,clockInput:LicenseClock|(()=>number)=systemLicenseClock){
   const device=currentDeviceId??await getDeviceId(),doc=await verifyLicenseFile(content,device,keys);
   return persistLicense(content,device,doc,normalizeClock(clockInput));

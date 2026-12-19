@@ -47,8 +47,15 @@ test("remote enrollment requires a configured secure origin and explicit authori
     process.env.ALKARNA_V7_ORIGIN=origin;assert.equal(serviceConfig(),null);
   }
   let status=202,response={status:"pending"},lastBody;
+  const localOrigin="http://127.0.0.1:48120";
+  let redemption;
   globalThis.fetch=async (url,options)=>{
-    assert.equal(url,binding.origin+"/v7/device/login");
+    if(url===localOrigin+"/v7/pos/start"){
+      redemption=JSON.parse(options.body);
+      assert.equal(options.redirect,"error");
+      return Response.json({ok:true},{headers:{"set-cookie":"ct7_pos=synthetic-cookie-never-returned; HttpOnly"}});
+    }
+    assert.equal(url,(response.mode==="cloud"?localOrigin:binding.origin)+"/v7/device/login");
     assert.equal(options.redirect,"error");
     const body=JSON.parse(options.body);
     lastBody=body;
@@ -73,9 +80,14 @@ test("remote enrollment requires a configured secure origin and explicit authori
   status=202;
   assert.equal((await enroll(cfg,creds,false)).status,202);
   status=403;assert.equal((await enroll(cfg,creds,true)).status,403);
-  status=200;response={status:"approved",mode:"cloud",ticket:"single-use"};
-  const cloud=await (await enroll(cfg,creds,false)).json();
-  assert.deepEqual(cloud,{status:"cloud",url:binding.origin+"/v7/pos#ticket=single-use"});
+  status=200;response={status:"approved",mode:"cloud",shopId:"cloud-shop",shopName:"Synthetic",ticket:"single-use"};
+  const started=await enroll({...cfg,origin:localOrigin},creds,false);
+  const cloud=await started.json();
+  assert.deepEqual(redemption,{ticket:"single-use",desktop:1,edition:"perfume"});
+  assert.match(started.headers.get("set-cookie"),/^conta_session=cloud\.[a-zA-Z0-9_-]+; Path=\/; HttpOnly; SameSite=Strict$/);
+  assert.doesNotMatch(started.headers.get("set-cookie"),/synthetic-cookie|single-use/);
+  assert.deepEqual(cloud,{status:"cloud"});
+  assert.doesNotMatch(JSON.stringify(cloud),/ticket|url|single-use/);
   response={status:"approved",mode:"mirror",shopName:"Synthetic",shopId:"s"};
   assert.equal((await enroll(cfg,creds,false)).status,403);
   const db=fixture(t);

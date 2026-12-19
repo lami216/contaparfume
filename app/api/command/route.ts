@@ -1,3 +1,5 @@
+import { isCloudRequest, cloudScope } from "../../../lib/cloud-runtime.ts";
+import { cloudRoute } from "../../../lib/cloud-gateway.ts";
 import { CommandAdmissionError, withCommandAdmission, type CommandAdmissionContext } from "../../../lib/command-admission.ts";
 import { requireValidLicense } from "../../../lib/license.ts";
 import type { SqliteSession as ClientSession, SqliteDatabase as Db } from "../../../lib/sqlite.ts";
@@ -116,6 +118,8 @@ export async function execute(db: Db, session: ClientSession, body: Input, revie
 }
 
 export async function POST(request: Request) {
+  if(isCloudRequest(request))return cloudRoute(request,POST);
+
   try { return await withCommandAdmission(request, admission => executeAdmittedPost(request, admission)); }
   catch (error) {
     log("error", "api.command.admission.failed", { error });
@@ -133,7 +137,7 @@ async function executeAdmittedPost(request: Request, admission: CommandAdmission
     type = text(body.type);
     if (type === "day-cutoff.update") {
       const manager = await getPrincipalFromRequest(request);
-      if (!manager || manager.principalType === "user") return Response.json({error:"ليس لديك صلاحية تنفيذ هذه العملية"}, {status:manager ? 403 : 401});
+      if (!manager || (manager.principalType === "user" && !cloudScope())) return Response.json({error:"ليس لديك صلاحية تنفيذ هذه العملية"}, {status:manager ? 403 : 401});
     }
     const map: Record<string, Capability> = {
       "day-cutoff.update":"settings.view",

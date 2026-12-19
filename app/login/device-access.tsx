@@ -1,10 +1,11 @@
 "use client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/provider";
 import { translateApiError } from "../i18n/api-errors";
+import styles from "./store-access.module.css";
 import { isDeviceInfo, request, type DeviceInfo, type Reply } from "./device-request";
 
-export function useAccess(enabled:boolean){
+export function useAccess(enabled:boolean,loginScreen=false){
   const [info,setInfo]=useState<DeviceInfo>();
   const [failed,setFailed]=useState(false),[attempt,setAttempt]=useState(0);
   useEffect(()=>{
@@ -14,6 +15,7 @@ export function useAccess(enabled:boolean){
     async function check(retry=true){
       const response=await request("info",{},controller.signal);
       if(controller.signal.aborted)return;
+      if(loginScreen&&response.status==="already_cloud"){enterShop("/");return}
       if(isDeviceInfo(response)){
         setInfo(response);setFailed(false);
       }else{
@@ -24,7 +26,7 @@ export function useAccess(enabled:boolean){
     }
     void check();
     return ()=>{controller.abort();window.clearTimeout(timer)};
-  },[enabled,attempt]);
+  },[enabled,attempt,loginScreen]);
   return {info,failed,retry:()=>{setFailed(false);setAttempt(n=>n+1)}};
 }
 function useLabels(){
@@ -45,6 +47,8 @@ export function ShopPasswordHelp(){
 }
 function failure(t:ReturnType<typeof useLabels>,code:string){
   switch(code){
+    case "desktop_required":return t("تحقق من نوع المتجر وإصدار البرنامج. هذا المتجر يتطلب نسخة ويندوز متوافقة.","Vérifiez le type de magasin et la version du logiciel. Une version Windows compatible est requise.");
+    case "expired":return t("توقف انتظار الاعتماد. سجّل الدخول مجددًا عند الموافقة.","Délai d’attente dépassé. Reconnectez-vous après approbation.");
     case "timeout":return t("تأخر الرد. تحقّق من الاتصال وحاول مجددًا.","Le délai de réponse est dépassé. Vérifiez la connexion et réessayez.");
     case "denied":return t("لم تتم الموافقة على هذا الجهاز.","Cet appareil n’est pas autorisé.");
     case "credentials":return t("تحقق من اسم المستخدم وكلمة المرور.","Vérifiez vos identifiants.");
@@ -56,43 +60,111 @@ function failure(t:ReturnType<typeof useLabels>,code:string){
     default:return t("تعذّر الاتصال بالخدمة. حاول مجددًا.","Service indisponible. Réessayez.");
   }
 }
-export function useRemoteLogin(){
+type Source="fresh"|"existing";
+function LinkChoice({reply,info,busy,confirm,cancel}:{
+  reply:Reply;info?:DeviceInfo;busy:boolean;confirm:(source:Source,owner:boolean)=>void;cancel:()=>void;
+}){
+  const t=useLabels();
+  const [chosen,setChosen]=useState<Source>();
+  const [allowOwnerLogin,setAllowOwnerLogin]=useState(false);
+  const linked=reply.linked===true;
+  const source=linked?"existing":chosen;
+  const canCreate=!(reply.hasFreshShop??info?.hasFreshShop)&&!(reply.isFresh??info?.isFresh);
+  const ownerChoice=linked||(source==="existing"&&(reply.hasUsers??info?.hasUsers)===true);
+  return <div className={styles.decision}>
+    <div><strong>{linked?t("الدخول بحساب المتجر","Connexion au magasin"):t("متابعة المدير","Suivi par le responsable")}</strong>
+      <p><bdi>{reply.shopName}</bdi> · <bdi>{reply.shopId}</bdi></p>
+    </div>
+    {!linked&&<fieldset disabled={busy} className={styles.sources}>
+      <legend>{t("أي سجل تريد ربطه؟","Quel historique associer ?")}</legend>
+      {canCreate&&<label className={styles.option}>
+        <input type="radio" name="source" value="fresh" checked={source==="fresh"} onChange={()=>{setChosen("fresh");setAllowOwnerLogin(false)}}/>
+        <span><strong>{t("متجر جديد من الصفر","Nouveau magasin vide")}</strong>
+          <small>{t("يبدأ المدير بمتابعة الحركات الجديدة فقط. تبقى بياناتك الحالية على هذا الجهاز.","Seules les nouvelles opérations seront partagées. Vos données actuelles restent sur cet appareil.")}</small></span>
+      </label>}
+      <label className={styles.option}>
+        <input type="radio" name="source" value="existing" checked={source==="existing"} onChange={()=>setChosen("existing")}/>
+        <span><strong>{t("المتجر الحالي","Magasin actuel")}</strong>
+          <small>{t("يُرسل سجل هذا المتجر وحركاته القادمة إلى المدير للقراءة فقط.","Son historique et ses prochaines opérations seront transmis au responsable en lecture seule.")}</small></span>
+      </label>
+      {!canCreate&&<small>{info?.isFresh?t("أنت في المتجر المنفصل حاليًا.","Vous utilisez le magasin séparé."):t("لديك متجر منفصل. يمكنك فتحه من إعدادات الربط.","Un magasin séparé existe déjà. Ouvrez-le depuis les réglages de liaison.")}</small>}
+    </fieldset>}
+    {ownerChoice&&<label className={styles.option}>
+      <input type="checkbox" name="allowOwnerLogin" disabled={busy} checked={allowOwnerLogin} onChange={e=>setAllowOwnerLogin(e.target.checked)}/>
+      <span><strong>{t("السماح بالدخول بصلاحيات حسابي المحلي","Utiliser les droits de mon compte local")}</strong>
+        <small>{t("كل من لديه بيانات حساب المتجر يستطيع الدخول على هذا الجهاز بنفس صلاحيات حسابي المحلي.","Sur cet appareil, toute personne disposant des identifiants du magasin aura les mêmes droits que mon compte local.")}</small></span>
+    </label>}
+    <div className="login-actions">
+      <button type="button" className="primary" disabled={busy||!source||(linked&&!allowOwnerLogin)} onClick={()=>{if(source)confirm(source,ownerChoice&&allowOwnerLogin)}}>{busy?t("جارٍ الحفظ…","Enregistrement…"):linked?t("تفعيل الدخول","Activer"):t("تأكيد الربط","Confirmer")}</button>
+      <button type="button" className="soft" disabled={busy} onClick={cancel}>{t("إلغاء","Annuler")}</button>
+    </div>
+  </div>;
+}
+function enterShop(path:"/"|"/login"){
+  // Settings can switch shops without passing through the login page first.
+  // The previous shop’s draft must never appear in the destination.
+  for(const key of Object.keys(sessionStorage))if(key.startsWith("conta:"))sessionStorage.removeItem(key);
+  window.location.replace(path);
+}
+export function useRemoteLogin(info?:DeviceInfo){
   const t=useLabels();
   const [reply,setReply]=useState<Reply>({}),[confirming,setConfirming]=useState(false);
-  const pending=useRef(false);
-  async function login(username:string,password:string){
-    if(pending.current)return;
-    pending.current=true;
-    setReply({});
-    try{
-      const r=await request("login",{username,password});
-      if(r.status==="cloud"&&r.url&&r.url.startsWith("https://")){
-        window.open(r.url,"_blank","noopener,noreferrer");
-        setReply({status:"cloud"});
-      }else setReply(r);
-    }catch{setReply({error:"unavailable"})}
-    finally{pending.current=false}
+  const current=useRef<AbortController|null>(null);
+  const timer=useRef<number|undefined>(undefined);
+  function stop(){
+    current.current?.abort();
+    current.current=null;
+    window.clearTimeout(timer.current);
   }
-  async function confirm(){
-    if(!reply.token||pending.current)return;
-    pending.current=true;
-    setConfirming(true);
-    const result=await request("confirm",{token:reply.token});
-    pending.current=false;
-    setConfirming(false);
-    if(result.status==="mirror"){window.location.replace("/");return}
+  useEffect(()=>()=>stop(),[]);
+  function clear(){stop();setReply({});setConfirming(false)}
+  function finish(result:Reply){
+    current.current=null;
+    if(result.status==="cloud"||result.status==="mirror"){enterShop("/");return}
     setReply(result);
   }
-  const clear=()=>setReply({});
-  const message=reply.status==="confirm"?<div className="license-section">
-    <h3>{reply.shopName}</h3><bdi>{reply.shopId}</bdi>
-    <p>{t("عند التأكيد سيُرسل سجل المتجر المحلي والحركات الجديدة إلى حساب المدير للعرض فقط. تحقق من اسم المتجر ورقمه قبل الربط.","Après confirmation, l’historique et les nouvelles opérations seront transmis au responsable en lecture seule. Vérifiez le magasin et son identifiant.")}</p>
-    <div className="login-actions"><button type="button" className="primary" disabled={confirming} onClick={()=>void confirm()}>{t("تأكيد الربط","Confirmer")}</button>
-    <button type="button" className="soft" disabled={confirming} onClick={clear}>{t("إلغاء","Annuler")}</button></div>
-  </div>:reply.status==="pending"?<p role="status">{t("طلب اعتماد الجهاز قيد الانتظار. أعد الدخول بعد الموافقة.","Demande envoyée. Reconnectez-vous après approbation.")} <bdi>{reply.deviceId}</bdi></p>:
-  reply.status==="cloud"?<p role="status">{t("تم تسجيل الدخول. يفتح المتجر في نافذة مستقلة.","Connexion réussie. Le magasin s’ouvre dans une autre fenêtre.")}</p>:
-  reply.error?<p role="alert" className="login-error">{failure(t,reply.error)}</p>:null;
-  return {login,message,clear,confirming:reply.status==="confirm"};
+  async function login(username:string,password:string){
+    if(current.current)return;
+    const controller=new AbortController();
+    current.current=controller;
+    const deadline=Date.now()+10*60_000;
+    setReply({});
+    // A password is held only for this pending attempt. Never retry a failed,
+    // timed-out or rejected login. Never store it on the device.
+    async function check(){
+      if(controller.signal.aborted)return;
+      if(Date.now()>=deadline){finish({error:"expired"});return}
+      const result=await request("login",{username,password},controller.signal);
+      if(controller.signal.aborted)return;
+      if(result.status==="pending"){
+        setReply(result);
+        timer.current=window.setTimeout(()=>void check(),10_000);
+        return;
+      }
+      finish(result);
+    }
+    await check();
+  }
+  async function confirm(source:Source,allowOwnerLogin:boolean){
+    if(!reply.token||current.current)return;
+    const controller=new AbortController();
+    current.current=controller;
+    setConfirming(true);
+    const result=await request("confirm",{token:reply.token,source,allowOwnerLogin},controller.signal);
+    if(controller.signal.aborted)return;
+    setConfirming(false);
+    finish(result);
+  }
+  const message=reply.status==="confirm"?<LinkChoice reply={reply} info={info} busy={confirming} confirm={confirm} cancel={clear}/>:
+  reply.status==="pending"?<div className={styles.decision}>
+    <div role="status">
+      <strong>{t("طلب اعتماد الجهاز قيد الانتظار","Approbation de l’appareil en attente")}</strong>
+      <p>{t("سيُفتح المتجر تلقائيًا بعد الموافقة. اترك هذه الشاشة مفتوحة.","Le magasin s’ouvrira après approbation. Gardez cet écran ouvert.")}</p>
+      {reply.deviceId&&<bdi>{reply.deviceId}</bdi>}
+    </div>
+    <button type="button" className="soft" onClick={clear}>{t("إيقاف الانتظار","Arrêter l’attente")}</button>
+  </div>:reply.error?<p role="alert" className="login-error">{failure(t,reply.error)}</p>:null;
+  return {login,message,clear,confirming:reply.status==="confirm"||reply.status==="pending"};
 }
 export function ActivationText({disabled,install}:{disabled:boolean;install:(file:File)=>Promise<void>}){
   const t=useLabels();
@@ -162,30 +234,52 @@ export function MirrorSync(){
   return null;
 }
 export function ManagerConnection(){
-  const {info,failed,retry}=useAccess(windowAvailable()),remote=useRemoteLogin(),t=useLabels();
+  const {info,failed,retry}=useAccess(windowAvailable()),remote=useRemoteLogin(info),t=useLabels();
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
   if(failed)return <button type="button" className="soft" onClick={retry}>{t("إعادة تحميل إعدادات الربط","Recharger les paramètres de connexion")}</button>;
-  if(!info?.manager||(!info.online&&!info.shopName))return null;
-  let panel:ReactNode;
-  if(info.shopName)panel=<><p>{info.shopName} · {t("حركات بانتظار الإرسال","Opérations en attente")} {info.pending}</p>
-    <button type="button" className="soft" disabled={busy} onClick={async()=>{
-      if(!window.confirm(t("سيُوقَف إرسال الحركات الجديدة. هل تريد فصل الربط؟","Dissocier ce magasin et arrêter l’envoi ?")))return;
-      setBusy(true);const result=await request("unlink");setBusy(false);
-      if(result.error)setError(failure(t,result.error));else window.location.reload();
-    }}>{t("فصل الربط","Dissocier")}</button>{error&&<p role="alert">{error}</p>}</>;
-  else panel=<form style={{display:"grid",gap:8}} onSubmit={async e=>{
-    e.preventDefault();if(busy||remote.confirming)return;
-    const form=e.currentTarget,body=new FormData(form);
-    if(!body.get("username")||!body.get("password"))return;
-    const secret=form.elements.namedItem("password");
-    if(secret instanceof HTMLInputElement)secret.value="";
-    setBusy(true);await remote.login(String(body.get("username")||""),String(body.get("password")||""));setBusy(false);
-  }}>{!remote.confirming&&<>
-    <label>{t("اسم حساب المتجر","Compte du magasin")}<input required name="username" disabled={busy} autoComplete="off"/></label>
-    <label>{t("كلمة المرور","Mot de passe")}<input required type="password" name="password" disabled={busy} autoComplete="off"/></label>
-    <button className="primary" disabled={busy}>{busy?t("جارٍ التحقق…","Vérification…"):t("طلب اعتماد الجهاز","Demander l’approbation")}</button>
-    <ShopPasswordHelp/>
-  </>}{remote.message}</form>;
-  return <details className="license-section"><summary style={{cursor:"pointer"}}>{t("ربط المتجر بحساب المدير","Associer le magasin au responsable")}</summary>{panel}</details>;
+  if(!info?.manager||(!info.online&&!info.shopName&&!info.hasFreshShop&&!info.isFresh))return null;
+  const linked=!!info.shopName;
+  const enable=linked&&info.hasUsers&&!info.ownerLogin;
+  async function change(action:"unlink"|"original"|"resume"){
+    if(busy||remote.confirming)return;
+    const message=action==="unlink"?
+      t("سيُوقَف إرسال الحركات الجديدة. هل تريد فصل الربط؟","Dissocier ce magasin et arrêter l’envoi ?"):
+      t("سيُغلق المتجر الحالي مع حفظ بياناته على الجهاز. هل تريد تبديل المتجر؟","Fermer ce magasin et en ouvrir un autre ? Les données resteront sur cet appareil.");
+    if(!window.confirm(message))return;
+    setBusy(true);setError("");
+    const result=await request(action);
+    if(result.error){setError(failure(t,result.error));setBusy(false);return}
+    if(action==="unlink")window.location.reload();
+    else enterShop("/login");
+  }
+  return <details className="license-section">
+    <summary style={{cursor:"pointer"}}>{t("ربط المتجر بحساب المدير","Associer le magasin au responsable")}</summary>
+    {linked&&!remote.confirming&&<>
+      <p><bdi>{info.shopName}</bdi> · {t("حركات بانتظار الإرسال","Opérations en attente")} {info.pending}</p>
+      <button type="button" className="soft" disabled={busy} onClick={()=>void change("unlink")}>{t("فصل الربط","Dissocier")}</button>
+    </>}
+    {!remote.confirming&&(info.isFresh||info.hasFreshShop)&&<div className={styles.profile}>
+      <small>{info.isFresh?t("هذا هو المتجر المنفصل.","Ce magasin est séparé."):t("يوجد متجر منفصل على هذا الجهاز.","Un autre magasin existe sur cet appareil.")} {linked&&t("افصل الربط قبل التبديل.","Dissociez le magasin avant de changer.")}</small>
+      {!linked&&<button type="button" className="soft" disabled={busy} onClick={()=>void change(info.isFresh?"original":"resume")}>
+        {info.isFresh?t("العودة إلى المتجر الأصلي","Revenir au magasin d’origine"):t("فتح المتجر المنفصل","Ouvrir le magasin séparé")}
+      </button>}
+    </div>}
+    {error&&<p role="alert" className="login-error">{error}</p>}
+    {info.online&&(!linked||enable)&&<form style={{display:"grid",gap:8,marginTop:10}} onSubmit={async e=>{
+      e.preventDefault();if(busy||remote.confirming)return;
+      const form=e.currentTarget,body=new FormData(form);
+      if(!body.get("username")||!body.get("password"))return;
+      const secret=form.elements.namedItem("password");
+      if(secret instanceof HTMLInputElement)secret.value="";
+      setBusy(true);setError("");
+      await remote.login(String(body.get("username")||""),String(body.get("password")||""));
+      setBusy(false);
+    }}>{!remote.confirming&&<>
+      <label>{t("اسم حساب المتجر","Compte du magasin")}<input required name="username" disabled={busy} autoComplete="off"/></label>
+      <label>{t("كلمة المرور","Mot de passe")}<input required type="password" name="password" disabled={busy} autoComplete="off"/></label>
+      <ShopPasswordHelp/>
+      <button className="primary" disabled={busy}>{busy?t("جارٍ التحقق…","Vérification…"):enable?t("تفعيل الدخول بحساب المتجر","Activer la connexion au magasin"):t("طلب اعتماد الجهاز","Demander l’approbation")}</button>
+    </>}{remote.message}</form>}
+  </details>;
 }
 function windowAvailable(){return typeof window!=="undefined"&&window.location.protocol!=="file:"}

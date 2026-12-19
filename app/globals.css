@@ -3266,3 +3266,9 @@ html[dir="rtl"] .name-cell:has(> .product-name-hover) {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.account-session .shop-connection{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;line-height:1.45}
+.shop-connection::before{content:"";width:7px;height:7px;border-radius:50%;background:#cbd5e1;flex-shrink:0}
+.shop-connection.connected::before{background:#35d399}
+.shop-connection.stale::before{background:#fbbf24}
+.shop-connection.offline::before{background:#fb7185}

@@ -2,6 +2,13 @@ export type DeviceInfo={
   online:boolean;
   setup:boolean;
   manager:boolean;
+  preferred?:"local"|"cloud"|"mirror";
+  username?:string;
+  hasUsers?:boolean;
+  hasLicense?:boolean;
+  ownerLogin?:boolean;
+  isFresh?:boolean;
+  hasFreshShop?:boolean;
   shopName?:string;
   pending?:number;
 };
@@ -10,20 +17,23 @@ export type Reply={
   status?:string;
   error?:string;
   token?:string;
-  url?:string;
+  linked?:boolean;
   shopId?:string;
   deviceId?:string;
   disconnected?:boolean;
 }&Partial<DeviceInfo>;
 
-// Leave time for the desktop server’s 12-second remote call to finish.
-const deadline={info:6000,login:15000,confirm:15000,unlink:15000,sync:15000};
+// Login can take both a 12-second device check and a 15-second session exchange.
+const deadline={info:6000,login:32000,confirm:55000,original:15000,resume:15000,unlink:15000,sync:15000};
 
 export function isDeviceInfo(reply:Reply):reply is DeviceInfo {
-  return !reply.error&&typeof reply.online==="boolean"&&typeof reply.setup==="boolean"&&typeof reply.manager==="boolean";
+  return !reply.error&&typeof reply.online==="boolean"&&typeof reply.setup==="boolean"&&typeof reply.manager==="boolean"&&
+    (reply.username===undefined||typeof reply.username==="string")&&
+    (reply.preferred===undefined||reply.preferred==="local"||reply.preferred==="mirror"||reply.preferred==="cloud")&&
+    [reply.hasUsers,reply.hasLicense,reply.ownerLogin,reply.isFresh,reply.hasFreshShop].every(v=>v===undefined||typeof v==="boolean");
 }
 
-export async function request(action:keyof typeof deadline,options:Record<string,string>={},cancel?:AbortSignal):Promise<Reply>{
+export async function request(action:keyof typeof deadline,options:Record<string,string|boolean>={},cancel?:AbortSignal):Promise<Reply>{
   const controller=new AbortController();
   const abort=()=>controller.abort();
   if(cancel?.aborted)return {error:"unavailable"};
@@ -40,8 +50,15 @@ export async function request(action:keyof typeof deadline,options:Record<string
       return {error:typeof result.error==="string"?result.error:"unavailable"};
     }
     if(action==="info")return isDeviceInfo(result)?result:{error:"unavailable"};
-    if(action==="login"&&!(result.status==="pending"||result.status==="confirm"&&result.token||
-      result.status==="cloud"&&result.url?.startsWith("https://")))return {error:"unavailable"};
+    // The desktop session is now set by the local server. Never follow a ticket or URL.
+    if(action==="login"||action==="confirm"){
+      if("url" in result||"ticket" in result)return {error:"unavailable"};
+      if(result.status==="mirror"||result.status==="cloud")return {status:result.status};
+      if(action==="login"&&(result.status==="pending"||
+        (result.status==="confirm"&&typeof result.token==="string"&&result.token&&typeof result.shopId==="string"&&result.shopId)))return result;
+      return {error:"unavailable"};
+    }
+    if((action==="original"||action==="resume")&&result.status!=="switched")return {error:"unavailable"};
     return result;
   }catch{
     return {error:controller.signal.aborted?"timeout":"unavailable"};

@@ -1,3 +1,4 @@
+import { isCloudRequest, localOnly } from "../../../../../lib/cloud-runtime.ts";
 import { requireValidLicense } from "../../../../../lib/license.ts";
 import { CAPABILITIES, hashPassword, normalizeUsername, requireCapability, sessionFromRequest, validSameOrigin } from "../../../../../lib/auth.ts";
 import { expandPermissionDependencies } from "../../../../../lib/permission-dependencies.ts";
@@ -11,6 +12,8 @@ const currentUser=(request:Request,id:string)=>{const session=sessionFromRequest
 async function targetId(context:{params:Promise<{id:string}>}){return decodeURIComponent((await context.params).id)}
 
 export async function PUT(request:Request,context:{params:Promise<{id:string}>}){
+  if(isCloudRequest(request))return localOnly();
+
  const licenseDenied=await requireValidLicense();if(licenseDenied)return licenseDenied;
  const denied=await requireCapability(request,"settings.users.manage");if(denied)return denied;
  if(!validSameOrigin(request))return Response.json({error:"طلب غير صالح"},{status:403});
@@ -35,6 +38,8 @@ export async function PUT(request:Request,context:{params:Promise<{id:string}>})
 export const PATCH=PUT;
 
 export async function DELETE(request:Request,context:{params:Promise<{id:string}>}){
+  if(isCloudRequest(request))return localOnly();
+
  const licenseDenied=await requireValidLicense();if(licenseDenied)return licenseDenied;
  const denied=await requireCapability(request,"settings.users.manage");if(denied)return denied;
  if(!validSameOrigin(request))return Response.json({error:"طلب غير صالح"},{status:403});

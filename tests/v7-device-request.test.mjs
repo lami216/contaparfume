@@ -32,7 +32,7 @@ test("the desktop releases a slow request without replaying credentials and acce
   });
   const login=()=>request("login",{username:"00220077",password:"0"});
   const stalled=login();
-  t.mock.timers.tick(16000);
+  t.mock.timers.tick(33000);
   assert.deepEqual(await stalled,{error:"timeout"});
   t.mock.timers.tick(60000);
   assert.equal(attempts,1);
@@ -42,10 +42,10 @@ test("the desktop releases a slow request without replaying credentials and acce
 
 test("cancelled metadata, incomplete responses, a busy sync and rate limits remain distinct",async t=>{
   const replies=[
-    Response.json({status:"cloud"}),
+    Response.json({status:"cloud",url:"https://example.invalid/v7/pos#ticket=test"}),
     Response.json({error:"limited"},{status:429}),
     Response.json({busy:true},{status:202}),
-    Response.json({status:"cloud",url:"https://example.invalid/v7/pos#ticket=test"})
+    Response.json({status:"cloud"})
   ];
   const stop=new AbortController();
   stop.abort();
@@ -55,4 +55,29 @@ test("cancelled metadata, incomplete responses, a busy sync and rate limits rema
   assert.equal((await request("login")).error,"limited");
   assert.equal((await request("sync")).busy,true);
   assert.equal((await request("login")).status,"cloud");
+});
+
+test("linked sessions use the current window, reject stale tickets, and require an explicit source",async t=>{
+  const queue=[
+    Response.json({status:"mirror"}),
+    Response.json({status:"cloud",ticket:"legacy"}),
+    Response.json({status:"confirm",shopId:"store"}),
+    Response.json({status:"confirm",shopId:"store",token:"single-use"}),
+    Response.json({status:"mirror"}),
+    Response.json({status:"switched"})
+  ];
+  let body;
+  t.mock.method(globalThis,"fetch",async (_,options)=>{body=JSON.parse(options.body);return queue.shift()});
+  assert.equal((await request("login")).status,"mirror");
+  assert.equal((await request("login")).error,"unavailable");
+  assert.equal((await request("login")).error,"unavailable");
+  const login=await request("login");
+  assert.equal(login.status,"confirm");
+  const linked=await request("confirm",{source:"fresh",allowOwnerLogin:false,token:login.token});
+  assert.equal(linked.status,"mirror");
+  assert.deepEqual(body,{action:"confirm",source:"fresh",allowOwnerLogin:false,token:"single-use"});
+  assert.equal((await request("original")).status,"switched");
+  for(const partial of [{username:1},{preferred:"unknown"},{hasUsers:"false"},{ownerLogin:1}]){
+    assert.equal(isDeviceInfo({online:true,manager:false,setup:false,...partial}),false);
+  }
 });

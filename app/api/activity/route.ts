@@ -1,3 +1,5 @@
+import { isCloudRequest } from "../../../lib/cloud-runtime.ts";
+import { cloudRoute } from "../../../lib/cloud-gateway.ts";
 import { requireValidLicense } from "../../../lib/license.ts";
 import { getPrincipalFromRequest, hasCapability } from "../../../lib/auth.ts";
 import { getDatabase } from "../../../lib/sqlite.ts";
@@ -27,6 +29,8 @@ function matchesSearch(row: ActivityRow, search: string) {
 }
 
 export async function GET(request: Request) {
+  if(isCloudRequest(request))return cloudRoute(request,GET);
+
   const licenseDenied=await requireValidLicense();if(licenseDenied)return licenseDenied;
   const principal=await getPrincipalFromRequest(request);if(!principal)return Response.json({error:"غير مصرح"},{status:401});
   const url=new URL(request.url), exporting=url.searchParams.get("export")==="1";

@@ -2,81 +2,123 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
-import { setImmediate as tick } from "node:timers/promises";
 
+const require = createRequire(import.meta.url);
+const { createCloseFlow } = require("../desktop/close-flow.cjs");
+const { localBackupContext, registerNativeBackupHandler } = require("../desktop/native-backup.cjs");
 const source = readFileSync(new URL("../desktop/main.cjs", import.meta.url), "utf8");
-const handler = source.match(/function approvedPOS\(target\)\{[\s\S]*?\n\}/)[0];
-const origin = "https://store.example.invalid";
-const target = origin + "/v7/pos#ticket=single_use";
+const origin = "http://127.0.0.1:12453";
+const ticket = "https://store.example.invalid/v7/pos#ticket=single_use";
 
-// Only the Electron window-opening function runs, with no OS or network access.
-function open(locale = "ar") {
-  const alerts = [], calls = [];
-  const { promise, resolve, reject } = Promise.withResolvers();
-  const windows = [];
-  let alarm;
-  class FakeWindow extends EventEmitter {
-    webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {} });
-    constructor(config) { super(); this.visible = config.show; windows.push(this); }
-    loadURL(url) { calls.push(url); return promise; }
-    show() { this.visible = true; }
-    isDestroyed() { return !!this.closed; }
-    destroy() { this.closed = true; this.emit("closed"); }
-  }
-  const launch = runInNewContext(handler + "\napprovedPOS", {
-    URL, process: { env: { ALKARNA_V7_ORIGIN: origin } }, crypto: { randomUUID: () => "mock" },
-    BrowserWindow: FakeWindow, window: { isDestroyed: () => false }, quitting: false,
-    session: { fromPartition: () => ({ setPermissionRequestHandler() {} }) },
-    dialog: { showMessageBox: async (_, opts) => { alerts.push(opts.message); } },
-    currentLocale: async () => locale, PRODUCT_NAME: "Trial",
-    setTimeout(fn, ms) { assert.equal(ms, 15000); alarm = fn; return 1; },
-    clearTimeout() { alarm = undefined; },
+function desktop() {
+  const local = [], external = [], requests = [];
+  const contents = Object.assign(new EventEmitter(), {
+    account: "cloud.example",
+    mainFrame: { url: origin + "/" },
+    async loadURL(url) { local.push(url); },
+    setWindowOpenHandler(fn) { this.open = url => fn({url}).action; },
+    session: { cookies: { get: async () => contents.account ?
+      [{ name: "conta_session", value: contents.account, httpOnly: true }] : [] } },
   });
-  assert.equal(launch(target), true);
-  assert.equal(windows[0].visible, false);
-  return { resolve, reject, pos: windows[0], alerts, calls, timeout: () => alarm?.() };
+  const owner = { webContents: contents, isDestroyed: () => false };
+  const code = source.match(/function bindAppNavigation\(contents, origin\)\{[\s\S]*?async function fetchBackup\(context,signal\)\{[\s\S]*?\n\}/)[0];
+  const api = runInNewContext(code + "\n({bindAppNavigation, exitBackupContext, fetchBackup})", {
+    URL, window: owner, serverUrl: origin, localBackupContext, desktopToken: "desktop-test",
+    shell: { openExternal: async url => external.push(url) },
+    fetch: async (url, init) => { requests.push([url, init]); return { ok: true }; },
+  });
+  api.bindAppNavigation(contents, origin);
+  return { local, external, requests, owner, contents, ...api };
 }
 
-test("first navigation timeout closes only the pending window and never replays a ticket", async () => {
-  const h = open();
-  h.timeout();
-  h.resolve();
-  await tick();
-  assert.ok(h.pos.isDestroyed());
-  assert.equal(h.pos.visible, false);
-  assert.deepEqual(h.calls, [target]);
-  assert.equal(h.alerts.length, 1);
-  assert.match(h.alerts[0], /تحقّق من اتصال الإنترنت/);
-  assert.doesNotMatch(h.alerts[0], /ticket|single_use/);
+test("the sole sandboxed app window handles local links and never opens a ticket", () => {
+  assert.equal((source.match(/new BrowserWindow\(/g) ?? []).length, 1);
+  assert.doesNotMatch(source, /approvedPOS|session\.fromPartition|#ticket=/);
+  assert.match(source, /nodeIntegration:false,contextIsolation:true,sandbox:true/);
+  const { contents, local, external } = desktop();
+  for (const url of [ticket, origin + "/v7/pos#ticket=other", origin + "/#ticket=other",
+    "javascript:alert(1)", "file:///test", "https://payzone.store/#ticket=other"]) {
+    assert.equal(contents.open(url), "deny");
+    for (const name of ["will-navigate", "will-redirect"]) {
+      let denied = false;
+      contents.emit(name, { preventDefault() { denied = true; } }, url);
+      assert.equal(denied, true);
+    }
+  }
+  assert.deepEqual(local, []);
+  assert.deepEqual(external, []);
+  assert.equal(contents.open(origin + "/login"), "deny");
+  assert.deepEqual(local, [origin + "/login"]);
+  assert.equal(contents.open("https://payzone.store"), "deny");
+  assert.deepEqual(external, ["https://payzone.store/"]);
 });
 
-test("HTTP and network failures report once in the selected language", async () => {
-  for (const http of [false, true]) {
-    const h = open("fr");
-    if (http) h.pos.webContents.emit("did-navigate", {}, target, 503);
-    h.reject(new Error("connection failed"));
-    await tick();
-    h.timeout();
-    assert.ok(h.pos.isDestroyed());
-    assert.equal(h.alerts.length, 1);
-    assert.match(h.alerts[0], /Vérifiez la connexion/);
+function closeHarness(app, onPrompt = () => {}) {
+  const actions = [];
+  const flow = createCloseFlow({
+    dialog: { showMessageBox: async (_, opts) => {
+      actions.push(opts.type);
+      if (opts.type === "question") onPrompt();
+      return { response: 0 };
+    } },
+    window: () => app.owner, getBackupContext: app.exitBackupContext,
+    saveBackup: app.fetchBackup, approveQuit: async () => actions.push("quit"),
+    onFailure: async () => actions.push("failure"),
+  });
+  return { flow, actions };
+}
+
+test("cloud exit and signed-out login never offer or request a local backup", async () => {
+  for (const loggedOut of [false, true]) {
+    const app = desktop();
+    if (loggedOut) { app.contents.mainFrame.url = origin + "/login"; app.contents.account = ""; }
+    const { flow, actions } = closeHarness(app);
+    assert.equal(await flow.requestClose(), true);
+    assert.equal(await flow.requestClose(), true);
+    assert.deepEqual(actions, ["quit"]);
+    assert.deepEqual(app.requests, []);
   }
 });
 
-test("a loaded checkout stays open and closing a pending one is silent", async () => {
-  const h = open();
-  h.resolve();
-  await tick();
-  h.timeout();
-  h.pos.webContents.emit("did-navigate", {}, target, 502);
-  assert.equal(h.pos.visible, true);
-  assert.equal(h.pos.isDestroyed(), false);
-  assert.deepEqual(h.alerts, []);
-  const closed = open();
-  closed.pos.destroy();
-  closed.reject(new Error("cancelled"));
-  await tick();
-  closed.timeout();
-  assert.deepEqual(closed.alerts, []);
+test("local close preserves direct-mode and signed-in backup, and rejects a session switch", async () => {
+  for (const account of ["", "ordinary.signature"]) {
+    const app = desktop();
+    app.contents.account = account;
+    const { flow, actions } = closeHarness(app);
+    assert.equal(await flow.requestClose(), true);
+    assert.deepEqual(actions, ["question", "quit"]);
+    assert.equal(app.requests[0][0], origin + "/api/desktop/backup");
+    assert.equal(app.requests[0][1].headers["x-alkarna-desktop-token"], "desktop-test");
+    assert.equal(app.requests[0][1].headers.cookie, account ? "conta_session=" + account : "");
+  }
+  const app = desktop();
+  app.contents.account = "ordinary.signature";
+  const { flow, actions } = closeHarness(app, () => { app.contents.account = "cloud.changed"; });
+  assert.equal(await flow.requestClose(), false);
+  assert.deepEqual(actions, ["question", "failure", "error"]);
+  assert.deepEqual(app.requests, []);
+});
+
+test("backup IPC checks the session before opening the picker and before requesting bytes", async () => {
+  const app = desktop();
+  let save, pickers = 0;
+  registerNativeBackupHandler({
+    ipcMain: { handle: (_, listener) => { save = listener; } },
+    getOrigin: () => origin, getWindow: () => app.owner,
+    service: { isActive: () => false, save: fn => {
+      pickers++;
+      app.contents.account = "cloud.changed";
+      return fn();
+    } },
+    fetchResponse: async url => app.requests.push(url),
+  });
+  const event = {sender: app.contents, senderFrame: app.contents.mainFrame};
+  assert.equal((await save(event)).status, 403);
+  assert.equal(pickers, 0);
+  app.contents.account = "ordinary.signature";
+  assert.equal((await save(event)).status, 403);
+  assert.equal(pickers, 1);
+  assert.deepEqual(app.requests, []);
 });

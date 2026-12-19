@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const {app,BrowserWindow,Menu,shell,dialog,session,ipcMain,safeStorage}=require('electron');
-const {createNativeBackupService,registerNativeBackupHandler}=require('./native-backup.cjs');
+const {createNativeBackupService,registerNativeBackupHandler,localBackupContext}=require('./native-backup.cjs');
 const {createIsolatedBackupWriter}=require('./backup-writer.cjs');
 const PRODUCT_NAME='الكرنة للعطور - تجربة 9';
 const APP_ID='mr.alkarna.perfume.desktop.trial9';
@@ -76,48 +76,46 @@ async function installSecret(userData){
   return secret;
  }catch{stamp('Device key unavailable. Local licensing remains available.');return ''}
 }
-function approvedPOS(target){
- if(!process.env.ALKARNA_V7_ORIGIN)return false;
- try{
-  const url=new URL(target);
-  if(url.protocol!=='https:'||url.username||url.password||url.origin!==new URL(process.env.ALKARNA_V7_ORIGIN).origin||
-     url.pathname!=='/v7/pos'||!url.hash.startsWith('#ticket='))return false;
-  const isolated=session.fromPartition('pos-'+crypto.randomUUID(),{cache:false});
-  isolated.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
-  const pos=new BrowserWindow({parent:window,show:false,width:1366,height:840,title:PRODUCT_NAME,webPreferences:{
-   session:isolated,contextIsolation:true,nodeIntegration:false,sandbox:true,devTools:false
-  }});
-  const lock=(event,next)=>{try{if(new URL(next).origin===url.origin)return}catch{}event.preventDefault()};
-  pos.webContents.setWindowOpenHandler(()=>({action:'deny'}));
-  pos.webContents.on('will-navigate',lock);
-  pos.webContents.on('will-redirect',lock);
-  // Bound the first navigation only. Never replay a sign-in ticket or close
-  // an active checkout after a network interruption.
-  let pending=true;
-  const cancel=()=>{pending=false;clearTimeout(timer)};
-  const fail=()=>{
-   if(!pending)return;
-   cancel();
-   if(!pos.isDestroyed())pos.destroy();
-   void currentLocale().then(locale=>{
-    if(quitting||!window||window.isDestroyed())return;
-    return dialog.showMessageBox(window,{type:'warning',title:PRODUCT_NAME,
-     message:locale==='fr'?'Impossible d’ouvrir le magasin. Vérifiez la connexion puis reconnectez-vous.':
-       'تعذّر فتح المتجر. تحقّق من اتصال الإنترنت ثم سجّل الدخول مجددًا.'});
-   }).catch(()=>stamp('Unable to display the connection warning.'));
-  };
-  const timer=setTimeout(fail,15000);
-  pos.once('closed',cancel);
-  pos.webContents.once('did-navigate',(_event,_url,code)=>{if(code>=400)fail()});
+// All accounting views run in this window. Only the published support links
+// may leave the desktop shell, never a store URL or an authentication ticket.
+function bindAppNavigation(contents, origin){
+ const support=new Set(['https://wa.me/22249823328','https://payzone.store/','tel:49823328']);
+ const local=target=>{
   try{
-   void pos.loadURL(target).then(()=>{
-    if(!pending)return;
-    cancel();
-    if(!pos.isDestroyed())pos.show();
-   },fail);
-  }catch{fail()}
-  return true;
- }catch{return true}
+   const url=new URL(target);
+   return url.origin===origin&&url.protocol==='http:'&&!url.username&&!url.password&&
+    !/^\/v7(?:\/|$)/i.test(url.pathname)&&!/[?#&]ticket=/i.test(url.search+url.hash);
+  }catch{return false}
+ };
+ const openSupport=target=>{
+  try{
+   const url=new URL(target);
+   if(support.has(url.href))void shell.openExternal(url.href).catch(()=>stamp('Support link unavailable'));
+  }catch{/* reject malformed links */}
+ };
+ contents.setWindowOpenHandler(({url:target})=>{
+  if(local(target))void contents.loadURL(target).catch(()=>stamp('Local navigation unavailable'));
+  else openSupport(target);
+  return {action:'deny'};
+ });
+ contents.on('will-navigate',(event,target)=>{
+  if(local(target))return;
+  event.preventDefault();
+  openSupport(target);
+ });
+ contents.on('will-redirect',(event,target)=>{if(!local(target))event.preventDefault()});
+ return local;
+}
+
+async function exitBackupContext(){
+ return localBackupContext(window.webContents,serverUrl,'/api/desktop/backup');
+}
+async function fetchBackup(context,signal){
+ const current=await exitBackupContext();
+ if(!current||current.account!==context.account)throw Error('backup-session-changed');
+ return fetch(current.url,{signal,redirect:'error',cache:'no-store',headers:{
+  'x-alkarna-desktop-token':desktopToken,'accept-encoding':'identity',cookie:current.cookie
+ }});
 }
 async function start(){
  registerPrintingHandlers();
@@ -129,11 +127,13 @@ async function start(){
  server=spawn(process.execPath,args,{cwd:root,env:{...process.env,ALKARNA_V7_INSTALL_SECRET:installKey,ALKARNA_V7_TRIAL:app.isPackaged?'1':'0',ELECTRON_RUN_AS_NODE:'1',NODE_ENV:app.isPackaged?'production':'development',ALKARNA_DESKTOP:'1',ALKARNA_DESKTOP_TOKEN:desktopToken,HOSTNAME:'127.0.0.1',PORT:String(port),ALKARNA_USER_DATA:userData,ALKARNA_DATABASE_PATH:join(userData,'data','alkarna-perfume.sqlite'),ALKARNA_LICENSE_STATE_PATH:join(process.env.LOCALAPPDATA||userData,'PayZone','AlKarna-Perfume-Trial9-Licensing','state-v2.json'),ALKARNA_LICENSE_DISABLE_REGISTRY:'1'},stdio:['ignore','pipe','pipe'],windowsHide:true});
  server.stdout.on('data',chunk=>logStream.write(chunk));server.stderr.on('data',chunk=>logStream.write(chunk));server.on('error',error=>stamp(`child error: ${error.stack||error}`));server.on('exit',(code,signal)=>{stamp(`child exit code=${code} signal=${signal}`);if(ready&&!quitting){dialog.showErrorBox(PRODUCT_NAME,`توقف خادم الكرنة بشكل غير متوقع.\nراجع سجل التشغيل:\n${logPath}`);window?.destroy();app.quit()}});
  const url=`http://127.0.0.1:${port}`;serverUrl=url;for(let i=0;i<120;i++){if(server.exitCode!==null)break;try{const response=await fetch(`${url}/api/health`);if(response.status===200){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,250))}if(!ready)return failStartup();stamp('health ready');stamp(`native-save app=${app.getVersion()} electron=${process.versions.electron} chrome=${process.versions.chrome} platform=${process.platform}`);
- window=new BrowserWindow({title:PRODUCT_NAME+' — '+app.getVersion(),width:1500,height:900,minWidth:1100,minHeight:700,icon:join(root,'public','alkarna-logo.png'),webPreferences:{preload:join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true}});const expectedOrigin=new URL(url).origin,isLocal=target=>{try{return new URL(target).origin===expectedOrigin}catch{return false}};
+ window=new BrowserWindow({title:PRODUCT_NAME+' — '+app.getVersion(),width:1500,height:900,minWidth:1100,minHeight:700,icon:join(root,'public','alkarna-logo.png'),webPreferences:{preload:join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true}});
+ const isLocal=bindAppNavigation(window.webContents,new URL(url).origin);
  window.on('page-title-updated',event=>{event.preventDefault();window.setTitle(PRODUCT_NAME+' — '+app.getVersion())});
  window.webContents.on('preload-error',(_event,_preloadPath,error)=>stamp(`preload failed code=${error?.code||'unknown'} message=${error?.message||'unknown'}`));
- Menu.setApplicationMenu(null);window.webContents.setWindowOpenHandler(({url:target})=>{if(isLocal(target))return{action:'allow'};if(!approvedPOS(target))shell.openExternal(target);return{action:'deny'}});window.webContents.on('will-navigate',(event,target)=>{if(!isLocal(target))event.preventDefault()});
- closeFlow=createCloseFlow({dialog,window:()=>window,saveBackup:()=>nativeBackup.save(signal=>fetch(`${serverUrl}/api/desktop/backup`,{signal,redirect:'error',headers:{'x-alkarna-desktop-token':desktopToken,'accept-encoding':'identity'}})),fetchBackup:async()=>{const response=await fetch(`${serverUrl}/api/desktop/backup`,{headers:{'x-alkarna-desktop-token':desktopToken}});if(!response.ok)throw Error(`backup HTTP ${response.status}`);return Buffer.from(await response.arrayBuffer())},writeBackup:writeFile,getLocale:currentLocale,onFailure:async error=>{stamp(`backup failed: ${error.stack||error}`)},approveQuit:async()=>{quitting=true;await stopServer();logStream?.end();app.quit()}});
+ Menu.setApplicationMenu(null);
+ closeFlow=createCloseFlow({dialog,window:()=>window,getBackupContext:exitBackupContext,
+  saveBackup:context=>nativeBackup.save(signal=>fetchBackup(context,signal)),getLocale:currentLocale,onFailure:async error=>{stamp(`backup failed: ${error.stack||error}`)},approveQuit:async()=>{quitting=true;await stopServer();logStream?.end();app.quit()}});
  window.on('close',event=>{if(quitting||closeFlow.isApproved())return;event.preventDefault();void requestDesktopClose().then(closed=>{if(!closed&&window&&!window.isDestroyed()){window.focus();window.webContents.focus()}})});
  await session.defaultSession.cookies.remove(url,'conta_session');
  await window.loadURL(url);

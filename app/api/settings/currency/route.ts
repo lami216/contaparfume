@@ -1,3 +1,5 @@
+import { isCloudRequest } from "../../../../lib/cloud-runtime.ts";
+import { cloudRoute } from "../../../../lib/cloud-gateway.ts";
 import { requireValidLicense } from "../../../../lib/license.ts";
 import { requireCapability, validSameOrigin } from "../../../../lib/auth";
 import { getDatabase } from "../../../../lib/sqlite";
@@ -5,6 +7,8 @@ import { saveCurrencySettings } from "../../../../lib/currency-settings";
 import { activityMutation, requestActivityActor } from "../../../../lib/activity.ts";
 
 export async function PUT(request:Request){
+  if(isCloudRequest(request))return cloudRoute(request,PUT);
+
   const licenseDenied=await requireValidLicense();if(licenseDenied)return licenseDenied;
   const denied=await requireCapability(request,"settings.branding.manage");if(denied)return denied;
   if(!validSameOrigin(request))return Response.json({error:"طلب غير صالح"},{status:403});

@@ -4,7 +4,9 @@ import { recoverHistoricalSaleCosts } from "./sale-cost-recovery.ts";
 import { recoverHistoricalStockData } from "./stock-data-recovery.ts";
 import { activityAuditCursor, systemActivityAfter } from "./activity.ts";
 import { mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
+import { localDatabaseSelection } from "./store-profile.ts";
+import { cloudScope } from "./cloud-runtime.ts";
 
 export type DbDocument = Record<string, any>;
 export type SqliteSession = Record<string, never>;
@@ -201,7 +203,7 @@ export class SqliteDatabase {
   close(){if(this.native.open)this.native.close()}
 }
 
-export function databasePath(){return process.env.ALKARNA_DATABASE_PATH||join(process.env.ALKARNA_USER_DATA||join(process.cwd(),".dev-data"),"data","alkarna.sqlite")}
+export function databasePath(){return localDatabaseSelection().file}
 
 export function repairLegacyPartyIds(db: SqliteDatabase) {
   // Old documents already reference these storage keys. Fill only the missing
@@ -221,8 +223,61 @@ export function repairLegacyPartyIds(db: SqliteDatabase) {
   `).run();
 }
 
-export function initializeDatabase(){if(database&&connection?.open)return database;const file=databasePath();mkdirSync(dirname(file),{recursive:true});connection=new Database(file);connection.pragma("foreign_keys = ON");connection.pragma("journal_mode = WAL");connection.pragma("synchronous = FULL");connection.pragma("busy_timeout = 5000");try{ensureDatabaseSchema(connection);const ready=new SqliteDatabase(connection);const cursor=activityAuditCursor(ready);connection.exec("BEGIN IMMEDIATE");try{repairLegacyPartyIds(ready);recoverHistoricalStockData(ready,{context:"startup"});recoverHistoricalSaleCosts(ready,{context:"startup"});systemActivityAfter(ready,cursor);connection.exec("COMMIT")}catch(error){if(connection.inTransaction)connection.exec("ROLLBACK");throw error}database=ready;return database}catch(error){if(connection.open)connection.close();connection=undefined;database=undefined;throw error}}
-export function getDatabase(){return initializeDatabase()}
+export function openLocalDatabase(file: string, required: boolean) {
+  if (!required) mkdirSync(dirname(file), { recursive: true });
+  const native = new Database(file, { fileMustExist: required });
+  try {
+    if (required && !native.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get()) {
+      throw new Error("ملف المتجر المحدد غير صالح");
+    }
+    native.pragma("foreign_keys = ON");
+    native.pragma("journal_mode = WAL");
+    native.pragma("synchronous = FULL");
+    native.pragma("busy_timeout = 5000");
+    ensureDatabaseSchema(native);
+    const ready = new SqliteDatabase(native);
+    const cursor = activityAuditCursor(ready);
+    native.exec("BEGIN IMMEDIATE");
+    try {
+      repairLegacyPartyIds(ready);
+      recoverHistoricalStockData(ready, { context: "startup" });
+      recoverHistoricalSaleCosts(ready, { context: "startup" });
+      systemActivityAfter(ready, cursor);
+      native.exec("COMMIT");
+    } catch (error) {
+      if (native.inTransaction) native.exec("ROLLBACK");
+      throw error;
+    }
+    return ready;
+  } catch (error) {
+    if (native.open) native.close();
+    throw error;
+  }
+}
+
+export function selectLocalDatabase(current: SqliteDatabase, ready: SqliteDatabase, publish: () => void) {
+  if (database !== current || !current.native.open || current.native.inTransaction ||
+      !ready.native.open || ready.native.inTransaction) throw new Error("المتجر مشغول");
+  // Close stale handles before publishing. If publication fails, the next
+  // request reopens the previous selection without touching its data.
+  closeDatabase();
+  publish();
+  database = ready;
+  connection = ready.native;
+}
+
+export function initializeDatabase() {
+  const { file, required } = localDatabaseSelection();
+  if (database && connection?.open) {
+    if (connection.name === file) return database;
+    if (connection.inTransaction) throw new Error("المتجر مشغول");
+    closeDatabase();
+  }
+  database = openLocalDatabase(file, required);
+  connection = database.native;
+  return database;
+}
+export function getDatabase(): SqliteDatabase { return cloudScope()?.db ?? initializeDatabase(); }
 export function closeDatabase(){connection?.close();connection=undefined;database=undefined}
 export function ensureDatabaseSchema(input:Database.Database|SqliteDatabase){const db=input instanceof SqliteDatabase?input.native:input;db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY,applied_at TEXT NOT NULL);`);let version=(db.prepare("SELECT max(version) version FROM schema_migrations").get() as any).version??0;if(version<1){db.transaction(()=>{for(const table of Object.values(tableNames))db.exec(`CREATE TABLE ${table}(record_key TEXT PRIMARY KEY,data_json TEXT NOT NULL)`);db.exec(`CREATE TABLE product_stocks(product_id TEXT NOT NULL,warehouse_id TEXT NOT NULL,quantity REAL NOT NULL,PRIMARY KEY(product_id,warehouse_id));CREATE TABLE document_lines(id TEXT PRIMARY KEY,document_id TEXT NOT NULL,product_id TEXT,quantity REAL,unit_price INTEGER,line_total INTEGER);CREATE UNIQUE INDEX products_barcode_nonempty ON products(json_extract(data_json,'$.barcode')) WHERE json_extract(data_json,'$.barcode') IS NOT NULL AND json_extract(data_json,'$.barcode')<>'';`);db.prepare("INSERT INTO schema_migrations VALUES(1,?)").run(new Date().toISOString())})();seed(db);version=1}if(version<2){const indexes=[
  ["products_sku_nonempty","products","json_extract(data_json,'$.sku')","json_extract(data_json,'$.sku') IS NOT NULL AND json_extract(data_json,'$.sku')<>''"],

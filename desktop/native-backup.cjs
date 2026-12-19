@@ -79,19 +79,35 @@ function createNativeBackupService({ dialog, getWindow, homeDirectory, getLocale
 
   return { save, isActive: () => active !== null, waitForIdle: () => active || Promise.resolve() };
 }
+// Access Electron's main-process cookie jar, including HttpOnly sessions.
+// Never export a different shop if the user switches sessions in the picker.
+async function localBackupContext(contents, origin, path) {
+  const url = new URL(path, origin);
+  const page = new URL(contents.mainFrame.url);
+  if (page.origin !== url.origin || page.pathname !== '/') return null;
+  const cookies = await contents.session.cookies.get({ url: url.href });
+  const sessions = cookies.filter(c => c.name === 'conta_session');
+  if (sessions.length > 1 || sessions.some(c => c.value.startsWith('cloud.'))) return null;
+  const account = sessions[0]?.value ?? '';
+  return { url: url.href, account, cookie: account ? 'conta_session=' + account : '' };
+}
 function registerNativeBackupHandler({ ipcMain, service, getWindow, getOrigin, fetchResponse, isClosing = () => false }) {
   ipcMain.handle('alkarna:backup:save', async event => {
     if (!trustedSender(event, getWindow(), getOrigin())) return { ok: false, status: 403, code: 'forbidden' };
     if (isClosing() || service.isActive()) return { ok: false, code: 'backup-busy' };
     try {
+      const context = () => localBackupContext(event.sender, getOrigin(), '/api/settings/backup');
+      const initial = await context();
+      if (!initial) return { ok: false, status: 403, code: 'forbidden' };
+      if (isClosing()) return { ok: false, code: 'backup-busy' };
       return await service.save(async signal => {
-        const url = new URL('/api/settings/backup', getOrigin()).href;
-        const cookies = await event.sender.session.cookies.get({ url });
-        return fetchResponse(url, { signal, redirect: 'error', cache: 'no-store', headers: {
-          cookie: cookies.map(c => `${c.name}=${c.value}`).join('; '), 'accept-encoding': 'identity',
+        const current = await context();
+        if (!current || current.account !== initial.account) throw failure('backup-session-changed', 403);
+        return fetchResponse(current.url, { signal, redirect: 'error', cache: 'no-store', headers: {
+          cookie: current.cookie, 'accept-encoding': 'identity',
         } });
       });
     } catch (error) { return { ok: false, code: error.code || 'backup-failed', status: error.status || null }; }
   });
 }
-module.exports = { backupFilename, trustedSender, createNativeBackupService, registerNativeBackupHandler };
+module.exports = { localBackupContext, backupFilename, trustedSender, createNativeBackupService, registerNativeBackupHandler };

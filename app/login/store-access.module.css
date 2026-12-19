@@ -1,0 +1,80 @@
+.tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 8px;
+  background: #eef3f1;
+}
+.tabs button {
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 7px 5px;
+  background: transparent;
+  color: #53625e;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.tabs button[aria-pressed="true"] {
+  border-color: #ceddd6;
+  background: #fff;
+  color: #145b47;
+  box-shadow: 0 1px 2px #1436290d;
+}
+.tabs button:disabled { cursor: wait; }
+.decision, .sources, .profile {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+  text-align: start;
+  line-height: 1.6;
+  color: #16392e;
+  overflow-wrap: anywhere;
+}
+.profile { margin-block: 12px; }
+.decision p { margin: 2px 0; color: #435c54; }
+.sources { padding: 0; margin: 0; border: 0; }
+.sources legend { font-weight: 700; padding: 0 0 8px; }
+.decision label.option {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  align-items: start;
+  gap: 9px;
+  border: 1px solid #d6e1dd;
+  border-radius: 8px;
+  padding: 11px;
+  background: #fff;
+  font-size: 13px;
+  color: #1b3930;
+  cursor: pointer;
+}
+.decision label.option:has(input:checked) { border-color: #13856a; background: #f0faf6; }
+.decision label.option input {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 3px 0 0;
+  padding: 0;
+  accent-color: #145b47;
+}
+.decision small, .profile small {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.65;
+  color: #435c54;
+}
+.localLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #145b47;
+  font-size: 12px;
+  font-weight: 700;
+  justify-self: start;
+  cursor: pointer;
+}

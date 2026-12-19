@@ -1,3 +1,5 @@
+import { isCloudRequest } from "../../../lib/cloud-runtime.ts";
+import { cloudRoute } from "../../../lib/cloud-gateway.ts";
 import { managementKind } from "../../perfume-management.ts";
 import { requireValidLicense } from "../../../lib/license.ts";
 import { getDatabase } from "../../../lib/sqlite";
@@ -19,7 +21,9 @@ import { ensurePerfumeSystemCategories, perfumeSystemCategoryKind } from "../../
 import { accrueDueEmployees } from "../../../lib/payroll.ts";
 import { datedOperationFields, financialOperationDates, stockMovementOperationDates } from "../../../lib/operation-dates.ts";
 import { automaticActivity } from "../../../lib/activity.ts";
-export async function GET(request: Request) {const licenseDenied=await requireValidLicense();if(licenseDenied)return licenseDenied;
+export async function GET(request: Request) {
+  if(isCloudRequest(request))return cloudRoute(request,GET);
+const licenseDenied=await requireValidLicense();if(licenseDenied)return licenseDenied;
   const principal=await getPrincipalFromRequest(request);if(!principal)return Response.json({error:"غير مصرح"},{status:401});
   try {
     const db = await getDatabase();

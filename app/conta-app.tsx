@@ -4,7 +4,7 @@ import {reportCostUnknown,reportHasUnknownCost,reportCostExportValue} from "./re
 import { invoiceEffectiveDay, validInvoiceDay } from "../lib/invoice-dates";
 import { ShopDayContext, useCurrentShopDay, useShopClock, useShopPeriod, useShopRange } from "./use-current-shop-day";
 import { shopDayAt } from "../lib/shop-day";
-import { invoiceDayChoice, invoiceDayFields, invoiceEditorDay, newInvoiceDayFields, editorIsCurrent, sendAccountingCommand, type EditorVersion, type ReviewInvoiceDay } from "./invoice-editor-date";
+import { cloudHeaders, invoiceDayChoice, invoiceDayFields, invoiceEditorDay, newInvoiceDayFields, editorIsCurrent, sendAccountingCommand, type EditorVersion, type ReviewInvoiceDay } from "./invoice-editor-date";
 import { formatAccountingDateTime, invoiceTableDate, formatInvoiceDateTime, formatInvoiceReportDay, formatOperationDateTime, formatOperationDay, invoiceDateSortValue, invoiceHistoryDisplayDay } from "./invoice-date-display";
 import { formatInvoiceDayLabel } from "./i18n/formatting";
 import type { Locale } from "./i18n/locale";
@@ -305,15 +305,16 @@ function PermissionNavItem({allowed,active,onClick,className="",children}:{allow
 const subscribeClientReady=()=>()=>{};
 const clientReady=()=>true;
 const serverReady=()=>false;
-export default function ContaApp(){
+export default function ContaApp({onlineShop}:{onlineShop?:string}={}){
   const ready=useSyncExternalStore(subscribeClientReady,clientReady,serverReady),{t,dir}=useI18n();
   // Legacy tr() reads the browser document locale. Mount that workspace only
   // after hydration; the shared server/client placeholder uses provider locale.
-  return ready?<ConfirmationProvider><ContaAppContent/></ConfirmationProvider>:<div className="loading-line" role="status" dir={dir}>{t("جاري تحميل السجلات…")}</div>;
+  return ready?<ConfirmationProvider><ContaAppContent onlineShop={onlineShop}/></ConfirmationProvider>:<div className="loading-line" role="status" dir={dir}>{t("جاري تحميل السجلات…")}</div>;
 }
-function ContaAppContent() {
+function ContaAppContent({onlineShop}:{onlineShop?:string}) {
   useHoverEnterActivation();
   const {locale,dir,setLocale,formatDate:localizedDate}=useI18n();
+  const [connection,setConnection]=useState<"pending"|"connected"|"stale"|"offline">("pending");
   const [data, setData] = useState<BootstrapData>(empty),
     [view, setView] = useState<View>("pos"),
     [loading, setLoading] = useState(true),
@@ -367,7 +368,7 @@ function ContaAppContent() {
   const settingsMenuRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null), dialogOpenerRef = useRef<HTMLElement | null>(null);
   const can=(capability:string)=>data.principal.principalType==="owner"||data.principal.permissions.includes(capability);
-  const settingsAllowed=(target:SettingsTab)=>target==="license"||target==="contact"||can("settings.view")&&(target==="general"||(target==="users"?can("settings.users.manage"):can("settings.backup.manage")||can("settings.legacy.import")));
+  const settingsAllowed=(target:SettingsTab)=>data.cloud&&target==="license"?false:target==="license"||target==="contact"||can("settings.view")&&(target==="general"||(target==="users"?can("settings.users.manage"):can("settings.backup.manage")||can("settings.legacy.import")));
   const [employeeSourceId,setEmployeeSourceId]=useState<string|null>(null);
   const [ownerSource,setOwnerSource]=useState<OwnerAccountSource|null>(null);
   const viewCapability:Record<View,string>={owners:"owners.view",employees:"employees.view",pos:"pos.view",purchases:"purchases.view",decantInvoices:"perfume.divisions.view",expenses:"expenses.view",customers:"customers.view",suppliers:"suppliers.view",traders:"customers.view",warehouses:"warehouses.inventory.view",warehouseAdmin:"warehouses.view",transfers:"warehouses.transfer",adjustments:"warehouses.adjust",products:"products.view",records:"records.view",reports:"reports.view",banks:"banks.view",settings:"settings.view"};
@@ -415,13 +416,16 @@ function ContaAppContent() {
     const blocking = options.blocking ?? true;
     if (blocking) setLoading(true);
     try {
-      const statusResponse=await fetch("/api/license/status"),status=await statusResponse.json() as LicenseStatus;
+      const cloudInit:RequestInit=onlineShop?{cache:"no-store",headers:{"X-Cloud-Shop":onlineShop}}:{};
+      const statusResponse=await fetch("/api/license/status",cloudInit),status=await statusResponse.json() as LicenseStatus;
       if(!statusResponse.ok){redirectExpiredSession(statusResponse);throw new Error((status as {error?:string}).error??tr("تعذر التحقق من الترخيص"));}
       setLicenseStatus(status);
       if(!status.valid){setSettingsTab("license");setView("settings");setError("");return}
-      const r = await fetch("/api/bootstrap");
+      const r = await fetch("/api/bootstrap",cloudInit);
       const j = await r.json();
       if (!r.ok) { redirectExpiredSession(r); throw new Error(j.error); }
+      if((j.cloud?.shopId??undefined)!==onlineShop){window.location.replace("/");return}
+      if(onlineShop)setConnection("connected");
       setDisplayCurrencyCode(j.currency?.code);
       setData(j);
       const nextCan = (capability: string) => j.principal.principalType === "owner" || j.principal.permissions.includes(capability);
@@ -443,6 +447,32 @@ function ContaAppContent() {
     // Mount-only bootstrap: later refreshes use the explicit refresh/command paths.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // Check the server revision first. A background refresh may not discard a cart or
+  // silently accept a newer revision while the cashier is editing a saved invoice.
+  const observeCloud=useEffectEvent(async(signal:AbortSignal)=>{
+    if(!data.cloud||inFlightCommands.current.size)return;
+    try{
+      const response=await fetch("/api/cloud/changes",{signal,cache:"no-store",headers:cloudHeaders(data.cloud)});
+      if(!response.ok){redirectExpiredSession(response);throw new Error()}
+      const next=await response.json();
+      if(signal.aborted||inFlightCommands.current.size)return;
+      if(next.revision!==data.cloud.revision){
+        const editor=activeEditorGuard.current;
+        if(editor?.isEditing()||editor?.isDirty()){setConnection("stale");return}
+        setConnection("stale");
+        await reload({blocking:false});
+      }else setConnection("connected");
+    }catch{if(!signal.aborted)setConnection("offline")}
+  });
+  useEffect(()=>{
+    if(!data.cloud)return;
+    const controller=new AbortController();
+    let pending=false;
+    const check=()=>{if(pending||document.hidden)return;pending=true;void observeCloud(controller.signal).finally(()=>{pending=false})};
+    const id=window.setInterval(check,3500);
+    window.addEventListener("focus",check);
+    return ()=>{controller.abort();window.clearInterval(id);window.removeEventListener("focus",check)};
+  },[data.cloud]);
   const requestPageRefresh = async () => {
     if(inFlightCommands.current.size){setNotice(tr("command.waitForSave"));return;}
     const guard=activeEditorGuard.current;
@@ -455,7 +485,11 @@ function ContaAppContent() {
   async function run(body: Record<string, unknown>, message: string, afterSuccess?: () => void, reviewDate?: ReviewInvoiceDay) {
     const fingerprint=JSON.stringify(body), existing=inFlightCommands.current.get(fingerprint);
     if(existing)return existing as ReturnType<RunCommand>;
-    const operation=(async()=>{setError("");const r=await sendAccountingCommand(fingerprint,reviewDate);if(!r)return "";const j=await r.json();if(!r.ok){redirectExpiredSession(r);const apiMessage=String(j.error??"تعذر تنفيذ العملية");if(j.code!=="OPENING_CORRECTION_BLOCKED"&&j.code!=="OPENING_STOCK_BLOCKED")setError(translateApiError(locale,apiMessage));throw Object.assign(new Error(apiMessage),{payload:j,status:r.status})}await finishSuccessfulCommand(afterSuccess,()=>reload({blocking:false}));setNotice(message);return j.disposition?j:j.id as string})();
+    if(onlineShop&&(!data.cloud||connection!=="connected")){
+      const message=locale==="ar"?"حدّث بيانات المتجر وتحقق من الاتصال قبل الحفظ.":"Actualisez le magasin et vérifiez votre connexion avant l’enregistrement.";
+      setError(message);throw new Error(message);
+    }
+    const operation=(async()=>{setError("");const r=await sendAccountingCommand(fingerprint,reviewDate,data.cloud);if(!r)return "";const j=await r.json();if(!r.ok){redirectExpiredSession(r);const apiMessage=String(j.error??"تعذر تنفيذ العملية");if(j.code!=="OPENING_CORRECTION_BLOCKED"&&j.code!=="OPENING_STOCK_BLOCKED")setError(translateApiError(locale,apiMessage));throw Object.assign(new Error(apiMessage),{payload:j,status:r.status})}await finishSuccessfulCommand(afterSuccess,()=>reload({blocking:false}));setNotice(message);return j.disposition?j:j.id as string})();
     inFlightCommands.current.set(fingerprint,operation);
     setSavingCommands(inFlightCommands.current.size);
     try{return await operation as Awaited<ReturnType<RunCommand>>}finally{inFlightCommands.current.delete(fingerprint);setSavingCommands(inFlightCommands.current.size)}
@@ -593,7 +627,7 @@ function ContaAppContent() {
           <div className="brand-logo"><img src={APP_LOGO_PATH} alt={APP_LOGO_ALT}/></div>
           <div>
             <strong>{APP_NAME}</strong>
-            <span>{tr(APP_TAGLINE)}</span>
+            <span title={data.cloud?.shopName}>{data.cloud?.shopName||tr(APP_TAGLINE)}</span>
           </div>
           <button className="icon mobile" onClick={() => setMenu(false)}>
             <X />
@@ -616,6 +650,10 @@ function ContaAppContent() {
           <div className="nav-menu settings-nav-menu" ref={settingsMenuRef}><button className={view==="settings"?"nav nav-settings active":"nav nav-settings"} aria-expanded={settingsMenu} onClick={()=>setSettingsMenu(value=>!value)}><SettingsIcon/><span>{tr("الإعدادات")}</span><ChevronDown className="chevron"/></button>{settingsMenu&&<div className="nav-popover">{([{id:"general",label:"إعدادات عامة"},{id:"users",label:"المستخدمون والصلاحيات"},{id:"data",label:"البيانات والنسخ الاحتياطي"},{id:"license",label:"رخصة التفعيل"},{id:"contact",label:"تواصل مع الدعم"}] as Array<{id:SettingsTab;label:MessageKey}>).map(item=><PermissionNavItem key={item.id} allowed={settingsAllowed(item.id)} active={view==="settings"&&settingsTab===item.id} onClick={()=>void (async()=>{if(item.id==="license"||item.id==="contact"){if(!await prepareEditorReplacement())return;setSettingsTab(item.id);setView("settings");setSettingsMenu(false);setDoc(null);setPartyDetail(null);return}if(await navigate("settings"))setSettingsTab(item.id)})()}><span>{tr(item.label)}</span></PermissionNavItem>)}</div>}</div>
         </nav>
         <div className="account-session">
+          {onlineShop&&<strong role="status" className={"shop-connection "+connection}>
+            {locale==="ar"?({connected:"متصل بالمتجر",stale:"تغيّرت البيانات · حدّث",offline:"الاتصال منقطع",pending:"جارٍ الاتصال"})[connection]:
+              ({connected:"En ligne",stale:"Actualiser",offline:"Hors connexion",pending:"Connexion…"})[connection]}
+          </strong>}
           {data.principal.principalType==="local"&&<strong>{tr("دخول مباشر")}</strong>}
           <form action="/api/auth/logout" method="post"><button className="logout-button" type="submit" aria-label={tr("تسجيل الخروج")} title={tr("تسجيل الخروج")}><LogOut aria-hidden="true"/><span>{tr("خروج")}</span></button></form>
         </div>
@@ -741,20 +779,20 @@ function GeneralSettings({data,reload}:{data:BootstrapData;reload:(options?:{blo
   const {locale,t}=useI18n();
   const [branding,setBranding]=useState(data.branding),[currency,setCurrency]=useState(data.currency),[newCurrencyCode,setNewCurrencyCode]=useState(""),[currencySaving,setCurrencySaving]=useState(false),[saving,setSaving]=useState(false),[notice,setNotice]=useState("");
   const canBrand=data.principal.principalType==="owner"||data.principal.permissions.includes("settings.branding.manage");
-  const canSetCutoff=data.principal.principalType==="owner"||data.principal.principalType==="local";
+  const canSetCutoff=data.cloud?.full||data.principal.principalType==="owner"||data.principal.principalType==="local";
   const [cutoffDraft,setCutoffDraft]=useState<string|null>(null);
   const savedCutoff=data.dayCutoff??"00:00",dayCutoff=cutoffDraft??savedCutoff;
   const cutoffDirty=canSetCutoff&&dayCutoff!==savedCutoff;
   const brandingDirty=JSON.stringify(branding)!==JSON.stringify(data.branding),dirty=brandingDirty||cutoffDirty;
-  const persistCurrency=async(next:BootstrapData["currency"])=>{setCurrency(next);setDisplayCurrencyCode(next.code);setCurrencySaving(true);setNotice("");try{const response=await readApiResponse(await fetch("/api/settings/currency",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(next)})) as {currency:BootstrapData["currency"]};setCurrency(response.currency);setDisplayCurrencyCode(response.currency.code);setNotice(t("تم حفظ العملة"));await reload({blocking:false});return true}catch(error){setCurrency(data.currency);setDisplayCurrencyCode(data.currency.code);setNotice(error instanceof Error?translateApiError(locale,error.message):t("تعذر حفظ العملة"));return false}finally{setCurrencySaving(false)}};
+  const persistCurrency=async(next:BootstrapData["currency"])=>{setCurrency(next);setDisplayCurrencyCode(next.code);setCurrencySaving(true);setNotice("");try{const response=await readApiResponse(await fetch("/api/settings/currency",{method:"PUT",headers:{"content-type":"application/json",...cloudHeaders(data.cloud)},body:JSON.stringify(next)})) as {currency:BootstrapData["currency"]};setCurrency(response.currency);setDisplayCurrencyCode(response.currency.code);setNotice(t("تم حفظ العملة"));await reload({blocking:false});return true}catch(error){setCurrency(data.currency);setDisplayCurrencyCode(data.currency.code);setNotice(error instanceof Error?translateApiError(locale,error.message):t("تعذر حفظ العملة"));return false}finally{setCurrencySaving(false)}};
   const addCurrency=async()=>{const code=normalizeCurrencyCode(newCurrencyCode);if(!code){setNotice(t("رمز العملة يجب أن يتكون من 3 أحرف إنجليزية"));return}const next={code,availableCodes:currency.availableCodes.includes(code)?currency.availableCodes:[...currency.availableCodes,code]};if(await persistCurrency(next))setNewCurrencyCode("")};
   const chooseLogo=async(file:File|null)=>{if(!file)return;setNotice("");try{const storeLogoDataUrl=await prepareInvoiceLogo(file);setBranding(current=>({...current,storeLogoDataUrl}))}catch(error){const code=error instanceof Error?error.message:"logo-format";setNotice(locale==="ar"?(code==="logo-size"?"صورة الشعار كبيرة جدًا. اختر صورة أصغر.":"صيغة الشعار غير مدعومة. استخدم PNG أو JPG أو WebP."):(code==="logo-size"?"Le logo est trop volumineux. Choisissez une image plus petite.":"Format de logo non pris en charge. Utilisez PNG, JPG ou WebP."))}};
   const save=async()=>{
     setSaving(true);setNotice("");
     try{
-      if(canBrand&&brandingDirty)await readApiResponse(await fetch("/api/settings/branding",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(branding)}));
+      if(canBrand&&brandingDirty)await readApiResponse(await fetch("/api/settings/branding",{method:"PUT",headers:{"content-type":"application/json",...cloudHeaders(data.cloud)},body:JSON.stringify(branding)}));
       if(cutoffDirty){
-        const response=await sendAccountingCommand(JSON.stringify({type:"day-cutoff.update",dayCutoff}));
+        const response=await sendAccountingCommand(JSON.stringify({type:"day-cutoff.update",dayCutoff}),undefined,data.cloud);
         if(!response)throw new Error(t("تعذر الحفظ"));
         await readApiResponse(response);
       }
@@ -1073,7 +1111,8 @@ function Pos({
 }) {
   const { locale } = useI18n();
   const confirmAction=useAppConfirm();
-  const canCreateSale=canUseCapability(data.principal,"pos.create"),canEditSale=canUseCapability(data.principal,"pos.edit"),canDeleteSale=canUseCapability(data.principal,"pos.delete"),canCreateCustomer=canUseCapability(data.principal,"customers.create");
+  const cloudInvoiceOnly=Boolean(data.cloud&&!data.cloud.full);
+  const canCreateSale=canUseCapability(data.principal,"pos.create"),canEditSale=canUseCapability(data.principal,"pos.edit"),canDeleteSale=canUseCapability(data.principal,"pos.delete"),canCreateCustomer=cloudInvoiceOnly?(canCreateSale||canEditSale):canUseCapability(data.principal,"customers.create");
   const historyDocuments=useMemo(()=>data.documents.filter(document => document.kind === "sale" && document.status === "posted"),[data.documents]);
   const [query, setQuery] = useState(""),
     [lines, setLines] = useSessionDraft<DraftLine[]>("sale-lines", []),
@@ -1105,7 +1144,7 @@ function Pos({
     }),
     accounted = lines.map(l=>normalizeLine(data.products.find(p=>p.id===l.productId),l,"piecePrice")), total=invoiceDraftInvoiceTotal(accounted,"piecePrice"), state=split(total,tenders,invoiceAccounts(data,editingDocument)), payment=state.needsParty?"note":tenders[0].method, resetTenders=()=>setTenders([{method:"",amount:null}]), incomplete=!!state.reason||(state.needsParty&&!partyId),
     currentCustomer=partyId?data.parties.find(p=>p.id===partyId&&supportsPartyRole(p,"customer")):null,
-    customerOptions=[...(editingDocument&&currentCustomer?.isArchived?[{value:currentCustomer.id,label:`${partyChoiceLabel(currentCustomer)} (${tr("مؤرشف")})`,search:currentCustomer.phone}]:[]),...data.parties.filter(p=>p.isArchived!==true&&supportsPartyRole(p,"customer")).map(p=>({value:p.id,label:partyChoiceLabel(p),search:p.phone}))];
+    customerOptions=[...invoicePartyDraft(cloudInvoiceOnly,partyId),...(editingDocument&&currentCustomer?.isArchived?[{value:currentCustomer.id,label:`${partyChoiceLabel(currentCustomer)} (${tr("مؤرشف")})`,search:currentCustomer.phone}]:[]),...data.parties.filter(p=>p.isArchived!==true&&supportsPartyRole(p,"customer")).map(p=>({value:p.id,label:partyChoiceLabel(p),search:p.phone}))];
   const contentChanged = () => !editingDocument ||
     JSON.stringify({ lines, tenders, partyId, priceMode }) !== JSON.stringify(saleEditorValues(editingDocument, data));
   const dates = invoiceDayFields(invoiceDay, editingDocument);
@@ -1209,7 +1248,7 @@ function Pos({
     <div className={lines.length ? "invoice-preview has-items" : "invoice-preview"}><div className="erp-table-wrap invoice-preview-list"><table className="erp-table invoice-table" aria-label={tr("منتجات الفاتورة")}><colgroup><col style={{width:"38%"}}/><col style={{width:"14%"}}/><col style={{width:"17%"}}/><col style={{width:"19%"}}/><col style={{width:"12%"}}/></colgroup><thead><tr><th>{tr("الاسم")}</th><th>{tr("الكمية")}</th><th>{tr("السعر")}</th><th>{tr("المجموع")}</th><th>{tr("حذف")}</th></tr></thead><tbody>{details.map(({ l, p }) => <tr className={selectedLine === p.id ? "selected" : ""} onClick={() => setSelectedLine(p.id)} key={p.id}><td className="name-cell"><ProductName name={p.name}/></td><td className="num-cell"><MixedQuantity product={p} line={l} field="piecePrice" change={(next:DraftLine)=>setLines(prev=>prev.map(x=>x.productId===next.productId?next:x))}><Num ariaLabel={tr("الكمية")} value={l.quantity} onChange={value => updateSaleLine(p, { quantity: value })} /></MixedQuantity></td><td className="num-cell"><span className="price-entry" onBlur={()=>setLines(prev=>prev.map(x=>x.productId===l.productId&&x.priceTouched&&+x.piecePrice>0?lockPack(p,x,"piecePrice"):x))}><Num ariaLabel={tr("السعر")} value={l.piecePrice} onChange={value => updateSaleLine(p, { piecePrice: value })} /></span><PriceBasis product={p} line={l} field="piecePrice"/></td><td className="num-cell"><Num className="invoice-line-total-input" ariaLabel={tr("مجموع السطر")} value={l.lineTotal ?? invoiceDraftTotalText(normalizeLine(p,l,"piecePrice"),"piecePrice")} onChange={value=>updateSaleLine(p,{lineTotal:value})}/></td><td className="action-cell"><button type="button" className="row-delete" aria-label={tr("ui.deleteItem",{name:p.name})} onClick={event => { event.stopPropagation(); setLines(current => current.filter(item => item.productId !== p.id)); }}><X /></button></td></tr>)}{!details.length && <tr className="invoice-empty-row"><td colSpan={5}>{tr("الفاتورة فارغة")}</td></tr>}</tbody></table></div></div>
   </FramedSection>;
   const customerSelect = <SearchableSelect triggerRef={customerRef} value={partyId} onChange={setPartyId} placeholder={tr("اختر العميل")} searchPlaceholder={tr("ابحث باسم أو هاتف")} floating allowEmpty={payment !== "note"} variant="pos-customer" ariaLabel={tr("العميل")} options={customerOptions} />;
-  const checkout = <FramedSection title={tr("الدفع")} className="workspace-checkout"><div className="checkout-layout"><div className="checkout-body"><CompactPaymentSelector draft={tenders} setDraft={setTenders} hasLines={!!lines.length} selectRef={paymentRef} result={state} accounts={data.paymentAccounts} partyId={partyId} partyLabel={tr("العميل")} partyField={<><div className="pos-customer-compact" data-requirement-missing={lines.length>0&&payment==="note"&&!partyId?"true":undefined}>{customerSelect}</div>{canCreateCustomer&&<button ref={quickButton} type="button" className="pos-quick-customer-button" aria-label={tr("إضافة العميل")} title={tr("إضافة العميل")} onClick={() => setQuick(value => !value)}><Plus /></button>}</>}/><InvoiceAccountingDate day={invoiceDay} onChange={setInvoiceDay} document={editingDocument} />{quick&&canCreateCustomer && <QuickCustomer anchor={quickButton} run={run} cancel={() => setQuick(false)} onDone={id => { setPartyId(id); setQuick(false); }} />}<CheckoutInvoiceActions printAfterSave={printAfterSave} setPrintAfterSave={setPrintAfterSave} onDelete={voidSale} canDelete={!editingDocument||canDeleteSale} disabled={!editingDocument && !lines.length} /></div><div className="checkout-footer"><div className="total invoice-total"><span>{tr("الإجمالي")}</span><strong>{money(total)}</strong></div>{(editingDocumentId?canEditSale:canCreateSale)&&<BlockedAction reasons={!dateOnly && lines.length?[...(!wh?[{id:"warehouse",label:tr("المخزن")}]:[]),...(payment==="note"&&!partyId?[{id:"customer",label:tr("العميل")}]:[]),...(state.reason?[{id:"payment",label:tr("وسيلة الدفع")}]:[])]:[]}><button className="primary wide" disabled={!dateOnly && (!lines.length || !wh || incomplete)} onClick={() => void submit()}>{editingDocumentId ? tr("حفظ التعديلات") : tr("إتمام البيع")}</button></BlockedAction>}</div></div></FramedSection>;
+  const checkout = <FramedSection title={tr("الدفع")} className="workspace-checkout"><div className="checkout-layout"><div className="checkout-body"><CompactPaymentSelector draft={tenders} setDraft={setTenders} hasLines={!!lines.length} selectRef={paymentRef} result={state} accounts={data.paymentAccounts} partyId={partyId} partyLabel={tr("العميل")} partyField={<><div className="pos-customer-compact" data-requirement-missing={lines.length>0&&payment==="note"&&!partyId?"true":undefined}>{customerSelect}</div>{canCreateCustomer&&<button ref={quickButton} type="button" className="pos-quick-customer-button" aria-label={tr("إضافة العميل")} title={tr("إضافة العميل")} onClick={() => setQuick(value => !value)}><Plus /></button>}</>}/><InvoiceAccountingDate day={invoiceDay} onChange={setInvoiceDay} document={editingDocument} />{quick&&canCreateCustomer && <QuickCustomer nameOnly={cloudInvoiceOnly} anchor={quickButton} run={run} cancel={() => setQuick(false)} onDone={id => { setPartyId(id); setQuick(false); }} />}<CheckoutInvoiceActions printAfterSave={printAfterSave} setPrintAfterSave={setPrintAfterSave} onDelete={voidSale} canDelete={!editingDocument||canDeleteSale} disabled={!editingDocument && !lines.length} /></div><div className="checkout-footer"><div className="total invoice-total"><span>{tr("الإجمالي")}</span><strong>{money(total)}</strong></div>{(editingDocumentId?canEditSale:canCreateSale)&&<BlockedAction reasons={!dateOnly && lines.length?[...(!wh?[{id:"warehouse",label:tr("المخزن")}]:[]),...(payment==="note"&&!partyId?[{id:"customer",label:tr("العميل")}]:[]),...(state.reason?[{id:"payment",label:tr("وسيلة الدفع")}]:[])]:[]}><button className="primary wide" disabled={!dateOnly && (!lines.length || !wh || incomplete)} onClick={() => void submit()}>{editingDocumentId ? tr("حفظ التعديلات") : tr("إتمام البيع")}</button></BlockedAction>}</div></div></FramedSection>;
   return <section className="transaction-page"> {stockNotice && <div className="toast stock-toast">{stockNotice}</div>}<div className="transaction-workspace pos-workspace"><div className="workspace-discovery"><FramedSection title={tr("بحث المنتجات")} className="search-panel"><SearchProducts inputRef={productSearchRef} data={data} query={query} setQuery={setQuery} onPick={add} mode="sale" warehouseId={wh?.id} priceMode={priceMode} stockScope="selected-warehouse" collapseResultsWhenIdle /></FramedSection><InvoiceQuickBrowser title={tr("سجل الفواتير")} docs={historyDocuments} openDoc={id => { const document = data.documents.find(item => item.id === id); if (document) loadDocument(document); }} /></div>{invoice}{checkout}</div></section>;
 
 }
@@ -1272,21 +1311,41 @@ function InvoiceEditorToolbar({ number: invoiceNumber, newInvoice, modes, scanne
 function CheckoutInvoiceActions({ printAfterSave, setPrintAfterSave, onDelete, disabled, canDelete=true }: { printAfterSave: boolean; setPrintAfterSave: (value: boolean) => void; onDelete: () => void; disabled?: boolean; canDelete?:boolean }) {
   return <div className="checkout-invoice-actions"><button type="button" className="print-toggle" aria-pressed={printAfterSave} onClick={() => setPrintAfterSave(!printAfterSave)}><span>{printAfterSave && <i />}</span>{tr("طباعة")}</button>{canDelete&&<button type="button" className="invoice-void" disabled={disabled} onClick={onDelete}>{tr("حذف الفاتورة")}</button>}</div>;
 }
-function QuickCustomer({ anchor, run, onDone, cancel }: { anchor: React.RefObject<HTMLButtonElement | null>; run: RunCommand; onDone: (id: string) => void; cancel: () => void }) {
+// Older cloud accounts store a name on the invoice, not a separate contact.
+// Keep the name in the existing draft until the server accepts that invoice.
+function invoicePartyDraft(active:boolean,value:string) {
+  return active && value.startsWith("cloud-name:") ? [{value,label:value.slice("cloud-name:".length)}] : [];
+}
+function InvoicePartyName({label,anchor,onDone,cancel,style}:{label:string;anchor:React.RefObject<HTMLButtonElement|null>;onDone:(id:string)=>void;cancel:()=>void;style:CSSProperties}) {
+  const {locale}=useI18n();
+  const [name,setName]=useState("");
+  return createPortal(<form className="pos-quick-customer-popover" style={style}
+    onKeyDown={event=>{if(event.key==="Escape"){event.preventDefault();cancel();window.requestAnimationFrame(()=>anchor.current?.focus())}}}
+    onSubmit={event=>{event.preventDefault();if(name.trim())onDone("cloud-name:"+name.trim())}}>
+    <label>{label}<input autoFocus required maxLength={160} value={name} onChange={event=>setName(event.target.value)}/></label>
+    <small>{locale==="ar"?"يُحفظ الاسم مع الفاتورة عند اعتمادها.":"Le nom sera enregistré avec la facture à la validation."}</small>
+    <div><button className="primary" disabled={!name.trim()}>{locale==="ar"?"اختيار":"Choisir"}</button>
+      <button type="button" className="soft" onClick={cancel}>{tr("إلغاء")}</button></div>
+  </form>,document.body);
+}
+function QuickCustomer({ anchor, run, onDone, cancel, nameOnly }: { nameOnly?: boolean; anchor: React.RefObject<HTMLButtonElement | null>; run: RunCommand; onDone: (id: string) => void; cancel: () => void }) {
   const [name, setName] = useState(""), [phone, setPhone] = useState("");
   const rect = anchor.current?.getBoundingClientRect();
   const style: CSSProperties = rect ? { position: "fixed", zIndex: 1100, width: 250, top: rect.bottom + 5, left: Math.max(8, rect.right - 250) } : {};
+  if(nameOnly)return <InvoicePartyName label={tr("اسم العميل")} anchor={anchor} onDone={onDone} cancel={cancel} style={style}/>;
   return createPortal(<form className="pos-quick-customer-popover" style={style} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); cancel(); window.requestAnimationFrame(() => anchor.current?.focus()); } }} onSubmit={async event => { event.preventDefault(); const id = await run({ type: "party.create", partyType: "customer", name, phone }, tr("تمت إضافة العميل")); onDone(id); }}><label>{tr("اسم العميل")}<input autoFocus required value={name} onChange={e => setName(e.target.value)} /></label><label>{tr("رقم الهاتف")} <small>{tr("اختياري")}</small><input dir="ltr" value={phone} onChange={e => setPhone(e.target.value)} /></label><div><button className="primary">{tr("حفظ")}</button><button type="button" className="soft" onClick={cancel}>{tr("إلغاء")}</button></div></form>, document.body);
 }
-function QuickSupplier({ anchor, run, onDone, cancel }: { anchor: React.RefObject<HTMLButtonElement | null>; run: RunCommand; onDone: (id: string) => void; cancel: () => void }) {
+function QuickSupplier({ anchor, run, onDone, cancel, nameOnly }: { nameOnly?: boolean; anchor: React.RefObject<HTMLButtonElement | null>; run: RunCommand; onDone: (id: string) => void; cancel: () => void }) {
   const [name, setName] = useState(""), [phone, setPhone] = useState("");
   const rect = anchor.current?.getBoundingClientRect();
   const style: CSSProperties = rect ? { position: "fixed", zIndex: 1100, width: 250, top: rect.bottom + 5, left: Math.max(8, rect.right - 250) } : {};
+  if(nameOnly)return <InvoicePartyName label={tr("اسم المورد *")} anchor={anchor} onDone={onDone} cancel={cancel} style={style}/>;
   return createPortal(<form className="pos-quick-customer-popover" style={style} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); cancel(); window.requestAnimationFrame(() => anchor.current?.focus()); } }} onSubmit={async event => { event.preventDefault(); const id = await run({ type: "party.create", partyType: "supplier", name, phone }, tr("تمت إضافة المورد")); onDone(id); }}><label>{tr("اسم المورد *")}<input autoFocus required value={name} onChange={e => setName(e.target.value)} /></label><label>{tr("رقم الهاتف")} <small>{tr("اختياري")}</small><input dir="ltr" value={phone} onChange={e => setPhone(e.target.value)} /></label><div><button className="primary">{tr("حفظ")}</button><button type="button" className="soft" onClick={cancel}>{tr("إلغاء")}</button></div></form>, document.body);
 }
 function Purchases({ data, run, openDoc, editRequest, clearEditRequest, requestPrint, registerEditorGuard, prepareEditorReplacement }: { data: BootstrapData; run: RunCommand; openDoc: (id: string) => void; editRequest: string | null; clearEditRequest: () => void; requestPrint: (id: string) => void; registerEditorGuard: RegisterEditorGuard; prepareEditorReplacement: () => Promise<boolean> }) {
   const {locale}=useI18n(),confirmAction=useAppConfirm();
-  const canCreatePurchase=canUseCapability(data.principal,"purchases.create"),canEditPurchase=canUseCapability(data.principal,"purchases.edit"),canDeletePurchase=canUseCapability(data.principal,"purchases.delete"),canCreateSupplier=canUseCapability(data.principal,"suppliers.create"),canCreateWarehouse=canUseCapability(data.principal,"warehouses.create");
+  const cloudInvoiceOnly=Boolean(data.cloud&&!data.cloud.full);
+  const canCreatePurchase=canUseCapability(data.principal,"purchases.create"),canEditPurchase=canUseCapability(data.principal,"purchases.edit"),canDeletePurchase=canUseCapability(data.principal,"purchases.delete"),canCreateSupplier=cloudInvoiceOnly?(canCreatePurchase||canEditPurchase):canUseCapability(data.principal,"suppliers.create"),canCreateWarehouse=canUseCapability(data.principal,"warehouses.create");
   const historyDocuments=useMemo(()=>data.documents.filter(document => document.kind === "purchase" && document.status === "posted"),[data.documents]);
   const [partyId, setPartyId] = useSessionDraft("purchase-party", "");
   const [warehouseDraft, setWarehouseId] = useSessionDraft("purchase-warehouse", "");
@@ -1304,7 +1363,7 @@ function Purchases({ data, run, openDoc, editRequest, clearEditRequest, requestP
   const defaultPurchaseWarehouseId=soleWarehouseId(data.warehouses), warehouseId=warehouseSelectionId(data.warehouses,warehouseDraft,Boolean(editingDocumentId));
   const details = lines.flatMap(line => { const product = data.products.find(p => p.id === line.productId); return product ? [{ line, product }] : []; });
   const accounted = lines.map(l=>normalizeLine(data.products.find(p=>p.id===l.productId),l,"unitPrice")), total=invoiceDraftInvoiceTotal(accounted,"unitPrice"), state=split(total,tenders,invoiceAccounts(data,editingDocument)), payment=state.needsParty?"note":tenders[0].method, resetTenders=()=>setTenders([{method:"",amount:null}]), incomplete=!!state.reason||(state.needsParty&&!partyId);
-  const currentSupplier=partyId?data.parties.find(p=>p.id===partyId&&supportsPartyRole(p,"supplier")):null,supplierOptions=[...(editingDocument&&currentSupplier?.isArchived?[{value:currentSupplier.id,label:`${partyChoiceLabel(currentSupplier)} (${tr("مؤرشف")})`,search:currentSupplier.phone}]:[]),...data.parties.filter(p=>p.isArchived!==true&&supportsPartyRole(p,"supplier")).map(p=>({value:p.id,label:partyChoiceLabel(p),search:p.phone}))];
+  const currentSupplier=partyId?data.parties.find(p=>p.id===partyId&&supportsPartyRole(p,"supplier")):null,supplierOptions=[...invoicePartyDraft(cloudInvoiceOnly,partyId),...(editingDocument&&currentSupplier?.isArchived?[{value:currentSupplier.id,label:`${partyChoiceLabel(currentSupplier)} (${tr("مؤرشف")})`,search:currentSupplier.phone}]:[]),...data.parties.filter(p=>p.isArchived!==true&&supportsPartyRole(p,"supplier")).map(p=>({value:p.id,label:partyChoiceLabel(p),search:p.phone}))];
   const contentChanged = () => !editingDocument ||
     JSON.stringify({ lines, tenders, partyId, warehouseId }) !== JSON.stringify(purchaseEditorValues(editingDocument, data));
   const dates = invoiceDayFields(invoiceDay, editingDocument);
@@ -1368,7 +1427,7 @@ function Purchases({ data, run, openDoc, editRequest, clearEditRequest, requestP
   return <section className="transaction-page"><div className="transaction-workspace purchase-workspace">
     <div className="workspace-discovery"><FramedSection title={tr("بحث المنتجات")} className="search-panel"><SearchProducts inputRef={productSearchRef} data={data} query={query} setQuery={setQuery} onPick={pick} mode="purchase" warehouseId={warehouseId} collapseResultsWhenIdle /></FramedSection><InvoiceQuickBrowser title={tr("سجل فواتير الشراء")} docs={historyDocuments} openDoc={id => { const document = data.documents.find(item => item.id === id); if (document) loadDocument(document); }} /></div>
     <FramedSection title={tr("فاتورة الشراء")} className="invoice-card workspace-invoice"><InvoiceEditorToolbar number={editingDocument ? displayDocumentNumber(editingDocument) : String(data.nextDocumentSequences.purchase)} newInvoice={newInvoice} scanner={<BarcodeScanner products={activeProducts(data.products)} onScan={pick} enabled={purchaseScannerEnabled} onEnabledChange={setPurchaseScannerEnabled} />} /><div className={lines.length ? "invoice-preview has-items" : "invoice-preview"}><div className="erp-table-wrap invoice-preview-list"><table className="erp-table invoice-table" aria-label={tr("منتجات فاتورة الشراء")}><colgroup><col style={{width:"38%"}}/><col style={{width:"14%"}}/><col style={{width:"17%"}}/><col style={{width:"19%"}}/><col style={{width:"12%"}}/></colgroup><thead><tr><th>{tr("الاسم")}</th><th>{tr("الكمية")}</th><th>{tr("سعر الشراء")}</th><th>{tr("المجموع")}</th><th>{tr("حذف")}</th></tr></thead><tbody>{details.map(({line, product}) => <tr key={product.id} onClick={() => setSelectedLine(product.id)} className={selectedLine === product.id ? "selected" : ""}><td className="name-cell"><ProductName name={product.name}/></td><td className="num-cell"><MixedQuantity product={product} line={line} field="unitPrice" change={(next:DraftLine)=>setLines(prev=>prev.map(x=>x.productId===next.productId?next:x))}><Num ariaLabel={tr("الكمية")} value={line.quantity} onChange={value => updatePurchaseLine(product, { quantity: value })} /></MixedQuantity></td><td className="num-cell"><span className="price-entry" onBlur={()=>setLines(prev=>prev.map(x=>x.productId===line.productId&&x.priceTouched&&+x.unitPrice>0?lockPack(product,x,"unitPrice"):x))}><Num ariaLabel={tr("السعر")} value={line.unitPrice} onChange={value => updatePurchaseLine(product, { unitPrice: value })} /></span><PriceBasis product={product} line={line} field="unitPrice"/></td><td className="num-cell"><Num className="invoice-line-total-input" ariaLabel={tr("مجموع السطر")} value={line.lineTotal ?? invoiceDraftTotalText(normalizeLine(product,line,"unitPrice"),"unitPrice")} onChange={value=>updatePurchaseLine(product,{lineTotal:value})}/></td><td className="action-cell"><button type="button" className="row-delete" aria-label={tr("ui.deleteItem",{name:product.name})} onClick={event => { event.stopPropagation(); setLines(current => current.filter(item => item.productId !== product.id)); }}><X /></button></td></tr>)}{!details.length && <tr className="invoice-empty-row"><td colSpan={5}>{tr("الفاتورة فارغة")}</td></tr>}</tbody></table></div></div></FramedSection>
-    <FramedSection title={tr("الدفع")} className="workspace-checkout purchase-checkout"><div className="checkout-layout"><div className="checkout-body purchase-details"><CompactPaymentSelector draft={tenders} setDraft={setTenders} hasLines={!!lines.length} selectRef={paymentRef} result={state} accounts={data.paymentAccounts} partyId={partyId} partyLabel={tr("المورد")} partyField={<><div className="purchase-supplier" data-requirement-missing={lines.length>0&&payment==="note"&&!partyId?"true":undefined}><SearchableSelect triggerRef={supplierRef} value={partyId} onChange={setPartyId} placeholder={tr("اختر المورد")} searchPlaceholder={tr("ابحث باسم المورد أو رقم الهاتف")} floating allowEmpty={payment !== "note"} options={supplierOptions} /></div>{canCreateSupplier&&<button ref={quickSupplierButton} type="button" className="pos-quick-customer-button" aria-label={tr("إضافة المورد")} title={tr("إضافة المورد")} onClick={() => setQuickSupplier(value => !value)}><Plus /></button>}</>}/><InvoiceAccountingDate day={invoiceDay} onChange={setInvoiceDay} document={editingDocument} />{quickSupplier&&canCreateSupplier && <QuickSupplier anchor={quickSupplierButton} run={run} cancel={() => setQuickSupplier(false)} onDone={id => { setPartyId(id); setQuickSupplier(false); }} />}<CheckoutInvoiceActions printAfterSave={printAfterSave} setPrintAfterSave={setPrintAfterSave} onDelete={deletePurchase} canDelete={!editingDocument||canDeletePurchase} disabled={!editingDocument && !lines.length} /><label data-requirement-missing={lines.length>0&&!warehouseId?"true":undefined}>{tr("مخزن الاستلام")}<SearchableSelect triggerRef={warehouseRef} value={warehouseId} onChange={setWarehouseId} placeholder={tr("اختر المخزن")} searchPlaceholder={tr("ابحث عن مخزن")} floating options={activeWarehouses(data.warehouses).map(w => ({ value: w.id, label: w.name }))} /></label>{canCreateWarehouse&&<button className="link purchase-add-warehouse" onClick={() => setAddingWh(!addingWh)}><Plus />  {tr("إضافة مخزن")}</button>}{addingWh&&canCreateWarehouse && <InlineCreate label={tr("اسم المخزن")} onSave={async name => { await run({ type: "warehouse.create", name }, tr("تمت إضافة المخزن")); setAddingWh(false); }} />}</div><div className="checkout-footer"><div className="total invoice-total"><span>{tr("الإجمالي")}</span><strong>{money(total)}</strong></div>{(editingDocumentId?canEditPurchase:canCreatePurchase)&&<BlockedAction reasons={!dateOnly && lines.length?[...(!warehouseId?[{id:"warehouse",label:tr("مخزن الاستلام")}]:[]),...(payment==="note"&&!partyId?[{id:"supplier",label:tr("المورد")}]:[]),...(state.reason?[{id:"payment",label:tr("وسيلة الدفع")}]:[])]:[]}><button className="primary wide" disabled={!dateOnly && (!warehouseId || !lines.length || incomplete)} onClick={() => void submit()}>{editingDocumentId ? tr("حفظ التعديلات") : tr("إتمام الشراء")}</button></BlockedAction>}</div></div></FramedSection>
+    <FramedSection title={tr("الدفع")} className="workspace-checkout purchase-checkout"><div className="checkout-layout"><div className="checkout-body purchase-details"><CompactPaymentSelector draft={tenders} setDraft={setTenders} hasLines={!!lines.length} selectRef={paymentRef} result={state} accounts={data.paymentAccounts} partyId={partyId} partyLabel={tr("المورد")} partyField={<><div className="purchase-supplier" data-requirement-missing={lines.length>0&&payment==="note"&&!partyId?"true":undefined}><SearchableSelect triggerRef={supplierRef} value={partyId} onChange={setPartyId} placeholder={tr("اختر المورد")} searchPlaceholder={tr("ابحث باسم المورد أو رقم الهاتف")} floating allowEmpty={payment !== "note"} options={supplierOptions} /></div>{canCreateSupplier&&<button ref={quickSupplierButton} type="button" className="pos-quick-customer-button" aria-label={tr("إضافة المورد")} title={tr("إضافة المورد")} onClick={() => setQuickSupplier(value => !value)}><Plus /></button>}</>}/><InvoiceAccountingDate day={invoiceDay} onChange={setInvoiceDay} document={editingDocument} />{quickSupplier&&canCreateSupplier && <QuickSupplier nameOnly={cloudInvoiceOnly} anchor={quickSupplierButton} run={run} cancel={() => setQuickSupplier(false)} onDone={id => { setPartyId(id); setQuickSupplier(false); }} />}<CheckoutInvoiceActions printAfterSave={printAfterSave} setPrintAfterSave={setPrintAfterSave} onDelete={deletePurchase} canDelete={!editingDocument||canDeletePurchase} disabled={!editingDocument && !lines.length} /><label data-requirement-missing={lines.length>0&&!warehouseId?"true":undefined}>{tr("مخزن الاستلام")}<SearchableSelect triggerRef={warehouseRef} value={warehouseId} onChange={setWarehouseId} placeholder={tr("اختر المخزن")} searchPlaceholder={tr("ابحث عن مخزن")} floating options={activeWarehouses(data.warehouses).map(w => ({ value: w.id, label: w.name }))} /></label>{canCreateWarehouse&&<button className="link purchase-add-warehouse" onClick={() => setAddingWh(!addingWh)}><Plus />  {tr("إضافة مخزن")}</button>}{addingWh&&canCreateWarehouse && <InlineCreate label={tr("اسم المخزن")} onSave={async name => { await run({ type: "warehouse.create", name }, tr("تمت إضافة المخزن")); setAddingWh(false); }} />}</div><div className="checkout-footer"><div className="total invoice-total"><span>{tr("الإجمالي")}</span><strong>{money(total)}</strong></div>{(editingDocumentId?canEditPurchase:canCreatePurchase)&&<BlockedAction reasons={!dateOnly && lines.length?[...(!warehouseId?[{id:"warehouse",label:tr("مخزن الاستلام")}]:[]),...(payment==="note"&&!partyId?[{id:"supplier",label:tr("المورد")}]:[]),...(state.reason?[{id:"payment",label:tr("وسيلة الدفع")}]:[])]:[]}><button className="primary wide" disabled={!dateOnly && (!warehouseId || !lines.length || incomplete)} onClick={() => void submit()}>{editingDocumentId ? tr("حفظ التعديلات") : tr("إتمام الشراء")}</button></BlockedAction>}</div></div></FramedSection>
   </div></section>;
 
 }
