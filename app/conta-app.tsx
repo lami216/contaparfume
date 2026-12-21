@@ -4,6 +4,7 @@ import {reportCostUnknown,reportHasUnknownCost,reportCostExportValue} from "./re
 import { invoiceEffectiveDay, validInvoiceDay } from "../lib/invoice-dates";
 import { ShopDayContext, useCurrentShopDay, useShopClock, useShopPeriod, useShopRange } from "./use-current-shop-day";
 import { shopDayAt } from "../lib/shop-day";
+import InvoiceDateAlerts from "./invoice-date-alerts";
 import { cloudHeaders, invoiceDayChoice, invoiceDayFields, invoiceEditorDay, newInvoiceDayFields, editorIsCurrent, sendAccountingCommand, type EditorVersion, type ReviewInvoiceDay } from "./invoice-editor-date";
 import { formatAccountingDateTime, invoiceTableDate, formatInvoiceDateTime, formatInvoiceReportDay, formatOperationDateTime, formatOperationDay, invoiceDateSortValue, invoiceHistoryDisplayDay } from "./invoice-date-display";
 import { formatInvoiceDayLabel } from "./i18n/formatting";
@@ -665,7 +666,7 @@ function ContaAppContent({onlineShop}:{onlineShop?:string}) {
             <Menu />
           </button>
           {partyDetail?<button className="page-title-back" onClick={()=>setPartyDetail(null)}><h1>{tr(partyPresentation[resolvePartyType(partyDetail)].plural)}</h1></button>:<h1>{tr([...nav, ...invoiceNav, ...warehouseNav, ...partyNav].find((n) => n.id === view)?.label ?? "")}</h1>}
-          <button className="icon refresh" title={tr("تحديث البيانات")} aria-label={tr("تحديث البيانات")} onClick={requestPageRefresh}><RefreshCw /></button><div className="page-utilities"><time dateTime={today} title={tr("invoice.accountingDate")+" · "+tr("settings.dayCutoff")+" "+(data.dayCutoff??"00:00")} suppressHydrationWarning><span className="today-long">{localizedDate(today,{weekday:"long",day:"numeric",month:"long",year:"numeric",timeZone:"UTC"})}</span><span className="today-short">{localizedDate(today,{weekday:"short",day:"numeric",month:"short",timeZone:"UTC"})}</span></time></div>
+          <button className="icon refresh" title={tr("تحديث البيانات")} aria-label={tr("تحديث البيانات")} onClick={requestPageRefresh}><RefreshCw /></button><div className="page-utilities">{(data.cloud?.full||data.principal.principalType==="owner" || (data.principal.principalType==="user" && can("settings.users.manage") && can("activity.view"))) && <InvoiceDateAlerts cloud={data.cloud}/>}<time dateTime={today} title={tr("invoice.accountingDate")+" · "+tr("settings.dayCutoff")+" "+(data.dayCutoff??"00:00")} suppressHydrationWarning><span className="today-long">{localizedDate(today,{weekday:"long",day:"numeric",month:"long",year:"numeric",timeZone:"UTC"})}</span><span className="today-short">{localizedDate(today,{weekday:"short",day:"numeric",month:"short",timeZone:"UTC"})}</span></time></div>
         </header>
         <div className="content">
           {savingCommands>0?<div className="toast command-saving" role="status" aria-live="polite" data-command-pending={savingCommands}>{tr("command.saving")}</div>:notice&&<div className="toast">{notice}</div>}

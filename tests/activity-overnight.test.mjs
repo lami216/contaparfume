@@ -85,7 +85,13 @@ test('the changes journal preserves overnight and manual perfume invoices on the
     quantityMl:5,totalPrice:15,paymentMethod:'cash',cashAmount:15});
   // The operator can select a civil date explicitly during the overnight
   // window. It must still be visible even when it equals the calendar day.
+  const { GET: notices } = await import('../app/api/invoice-date-alerts/route.ts');
+  const pending = () => notices(request('/api/invoice-date-alerts')).then(data);
+  assert.deepEqual(await pending(), { rows: [], total: 0 });
   const manual = await save({ ...sale, businessDate: '2027-01-01' });
+  const reviewed = await pending();
+  assert.equal(reviewed.total, 1);
+  assert.deepEqual(reviewed.rows.map(row => [row.actor, row.operation, row.after]), [['Cashier', 'sale.post', '2027-01-01']]);
   t.mock.timers.tick(midnight + 4 * 60 * 60 * 1000 - 1 - Date.now());
   const end = await save(sale);
   t.mock.timers.tick(1);

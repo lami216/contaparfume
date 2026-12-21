@@ -17,6 +17,7 @@ import { GET as health } from "../app/api/accounting-health/route.ts";
 import { GET as opening } from "../app/api/product-opening/route.ts";
 import { PUT as branding } from "../app/api/settings/branding/route.ts";
 import { PUT as currency } from "../app/api/settings/currency/route.ts";
+import { GET as notices, POST as acknowledge } from "../app/api/invoice-date-alerts/route.ts";
 import { GET as owners } from "../app/api/owners/route.ts";
 
 // This module is imported by the authenticated V7 service, never by an app route.
@@ -33,6 +34,8 @@ const routes = new Map<string, (request: Request) => Promise<Response>>([
   ["PUT /api/settings/branding", branding],
   ["PUT /api/settings/currency", currency],
   ["GET /api/owners", owners],
+  ["GET /api/invoice-date-alerts", notices],
+  ["POST /api/invoice-date-alerts", acknowledge],
 ]);
 
 export type DesktopContext = {

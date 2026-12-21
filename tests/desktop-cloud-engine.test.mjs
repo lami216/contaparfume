@@ -100,12 +100,28 @@ test("invoice review is confined to its approved shop and device and does not in
   const result = ok(await engine(device,save));
   assert.equal(result.events.find(e=>e.kind==="sale").day,"2026-01-31");
   assert.equal(ok(await engine(device,save)).revision,result.revision);
+
+  // The approved peer can review a manual date. The author and other shops cannot.
+  const path = "/api/invoice-date-alerts";
+  assert.equal(ok(await engine(device,read(path))).body.total,0);
+  assert.equal(ok(await engine(shop,read(path))).body.total,0);
+  const pending = ok(await engine(second,read(path)));
+  assert.equal(pending.body.total,1);
+  const [row] = pending.body.rows;
+  assert.deepEqual([row.actor,row.operation,row.after],["A","sale.post","2026-01-31"]);
+  const receipt = { ...write(pending.revision,{ids:[row.id]}), path };
+  assert.equal((await engine(device,receipt)).status,400);
+  assert.equal((await engine(second,{...receipt,revision:0})).status,409);
+  ok(await engine(second,receipt));
+  engine.close();
+  assert.equal(ok(await engine(second,read(path))).body.total,0);
+  assert.equal(ok(await engine(device,read())).body.documents.filter(d=>d.kind==="sale").length,1);
 });
 
 test("the server dispatch table excludes local-only routes and rejects malformed or unversioned writes",async t => {
   const engine = await setup(t);
   for (const path of ["/api/license/install","/api/settings/users","/api/settings/restore","/api/desktop/backup",
-    "/api/unified","/api/cloud/../bootstrap","/api/invoice-date-alerts"]) {
+    "/api/unified","/api/cloud/../bootstrap"]) {
     assert.equal((await engine(device,read(path))).status,403);
   }
   assert.equal((await engine({...device,edition:"standard"},read())).status,403);

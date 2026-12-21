@@ -3316,3 +3316,35 @@ html[dir="rtl"] .name-cell:has(> .product-name-hover) {
   line-height: 1.65;
   color: #435c54;
 }
+
+.page-utilities .date-alert-button { display:inline-flex; align-items:center; gap:7px; min-height:30px; padding:3px 10px; border-radius:7px; background:#fff3da; border:1px solid #e8b557; color:#804000; font-weight:700; font-size:13px; }
+.date-alert-button b { display:inline-grid; place-items:center; border-radius:100px; padding:0 5px; min-width:20px; height:20px; background:#99410c; color:#fff; font:700 12px/1.1 system-ui; }
+.date-review { width:min(650px,94vw); max-height:85dvh; padding:0; margin:auto; border:1px solid #ced9e3; border-radius:14px; color:#182d43; background:white; box-shadow:0 18px 60px #0f284534; }
+.date-review[open] { display:flex; flex-direction:column; }
+.date-review::backdrop { background:#12243977; }
+.date-review-heading,.date-review-actions,.date-review-event { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.date-review-heading { padding:15px 20px 4px; color:#874208; }
+.date-review-heading h2 { margin:0; color:#182d43; font-size:19px; }
+.date-review-heading .icon { margin-inline-start:auto; }
+.date-review > p { margin:0; padding:0 20px 13px; color:#516278; font-size:13px; }
+.date-review > p[role="alert"] { color:#a32020; padding-top:8px; }
+.date-review-list { padding:0 20px; margin:0; list-style:none; overflow:auto; min-height:0; border-block:1px solid #dbe4ec; }
+.date-review-list li { padding:15px 0; overflow-wrap:anywhere; }
+.date-review-list li + li { border-block-start:1px solid #dbe4ec; }
+.date-review-event { justify-content:space-between; font-size:14px; }
+.date-review-event strong { color:#173f72; font-size:16px; }
+.date-review-event span bdi { font-weight:700; }
+.date-review-list dl { display:grid; grid-template-columns:1.2fr repeat(2,minmax(0,1fr)); gap:8px; margin:10px 0 0; padding:9px 12px; background:#f4f7fa; border-radius:7px; }
+.date-review-list dl:has(>div:only-child),.date-review-list dl:has(>div:nth-child(2):last-child) { grid-template-columns:1fr 1fr; }
+.date-review-list dt,.date-review-list small { color:#50647a; font-size:12px; }
+.date-review-list small { display:block; margin-top:7px; }
+.date-review-list dd { margin:3px 0 0; font-size:14px; font-weight:700; font-variant-numeric:tabular-nums; }
+.date-review-list dl > div:last-child dd { color:#974608; }
+.date-review-actions { justify-content:flex-end; padding:13px 20px; }
+.date-review-actions button { min-height:37px; padding:5px 13px; }
+@media(max-width:820px){.page-utilities:has(.date-alert-button) > time {display:none;}}
+@media(max-width:560px){
+  .date-alert-button span {display:none;}
+  .date-review-list dl {grid-template-columns:1fr 1fr;}
+  .date-review-list dl > div:first-child {grid-column:1/-1;}
+}
