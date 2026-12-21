@@ -17,7 +17,7 @@ const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache
 const reads=new Set(["/api/bootstrap","/api/reports","/api/owners","/api/activity","/api/history","/api/product-opening","/api/accounting-health","/api/invoice-date-alerts"]);
 const legacyRights=new Set(["pos.view","pos.create","pos.edit","pos.delete","records.view","purchases.view","purchases.create","purchases.edit","purchases.delete",
   "products.view","products.create","customers.view","suppliers.view","warehouses.view","warehouses.inventory.view","banks.view","banks.movements.view","expenses.view",
-  "expenses.create","expenses.edit","expenses.delete","reports.view","activity.view","activity.export"]);
+  "expenses.create","expenses.edit","expenses.delete","reports.view","activity.view","activity.export","settings.view"]);
 
 async function nativeRequest(s:CloudSession,request:Request,path:string,revision:number|undefined){
   const writing=request.method!=="GET";
@@ -48,7 +48,7 @@ async function applyLegacy(s:CloudSession,request:Request,db:SqliteDatabase,stat
     if(typeof body.businessDate==="string" && /^(sale|purchase)\.(post|update)$/.test(String(body.type))){
       const found=body.documentId?state.docs.find(d=>d.entityId===body.documentId):undefined;
       const before=found?String(found.day):null;
-      if(body.businessDate!==before)assertInvoiceReview(review,body.businessDate,before,new Date(),"00:00");
+      if(body.businessDate!==before)assertInvoiceReview(review,body.businessDate,before,new Date(),typeof state.dayCutoff==="string"?state.dayCutoff:"00:00");
     }
     const wire=cloudCommand(body,state,s.events,key);
     record={hash,wire};

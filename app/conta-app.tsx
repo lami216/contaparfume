@@ -779,7 +779,7 @@ function GeneralSettings({data,reload}:{data:BootstrapData;reload:(options?:{blo
   const {locale,t}=useI18n();
   const [branding,setBranding]=useState(data.branding),[currency,setCurrency]=useState(data.currency),[newCurrencyCode,setNewCurrencyCode]=useState(""),[currencySaving,setCurrencySaving]=useState(false),[saving,setSaving]=useState(false),[notice,setNotice]=useState("");
   const canBrand=data.principal.principalType==="owner"||data.principal.permissions.includes("settings.branding.manage");
-  const canSetCutoff=data.cloud?.full||data.principal.principalType==="owner"||data.principal.principalType==="local";
+  const canSetCutoff=!!data.cloud||data.principal.principalType==="owner"||data.principal.principalType==="local";
   const [cutoffDraft,setCutoffDraft]=useState<string|null>(null);
   const savedCutoff=data.dayCutoff??"00:00",dayCutoff=cutoffDraft??savedCutoff;
   const cutoffDirty=canSetCutoff&&dayCutoff!==savedCutoff;

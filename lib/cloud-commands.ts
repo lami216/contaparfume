@@ -1,6 +1,6 @@
 import { invoiceAmountNumber, resolveInvoiceLineTotal, sumInvoiceLineTotals } from "../app/invoice-line-amount.ts";
 import { validInvoiceDay } from "./invoice-dates.ts";
-import { shopDayAt } from "./shop-day.ts";
+import { shopDayAt, validDayCutoff } from "./shop-day.ts";
 import { FRAGRANCE_DEFAULT_CATEGORY } from "./perfume-system-categories.ts";
 import { cloudCategoryId, cloudDocumentRevision, cloudMethods, cloudPartyId, cloudWarehouseId } from "./cloud-projection.ts";
 
@@ -161,6 +161,12 @@ export function cloudCommand(body:Row, state:Row, events:Row[], requestId:string
   const revision=state.revision;
   check(Number.isSafeInteger(revision)&&Number(revision)>=0,"أعد تحميل المتجر",409);
   const base={shopId:text(state.shopId),requestId:text(requestId),revision};
+  if(body.type==="day-cutoff.update"){
+    fields(body,["type","dayCutoff"]);
+    check(validDayCutoff(state.dayCutoff),"حدّث خادم المتجر قبل تعديل وقت انتهاء اليوم",409);
+    check(validDayCutoff(body.dayCutoff),"وقت انتهاء اليوم غير صالح");
+    return {...base,kind:"settings",action:"update",dayCutoff:body.dayCutoff};
+  }
   if (body.type==="product.create") return {...base,...product(body,products)};
   const operation=/^(sale|purchase|expense)\.(post|update|void)$/.exec(String(body.type));
   check(operation,"هذه العملية غير متاحة في إصدار المتجر السحابي الحالي. لم يُحفظ أي تغيير.",409);
@@ -171,7 +177,9 @@ export function cloudCommand(body:Row, state:Row, events:Row[], requestId:string
     if (body.expectedRevision!==undefined) check(body.expectedRevision===cloudDocumentRevision(old,events),
       "تغيّرت الفاتورة منذ فتحها. أعد فتحها قبل التعديل.",409);
   } else check(!present(body.documentId),"رقم الفاتورة غير صالح");
-  const command={...base,kind,action,...(old?{entityId:old.entityId}:{})};
+  const explicit=kind==="expense"?body.occurredAt:body.businessDate;
+  const command={...base,kind,action,...(old?{entityId:old.entityId}:validDayCutoff(state.dayCutoff)?
+    (explicit==null?{autoDay:true}:{explicitDay:true}):{})};
   const reference=["type","documentId","expectedRevision"];
   if (action==="void") {
     fields(body,reference);

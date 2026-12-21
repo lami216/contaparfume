@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { SqliteDatabase, DbDocument as Row } from "./sqlite.ts";
+import { saveDayCutoff } from "./shop-day-settings.ts";
+import { validDayCutoff } from "./shop-day.ts";
 import { validInvoiceDay } from "./invoice-dates.ts";
 import { ACTIVITY_ACTION, activityValues } from "./activity.ts";
 import { INVOICE_BRANDING_ID, DEFAULT_INVOICE_BRANDING } from "./invoice-branding.ts";
@@ -83,6 +85,7 @@ function asDocument(d:Row, createdAt:string, revision:number, snapshot?:Row):Row
     ...(legacy ? {legacy:true} : {}),
     ...(expense ? {operationDateVersion:1} : {invoiceDateVersion:1}),
     businessDate:day,recordedAt:createdAt,createdAt,
+    ...(validDayCutoff(d.dayCutoff)?{dayCutoff:d.dayCutoff}:{}),
     // Desktop expense reports select by the accounting prefix, retaining the real clock independently.
     occurredAt:expense ? day + createdAt.slice(10) : createdAt,
     ...(revision && snapshot ? {updatedAt:snapshot.at} : {}),
@@ -241,6 +244,7 @@ export async function projectCloud(db:SqliteDatabase, state:Row, events:Row[]):P
         paymentMethod:account.id,paymentCode:account.code,direction:sale ? "in" : "out",amount:t.amount,
         revision:doc.revision,type:doc.kind,status:"posted",note:doc.note,occurredAt:doc.occurredAt,
         recordedAt:doc.recordedAt,businessDate:doc.businessDate,operationDateVersion:1,
+        ...(doc.dayCutoff?{dayCutoff:doc.dayCutoff}:{}),
       });
     }
   }
@@ -258,6 +262,7 @@ export async function projectCloud(db:SqliteDatabase, state:Row, events:Row[]):P
           json_extract(data_json,'$.documentId'),json_extract(data_json,'$.paymentMethod'))`);
     }
     await db.collection("warehouses").insertOne({id:cloudWarehouseId,name:warehouseName,isSalesDefault:true});
+    if(validDayCutoff(state.dayCutoff))await saveDayCutoff(db,state.dayCutoff);
     await db.collection("appSettings").insertOne({_id:INVOICE_BRANDING_ID,...DEFAULT_INVOICE_BRANDING,
       storeName:value(state.shopName).slice(0,80)||DEFAULT_INVOICE_BRANDING.storeName});
     await db.collection("paymentAccounts").insertMany([...accounts.values()]);
