@@ -1,45 +1,117 @@
-name: Verify patched plist compatibility (no installer)
+name: Build Windows desktop
 on:
+  workflow_dispatch:
   push:
-    branches: ['feat/conta-unified-v7-20261217']
+    branches:
+      - main
+      - "fix/**"
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
+  actions: read
 jobs:
-  verify-compat:
+  build:
+    # Keep the VS2022 image pinned until the complete packaged Windows smoke is green elsewhere.
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: {node-version: 22, cache: npm}
-      - name: Check official upstream package versions and pinned lock
+      # better-sqlite3 13 already ships the N-API binary used by this app. Avoid
+      # an unnecessary node-gyp rebuild, then install Electron explicitly.
+      - run: npm ci --ignore-scripts
+        id: dependencies
+      - run: node node_modules/electron/install.js
+      - name: Audit locked runtime and build dependencies
+        run: npm audit --audit-level=moderate
+      - name: Prepare audited plist compatibility for pinned Windows build tools
+        run: node scripts/prepare-plist-compat.mjs
+      - name: Prove the settled-batch return blocker on the exact previous source
+        run: node scripts/prove-perfume-settlement-baseline.mjs
+      - run: npx tsc --noEmit
+      - name: Exercise invoices, opening debts, workers, perfume and reports on isolated synthetic data
+        run: node --import tsx --test scripts/payroll-ui-smoke.mjs
+      - name: Upload worker UI evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Perfume-worker-UI-${{ github.run_number }}
+          path: test-output/payroll-ui/
+          if-no-files-found: ignore
+          retention-days: 14
+      - run: npm test
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run test:production-legacy
+      - run: npm run desktop:prepare
+      - run: npm run desktop:rebuild-native
+      - run: npm run desktop:test-native
+      - run: npm run desktop:test-server
+      - run: npm run desktop:dist:win
+      - run: npm run desktop:test-packaged
+      # Fail closed on exact prior artifact expiration/unavailability; never downgrade
+      # the release criterion to a marker-only fresh install.
+      - name: Require the exact successful previous Windows artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          npm view electron-builder dist-tags --json
-          npm view app-builder-lib@latest version dependencies.plist --json
-          npm view app-builder-lib@next version dependencies.plist --json
-          npm view @electron/osx-sign@latest version dependencies.plist --json
-          npm view @electron/universal@latest version dependencies.plist --json
-          npm audit --audit-level=moderate
-      - run: npm ci --ignore-scripts --no-fund --no-audit
-      - name: Identify exact compatibility-only import adaptations and verify
+          $ErrorActionPreference = 'Stop'
+          $run = gh api 'repos/lami216/contaparfume/actions/runs/50819594274' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.head_sha -ne '7b4170d84e9ca396dde83262a8af43661421fab1' -or $run.head_branch -ne 'feat/conta-unified-v7-20261217' -or $run.conclusion -ne 'success') { throw 'Verified prior workflow identity changed' }
+          $artifact = gh api 'repos/lami216/contaparfume/actions/artifacts/17447210205' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $artifact.id -ne 17447210205 -or $artifact.name -ne 'AlKarna-Perfume-Windows-x64-571' -or $artifact.expired -or $artifact.workflow_run.id -ne 50819594274 -or $artifact.workflow_run.head_sha -ne '7b4170d84e9ca396dde83262a8af43661421fab1' -or $artifact.digest -ne 'sha256:88c511136b27b5b848d012c46d63e6b927d69e7aa82d07fc9d71f279c8961515') { throw 'Original previous installer artifact unavailable or not the exact verified archive' }
+      - name: Download original previous installer by immutable artifact identity
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: 17447210205
+          run-id: 50819594274
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/previous-alkarna
+          merge-multiple: true
+      - name: Require genuine in-place installed-app upgrade and repeat installation
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          & scripts/test-windows-installer-upgrade.ps1 -Edition perfume -PreviousSetupPath (Join-Path $env:RUNNER_TEMP 'previous-alkarna/AlKarna-Perfume-0.1.43-Setup-x64.exe') -CandidateSetupPath 'dist/AlKarna-Perfume-0.1.44-Setup-x64.exe' -EvidencePath 'test-output/installer-upgrade'
+      - name: Upload installer upgrade evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: AlKarna-Perfume-in-place-upgrade-${{ github.run_number }}
+          path: test-output/installer-upgrade/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Verify Windows artifacts
         shell: pwsh
         run: |
-          @'
-          const fs=require('node:fs'),p=require('node:path'),crypto=require('node:crypto'),assert=require('node:assert/strict');
-          const packages={'app-builder-lib':'27.0.0-alpha.17','@electron/osx-sign':'2.7.2','@electron/universal':'3.0.6'};
-          const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
-          assert.equal(JSON.parse(fs.readFileSync('node_modules/plist/package.json','utf8')).version,'5.0.1');
-          let changes=[];
-          for(const [name,version] of Object.entries(packages)){
-            const root=p.resolve('node_modules',name);assert.equal(JSON.parse(fs.readFileSync(p.join(root,'package.json'),'utf8')).version,version);
-            const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>{const child=p.join(dir,e.name);return e.isDirectory()&&e.name!=='node_modules'?walk(child):e.isFile()&&/\.(?:m?js|cjs)$/.test(e.name)?[child]:[]});
-            for(const file of walk(root)){
-              const before=fs.readFileSync(file,'utf8');const pattern=/\bimport\s+([A-Za-z_$][\w$]*)\s+from\s+(["'])plist\2\s*;/g;let replacements=[];
-              const after=before.replace(pattern,(match,binding,quote)=>{const replace='import * as '+binding+' from '+quote+'plist'+quote+';';replacements.push({before:match,after:replace});return replace});
-              if(after!==before){const entry={name,version,path:p.relative(root,file).split(p.sep).join('/'),beforeSha256:sha(before),afterSha256:sha(after),replacements};changes.push(entry);console.log('PLIST-COMPAT-DELTA '+JSON.stringify(entry));fs.writeFileSync(file,after,'utf8')}
-            }
+          $packageVersion = (Get-Content -LiteralPath "package.json" -Raw | ConvertFrom-Json).version
+          $artifacts = @("dist/AlKarna-Perfume-$packageVersion-Setup-x64.exe")
+          foreach ($artifact in $artifacts) {
+            if (-not (Test-Path $artifact -PathType Leaf)) { throw "Missing Windows artifact: $artifact" }
+            $file = Get-Item $artifact
+            if ($file.Length -le 1MB) { throw "Windows artifact is truncated (must exceed 1 MiB): $artifact ($($file.Length) bytes)" }
+            $hash = (Get-FileHash $artifact -Algorithm SHA256).Hash
+            "$($hash.ToLowerInvariant()) *$($file.Name)" | Set-Content -Path "$artifact.sha256" -Encoding ascii -NoNewline
+            Write-Host "$($file.Name) size=$($file.Length) SHA-256=$hash"
+            $signature = Get-AuthenticodeSignature -LiteralPath $artifact
+            Write-Host "$($file.Name) Authenticode status=$($signature.Status)"
+            if ($signature.Status -notin @("Valid", "NotSigned")) { throw "Unexpected Windows signature status: $($signature.Status)" }
           }
-          assert(changes.some(e=>e.name==='app-builder-lib'&&e.path==='dist/util/mac/macosIconComposer.js'));
-          const plist=require('plist');assert.equal(plist.parse(plist.build({probe:'AlKarna'})).probe,'AlKarna');require('app-builder-lib');require('electron-builder');console.log('PASS audited plist, CommonJS and exact build-tool entrypoints');
-          '@ | Set-Content -Encoding utf8 -LiteralPath '.alkarna-plist-diagnostic.cjs'
-          node .alkarna-plist-diagnostic.cjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AlKarna-Perfume-Windows-x64-${{ github.run_number }}
+          path: |
+            dist/AlKarna-Perfume-*-Setup-x64.exe
+            dist/AlKarna-Perfume-*-Setup-x64.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
