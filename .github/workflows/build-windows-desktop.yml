@@ -1,117 +1,76 @@
-name: Build Windows desktop
+name: Resolve patched axios lock (no installer)
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
-      - "fix/**"
-      - "feat/**"
-  pull_request:
-    branches:
-      - main
-concurrency:
-  group: build-windows-${{ github.ref }}
-  cancel-in-progress: true
+    branches: ['feat/conta-unified-v7-20261217']
 permissions:
   contents: read
-  actions: read
 jobs:
-  build:
-    # Keep the VS2022 image pinned until the complete packaged Windows smoke is green elsewhere.
+  resolve-lock:
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: {node-version: 22, cache: npm}
-      # better-sqlite3 13 already ships the N-API binary used by this app. Avoid
-      # an unnecessary node-gyp rebuild, then install Electron explicitly.
-      - run: npm ci --ignore-scripts
-        id: dependencies
-      - run: node node_modules/electron/install.js
-      - name: Audit locked runtime and build dependencies
-        run: npm audit --audit-level=moderate
-      - name: Prepare audited plist compatibility for pinned Windows build tools
-        run: node scripts/prepare-plist-compat.mjs
-      - name: Prove the settled-batch return blocker on the exact previous source
-        run: node scripts/prove-perfume-settlement-baseline.mjs
-      - run: npx tsc --noEmit
-      - name: Exercise invoices, opening debts, workers, perfume and reports on isolated synthetic data
-        run: node --import tsx --test scripts/payroll-ui-smoke.mjs
-      - name: Upload worker UI evidence
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: Perfume-worker-UI-${{ github.run_number }}
-          path: test-output/payroll-ui/
-          if-no-files-found: ignore
-          retention-days: 14
-      - run: npm test
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-      - run: npm run lint
-      - run: npm run build
-      - run: npm run test:production-legacy
-      - run: npm run desktop:prepare
-      - run: npm run desktop:rebuild-native
-      - run: npm run desktop:test-native
-      - run: npm run desktop:test-server
-      - run: npm run desktop:dist:win
-      - run: npm run desktop:test-packaged
-      # Fail closed on exact prior artifact expiration/unavailability; never downgrade
-      # the release criterion to a marker-only fresh install.
-      - name: Require the exact successful previous Windows artifact
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $run = gh api 'repos/lami216/contaparfume/actions/runs/50819594274' | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $run.head_sha -ne '7b4170d84e9ca396dde83262a8af43661421fab1' -or $run.head_branch -ne 'feat/conta-unified-v7-20261217' -or $run.conclusion -ne 'success') { throw 'Verified prior workflow identity changed' }
-          $artifact = gh api 'repos/lami216/contaparfume/actions/artifacts/17447210205' | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $artifact.id -ne 17447210205 -or $artifact.name -ne 'AlKarna-Perfume-Windows-x64-571' -or $artifact.expired -or $artifact.workflow_run.id -ne 50819594274 -or $artifact.workflow_run.head_sha -ne '7b4170d84e9ca396dde83262a8af43661421fab1' -or $artifact.digest -ne 'sha256:88c511136b27b5b848d012c46d63e6b927d69e7aa82d07fc9d71f279c8961515') { throw 'Original previous installer artifact unavailable or not the exact verified archive' }
-      - name: Download original previous installer by immutable artifact identity
-        uses: actions/download-artifact@v7
-        with:
-          artifact-ids: 17447210205
-          run-id: 50819594274
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/previous-alkarna
-          merge-multiple: true
-      - name: Require genuine in-place installed-app upgrade and repeat installation
-        shell: pwsh
-        timeout-minutes: 12
-        run: |
-          & scripts/test-windows-installer-upgrade.ps1 -Edition perfume -PreviousSetupPath (Join-Path $env:RUNNER_TEMP 'previous-alkarna/AlKarna-Perfume-0.1.43-Setup-x64.exe') -CandidateSetupPath 'dist/AlKarna-Perfume-0.1.44-Setup-x64.exe' -EvidencePath 'test-output/installer-upgrade'
-      - name: Upload installer upgrade evidence
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: AlKarna-Perfume-in-place-upgrade-${{ github.run_number }}
-          path: test-output/installer-upgrade/
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Verify Windows artifacts
+      - name: Preserve the committed audited dependency inputs
         shell: pwsh
         run: |
-          $packageVersion = (Get-Content -LiteralPath "package.json" -Raw | ConvertFrom-Json).version
-          $artifacts = @("dist/AlKarna-Perfume-$packageVersion-Setup-x64.exe")
-          foreach ($artifact in $artifacts) {
-            if (-not (Test-Path $artifact -PathType Leaf)) { throw "Missing Windows artifact: $artifact" }
-            $file = Get-Item $artifact
-            if ($file.Length -le 1MB) { throw "Windows artifact is truncated (must exceed 1 MiB): $artifact ($($file.Length) bytes)" }
-            $hash = (Get-FileHash $artifact -Algorithm SHA256).Hash
-            "$($hash.ToLowerInvariant()) *$($file.Name)" | Set-Content -Path "$artifact.sha256" -Encoding ascii -NoNewline
-            Write-Host "$($file.Name) size=$($file.Length) SHA-256=$hash"
-            $signature = Get-AuthenticodeSignature -LiteralPath $artifact
-            Write-Host "$($file.Name) Authenticode status=$($signature.Status)"
-            if ($signature.Status -notin @("Valid", "NotSigned")) { throw "Unexpected Windows signature status: $($signature.Status)" }
+          Copy-Item -LiteralPath package.json -Destination (Join-Path $env:RUNNER_TEMP 'alkarna-before-package.json')
+          Copy-Item -LiteralPath package-lock.json -Destination (Join-Path $env:RUNNER_TEMP 'alkarna-before-lock.json')
+      - name: Pin the exact upstream axios security patch
+        run: |
+          npm view axios@1.21.0 version dependencies --json
+          npm pkg set overrides.axios=1.21.0
+          npm install --package-lock-only --ignore-scripts --no-fund --no-audit
+      - name: Verify only axios and its dependency closure changed
+        shell: pwsh
+        run: |
+          @'
+          const fs=require('node:fs'),assert=require('node:assert/strict'),crypto=require('node:crypto'),p=require('node:path');
+          const before=JSON.parse(fs.readFileSync(p.join(process.env.RUNNER_TEMP,'alkarna-before-package.json'),'utf8'));
+          const prior=JSON.parse(fs.readFileSync(p.join(process.env.RUNNER_TEMP,'alkarna-before-lock.json'),'utf8'));
+          const pkg=JSON.parse(fs.readFileSync('package.json','utf8')),lock=JSON.parse(fs.readFileSync('package-lock.json','utf8'));
+          assert.equal(prior.packages['node_modules/axios'].version,'1.20.0');
+          assert.equal(lock.packages['node_modules/axios'].version,'1.21.0');
+          assert.equal(pkg.overrides.plist,'5.0.1');
+          assert.equal(pkg.overrides.axios,'1.21.0');delete pkg.overrides.axios;assert.deepEqual(pkg,before);
+          function closure(l){
+            const seen=new Set();
+            function visit(k){
+              if(seen.has(k))return;const row=l.packages[k];assert(row,'missing package in axios closure '+k);seen.add(k);
+              for(const dep of Object.keys({...row.dependencies,...row.optionalDependencies})){
+                let cur=k,hit;while(cur){const cand=cur+'/node_modules/'+dep;if(l.packages[cand]){hit=cand;break}const pos=cur.lastIndexOf('/node_modules/');cur=pos<0?'':cur.slice(0,pos)}
+                if(!hit&&l.packages['node_modules/'+dep])hit='node_modules/'+dep;
+                if(hit)visit(hit);else assert(row.optionalDependencies?.[dep], 'missing axios dependency '+dep);
+              }
+            }visit('node_modules/axios');return seen;
           }
+          const permitted=new Set([...closure(prior),...closure(lock)]);
+          const changed=[...new Set([...Object.keys(prior.packages),...Object.keys(lock.packages)])].filter(k=>JSON.stringify(prior.packages[k])!==JSON.stringify(lock.packages[k]));
+          for(const k of changed){console.log('DEPENDENCY-DELTA '+JSON.stringify({path:k,old:prior.packages[k]?.version,new:lock.packages[k]?.version}));assert(permitted.has(k),'Unexpected non-axios closure change '+k)}
+          assert(changed.includes('node_modules/axios'));
+          for(const file of ['package.json','package-lock.json']){
+            const b=fs.readFileSync(file);const enc=b.toString('base64');const chunks=enc.match(/.{1,12000}/g);
+            console.log('LOCK-EVIDENCE '+JSON.stringify({file,bytes:b.length,sha256:crypto.createHash('sha256').update(b).digest('hex'),gitBlob:crypto.createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex'),chunks:chunks.length}));
+            for(let i=0;i<chunks.length;i++)console.log('LOCK-CHUNK '+file+' '+i+' '+chunks[i]);
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath (Join-Path $env:RUNNER_TEMP 'alkarna-lock-evidence.cjs')
+          node (Join-Path $env:RUNNER_TEMP 'alkarna-lock-evidence.cjs')
+      - name: Audit the generated lock
+        run: npm audit --audit-level=moderate
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Audit actual installed dependency graph
+        run: npm audit --audit-level=moderate
+      - name: Verify prior plist build-tool compatibility is retained
+        run: node scripts/prepare-plist-compat.mjs
+      - name: Verify patched axios works through actual wait-on and loopback HTTP
+        run: |
+          node -e "const a=require('node:assert/strict'),h=require('node:http'),ax=require('axios'),w=require('wait-on');a.equal(ax.VERSION,'1.21.0');const s=h.createServer((q,r)=>{r.end('ok')});s.listen(0,'127.0.0.1',async()=>{try{await w({resources:['http-get://127.0.0.1:'+s.address().port],timeout:10000});a.equal((await ax.get('http://127.0.0.1:'+s.address().port)).data,'ok');console.log('PASS patched axios and wait-on loopback')}catch(e){console.error(e);process.exitCode=1}finally{s.close()}})"
       - uses: actions/upload-artifact@v7
         with:
-          name: AlKarna-Perfume-Windows-x64-${{ github.run_number }}
+          name: alkarna-axios-lock-evidence
           path: |
-            dist/AlKarna-Perfume-*-Setup-x64.exe
-            dist/AlKarna-Perfume-*-Setup-x64.exe.sha256
+            package.json
+            package-lock.json
           if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
+          retention-days: 7
