@@ -33,6 +33,9 @@ jobs:
         run: npm audit --audit-level=moderate
       - name: Prepare audited plist compatibility for pinned Windows build tools
         run: node scripts/prepare-plist-compat.mjs
+      - name: Verify mirror backup panel hooks before build
+        run: npx eslint app/login/mirror-backup-panel.tsx
+      - run: npm run lint
       - name: Prove the settled-batch return blocker on the exact previous source
         run: node scripts/prove-perfume-settlement-baseline.mjs
       - run: npx tsc --noEmit
@@ -48,7 +51,6 @@ jobs:
           retention-days: 14
       - run: npm test
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-      - run: npm run lint
       - run: npm run build
       - run: npm run test:production-legacy
       - run: npm run desktop:prepare

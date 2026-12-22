@@ -1,5 +1,5 @@
 "use client";
-import {useEffect,useState} from "react";
+import {useCallback,useEffect,useState} from "react";
 import {useI18n} from "../i18n/provider";
 
 type Version={id:string;createdAt:string;revision:number;cause:string};
@@ -14,23 +14,27 @@ export function MirrorBackupPanel(){
   const [password,setPassword]=useState(""),[phrase,setPhrase]=useState(""),[versions,setVersions]=useState<Version[]>([]),[loaded,setLoaded]=useState(false);
   const [preview,setPreview]=useState<Preview|null>(null),[pending,setPending]=useState<Pending|null>(null),[held,setHeld]=useState(false);
   const date=(s:string)=>new Date(s).toLocaleString(locale==="ar"?"ar-MR":"fr-FR");
-  async function call(operation:string,extra:Record<string,string>={}){
+  const call=useCallback(async (operation:string,extra:Record<string,string>={})=>{
     const r=await fetch("/api/unified",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"content-type":"application/json"},
       body:JSON.stringify({action:"mirrorBackup",operation,...extra})});
     const v=await r.json();
     if(v.mirrorHeld===true)setHeld(true);
     if(!r.ok||v.busy||v.error)throw Error();
     return v;
-  }
-  async function refresh(){
+  },[]);
+  const refresh=useCallback(async ()=>{
     try{
       const v=await call("status");
       if(!Number.isSafeInteger(v.revision)||!["object"].includes(typeof v.pending))return;
       if(v.pending!==null&&!validPending(v.pending))return;
       setAvailable(true);setPending(v.pending);setHeld(v.held===true);
     }catch{}
-  }
-  useEffect(()=>{void refresh();const interval=window.setInterval(()=>void refresh(),10000);return ()=>window.clearInterval(interval)},[]);
+  },[call]);
+  useEffect(()=>{
+    const initial=window.setTimeout(()=>void refresh(),0);
+    const interval=window.setInterval(()=>void refresh(),10000);
+    return ()=>{window.clearTimeout(initial);window.clearInterval(interval)};
+  },[refresh]);
   async function run(operation:string,id?:string){
     if(busy||!password)return;
     setBusy(true);setError("");setMessage("");
