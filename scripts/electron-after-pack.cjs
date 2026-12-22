@@ -1,8 +1,9 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- electron-builder loads hooks as CommonJS. */
 const {createHash} = require('node:crypto');
-const {cp, lstat, mkdir, readFile, realpath, rm} = require('node:fs/promises');
+const {lstat, mkdir, readFile, realpath, rm} = require('node:fs/promises');
 const {join} = require('node:path');
 const {isPathInside} = require('./path-containment.cjs');
+const {copyRuntimeWithoutDevelopmentState} = require('./desktop-runtime-copy.cjs');
 
 const RUNTIME_DIRECTORY = 'alkarna-runtime';
 const nativeRelative = `node_modules/better-sqlite3/prebuilds/${process.platform}-x64.node`;
@@ -46,7 +47,7 @@ module.exports = async function afterPack(context) {
 
   await rm(destination, {recursive: true, force: true});
   await mkdir(join(context.appOutDir, 'resources'), {recursive: true});
-  await cp(source, destination, {recursive: true, dereference: true, force: true});
+  await copyRuntimeWithoutDevelopmentState(source, destination, {dereference: true, force: true});
   await verifyContents(destination, 'Packaged runtime');
 
   for (const file of criticalFiles) {

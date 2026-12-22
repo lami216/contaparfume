@@ -1,6 +1,8 @@
 import {access, cp, lstat, mkdir, readFile, readdir, readlink, realpath, rm, writeFile} from "node:fs/promises";
 import {createRequire} from "node:module";
 import path from "node:path";
+import runtimeCopy from "./desktop-runtime-copy.cjs";
+const {copyRuntimeWithoutDevelopmentState} = runtimeCopy;
 
 const repositoryRoot = await realpath(process.cwd());
 const desktopOutput = path.join(repositoryRoot, "desktop-dist");
@@ -45,7 +47,7 @@ await writeFile(path.join(shellOutput, "package-lock.json"), `${JSON.stringify({
 }, null, 2)}\n`);
 // Materialize traced links so staging also works without Windows symlink privileges.
 // The external aliases below are then replaced with relocatable local shims.
-await cp(path.join(repositoryRoot, ".next", "standalone"), output, {recursive: true, dereference: true});
+await copyRuntimeWithoutDevelopmentState(path.join(repositoryRoot, ".next", "standalone"), output, {dereference: true});
 await mkdir(path.join(output, ".next"), {recursive: true});
 await cp(path.join(repositoryRoot, ".next", "static"), path.join(output, ".next", "static"), {recursive: true});
 await cp(path.join(repositoryRoot, "public"), path.join(output, "public"), {recursive: true});

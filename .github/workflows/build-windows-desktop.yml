@@ -1,104 +1,121 @@
-name: Prove exact old Perfume embedded development directory is not active profile
+name: Build Windows desktop
 on:
+  workflow_dispatch:
   push:
-    branches: ['feat/conta-unified-v7-20261217']
+    branches:
+      - main
+      - "fix/**"
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
 jobs:
-  prior-installer-only:
+  build:
+    # Keep the VS2022 image pinned until the complete packaged Windows smoke is green elsewhere.
     runs-on: windows-2022
-    timeout-minutes: 12
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
-        with: {node-version: 22}
-      - name: Require exact successful previous Perfume Windows artifact
+        with: {node-version: 22, cache: npm}
+      # better-sqlite3 13 already ships the N-API binary used by this app. Avoid
+      # an unnecessary node-gyp rebuild, then install Electron explicitly.
+      - run: npm ci --ignore-scripts
+        id: dependencies
+      - run: node node_modules/electron/install.js
+      - name: Audit locked runtime and build dependencies
+        run: npm audit --audit-level=moderate
+      - name: Prepare audited plist compatibility for pinned Windows build tools
+        run: node scripts/prepare-plist-compat.mjs
+      - name: Verify mirror backup panel hooks before build
+        run: npx eslint app/login/mirror-backup-panel.tsx
+      - run: npm run lint
+      - name: Prove the settled-batch return blocker on the exact previous source
+        run: node scripts/prove-perfume-settlement-baseline.mjs
+      - run: npx tsc --noEmit
+      - name: Exercise invoices, opening debts, workers, perfume and reports on isolated synthetic data
+        run: node --import tsx --test scripts/payroll-ui-smoke.mjs
+      - name: Upload worker UI evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Perfume-worker-UI-${{ github.run_number }}
+          path: test-output/payroll-ui/
+          if-no-files-found: ignore
+          retention-days: 14
+      - run: npm test
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+      - run: npm run build
+      - run: npm run test:production-legacy
+      - name: Prove exact-path exclusion of generated fallback development data
+        run: node --test scripts/desktop-runtime-copy.test.mjs
+      - run: npm run desktop:prepare
+      - run: npm run desktop:rebuild-native
+      - run: npm run desktop:test-native
+      - run: npm run desktop:test-server
+      - run: npm run desktop:dist:win
+      - run: npm run desktop:test-packaged
+      # Fail closed on exact prior artifact expiration/unavailability; never downgrade
+      # the release criterion to a marker-only fresh install.
+      - name: Require the exact successful previous Windows artifact
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $ErrorActionPreference='Stop'
+          $ErrorActionPreference = 'Stop'
           $run = gh api 'repos/lami216/contaparfume/actions/runs/50819594274' | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $run.head_sha -ne '7b4170d84e9ca396dde83262a8af43661421fab1' -or $run.head_branch -ne 'feat/conta-unified-v7-20261217' -or $run.conclusion -ne 'success') { throw 'Verified prior workflow identity changed' }
           $artifact = gh api 'repos/lami216/contaparfume/actions/artifacts/17447210205' | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $artifact.id -ne 17447210205 -or $artifact.name -ne 'AlKarna-Perfume-Windows-x64-571' -or $artifact.expired -or $artifact.workflow_run.id -ne 50819594274 -or $artifact.workflow_run.head_sha -ne '7b4170d84e9ca396dde83262a8af43661421fab1' -or $artifact.digest -ne 'sha256:88c511136b27b5b848d012c46d63e6b927d69e7aa82d07fc9d71f279c8961515') { throw 'Original previous installer artifact unavailable or not the exact verified archive' }
-      - uses: actions/download-artifact@v7
+      - name: Download original previous installer by immutable artifact identity
+        uses: actions/download-artifact@v7
         with:
           artifact-ids: 17447210205
           run-id: 50819594274
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/previous-alkarna
           merge-multiple: true
-      - name: Install exact old executable and verify authoritative path
+      - name: Require genuine in-place installed-app upgrade and repeat installation
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          & scripts/test-windows-installer-upgrade.ps1 -Edition perfume -PreviousSetupPath (Join-Path $env:RUNNER_TEMP 'previous-alkarna/AlKarna-Perfume-0.1.43-Setup-x64.exe') -CandidateSetupPath 'dist/AlKarna-Perfume-0.1.44-Setup-x64.exe' -EvidencePath 'test-output/installer-upgrade'
+      - name: Upload installer upgrade evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: AlKarna-Perfume-in-place-upgrade-${{ github.run_number }}
+          path: test-output/installer-upgrade/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Verify Windows artifacts
         shell: pwsh
         run: |
-          $ErrorActionPreference='Stop'
-          if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -ne 'lami216/contaparfume'){throw 'Disposable hosted Windows CI required'}
-          $prior=Join-Path $env:RUNNER_TEMP 'previous-alkarna/AlKarna-Perfume-0.1.43-Setup-x64.exe'
-          $hash='E9DF6E7DC9E97A723CE51EFD89D1FB2E70C61ECF3903AF0F5ACD27B1F714DA19'
-          if((Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash -ne $hash){throw 'Old setup hash differs'}
-          if(((Get-Content -LiteralPath "$prior.sha256" -Raw).Trim().Split(' ')[0].ToUpperInvariant()) -ne $hash){throw 'Old setup hash manifest differs'}
-          $pkg=Get-Content package.json -Raw | ConvertFrom-Json
-          $brand=$pkg.build.productName
-          $guid='f49df4d4-747b-4ed4-b7d4-3cb1635b6485'
-          if($pkg.build.nsis.guid -ne $guid -or $pkg.build.appId -ne 'mr.alkarna.perfume.desktop' -or $pkg.build.executableName -ne 'AlKarnaPerfume'){throw 'Identity changed'}
-          $root='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
-          $programs=[IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs'))
-          $profile=Join-Path $env:APPDATA 'AlKarna-Perfume'
-          function Entries { if(Test-Path -LiteralPath $root){ @(Get-ChildItem -LiteralPath $root | Get-ItemProperty | Where-Object { $_.DisplayName -like "$brand*" }) } }
-          function Exes { if(Test-Path -LiteralPath $programs){@(Get-ChildItem -LiteralPath $programs -Directory | ForEach-Object { $p=Join-Path $_.FullName 'AlKarnaPerfume.exe'; if(Test-Path -LiteralPath $p -PathType Leaf){Get-Item -LiteralPath $p} })} }
-          if((Test-Path -LiteralPath $profile) -or @(Entries).Count -ne 0 -or @(Exes).Count -ne 0){throw 'Expected a clean runner before prior installer'}
-          $install=Start-Process -FilePath $prior -ArgumentList '/S','/currentuser' -WindowStyle Hidden -PassThru -Wait
-          if($install.ExitCode -ne 0){throw "Old installer returned $($install.ExitCode)"}
-          $e=@(Entries);if($e.Count -ne 1 -or $e[0].DisplayVersion -ne '0.1.43' -or $e[0].PSChildName.Trim([char[]]'{}').ToLowerInvariant() -ne $guid){throw 'Expected exact old registration and GUID'}
-          $entry=$e[0]
-          $files=@(Exes)
-          # Use authoritative matching registered values, not an invented fallback.
-          $details=@{DisplayName=$entry.DisplayName;DisplayVersion=$entry.DisplayVersion;RegistryKey=$entry.PSChildName;InstallLocation=$entry.InstallLocation;DisplayIcon=$entry.DisplayIcon;UninstallString=$entry.UninstallString;QuietUninstallString=$entry.QuietUninstallString;ProgramExecutables=@($files|ForEach-Object {$_.FullName})}
-          Write-Host ('PERFUME-BASELINE-REGISTRY '+($details | ConvertTo-Json -Compress -Depth 5))
-          if($files.Count -ne 1){throw 'Expected exactly one installed old AlKarnaPerfume.exe under per-user Programs'}
-          $exe=$files[0];$location=$exe.Directory.FullName
-          if(!$location.StartsWith($programs.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Installed path escaped per-user Programs'}
-          if($exe.VersionInfo.ProductVersion -ne '0.1.43' -and $exe.VersionInfo.FileVersion -ne '0.1.43'){throw 'Old file version mismatch'}
-          if($exe.VersionInfo.ProductName -ne $brand){throw 'Old file branding mismatch'}
-          $matchesRegistry=$false
-          foreach($reference in @($entry.InstallLocation,$entry.DisplayIcon,$entry.UninstallString,$entry.QuietUninstallString)){if($reference -and $reference.IndexOf($location,[StringComparison]::OrdinalIgnoreCase) -ge 0){$matchesRegistry=$true}}
-          if(!$matchesRegistry){throw 'Installed directory was not referenced by matching registry entry'}
-          foreach($required in @('resources\app.asar','resources\alkarna-runtime\server.js')){if(!(Test-Path -LiteralPath (Join-Path $location $required) -PathType Leaf)){throw "Missing real installed $required"}}
-          if(@(Get-ChildItem -LiteralPath $location -File -Filter 'Uninstall*.exe').Count -ne 1){throw 'Old uninstaller missing or duplicate'}
-          if($exe.Directory.Name -ne 'AlKarnaPerfume' -or (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash -ne 'D2A98B5FCF45EE62444EA9F5298A4C23720FE368133FAC9E073F48C42877EE84'){throw 'Old executable no longer matches observed diagnostic'}
-          $embedded=Join-Path $location 'resources\alkarna-runtime\.dev-data'
-          if(!(Test-Path -LiteralPath $embedded -PathType Container)){throw 'Previously observed embedded directory absent'}
-          function Inventory([string]$directory){
-            $items=@(Get-ChildItem -LiteralPath $directory -Recurse -Force | Sort-Object FullName)
-            $records=@(foreach($item in $items){
-              if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Unexpected embedded reparse point'}
-              $relative=[IO.Path]::GetRelativePath($directory,$item.FullName).Replace('\','/')
-              if($item.PSIsContainer){[ordered]@{path=$relative;kind='directory'}}else{[ordered]@{path=$relative;kind='file';bytes=$item.Length;sha256=(Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}}
-            })
-            $encoded=ConvertTo-Json -InputObject $records -Compress -Depth 5
-            [pscustomobject]@{records=$records;sha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($encoded))).ToLowerInvariant();files=@($records|Where-Object kind -eq 'file').Count;dirs=@($records|Where-Object kind -eq 'directory').Count;bytes=[long](($records|Where-Object kind -eq 'file'|Measure-Object bytes -Sum).Sum)}
+          $packageVersion = (Get-Content -LiteralPath "package.json" -Raw | ConvertFrom-Json).version
+          $artifacts = @("dist/AlKarna-Perfume-$packageVersion-Setup-x64.exe")
+          foreach ($artifact in $artifacts) {
+            if (-not (Test-Path $artifact -PathType Leaf)) { throw "Missing Windows artifact: $artifact" }
+            $file = Get-Item $artifact
+            if ($file.Length -le 1MB) { throw "Windows artifact is truncated (must exceed 1 MiB): $artifact ($($file.Length) bytes)" }
+            $hash = (Get-FileHash $artifact -Algorithm SHA256).Hash
+            "$($hash.ToLowerInvariant()) *$($file.Name)" | Set-Content -Path "$artifact.sha256" -Encoding ascii -NoNewline
+            Write-Host "$($file.Name) size=$($file.Length) SHA-256=$hash"
+            $signature = Get-AuthenticodeSignature -LiteralPath $artifact
+            Write-Host "$($file.Name) Authenticode status=$($signature.Status)"
+            if ($signature.Status -notin @("Valid", "NotSigned")) { throw "Unexpected Windows signature status: $($signature.Status)" }
           }
-          $before=Inventory $embedded
-          $profileDb=Join-Path $profile 'data\alkarna-perfume.sqlite'
-          if(Test-Path -LiteralPath $profileDb){throw 'Profile SQLite present before startup/seed'}
-          $proof=Join-Path $env:RUNNER_TEMP 'old-perfume-business.json'
-          node scripts/installer-upgrade-profile.mjs seed perfume $location $profile $proof
-          if($LASTEXITCODE -ne 0){throw 'Old installed app SQLite startup/seed failed'}
-          if(!(Test-Path -LiteralPath $profileDb -PathType Leaf)){throw 'Actual profile SQLite absent after startup/seed'}
-          $after=Inventory $embedded
-          if($before.sha256 -ne $after.sha256){throw 'The embedded development directory changed during real old runtime profile startup/seed'}
-          Write-Host ('PERFUME-EMBEDDED-METADATA '+([ordered]@{before=$before;after=$after;profileDbCreated=$true;profileDbBytes=(Get-Item -LiteralPath $profileDb).Length;profileDbSha256=(Get-FileHash -LiteralPath $profileDb -Algorithm SHA256).Hash;unchangedEmbedded=$true}|ConvertTo-Json -Compress -Depth 7))
-          $markers=@('config\license.alkarna-license','config\install-v7.bin','printing-settings.json')
-          foreach($marker in $markers){if(Test-Path -LiteralPath (Join-Path $profile $marker)){throw "Unexpected old profile marker collision $marker"}}
-          $result=@{schema='perfume-baseline-location-proof-v1';version='0.1.43';priorSetupSha256=$hash;oldInstalledExeSha256=(Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash;actualDirectory=$location;directoryLeaf=$exe.Directory.Name;exe=$exe.FullName;registry=$details;registryMatches=$true;syntheticNativeSQLiteSeedPassed=$true;embeddedBefore=$before;embeddedAfter=$after;profileDbCreated=$true;profileDbBytes=(Get-Item -LiteralPath $profileDb).Length;profileDbSha256=(Get-FileHash -LiteralPath $profileDb -Algorithm SHA256).Hash;unchangedEmbedded=$true;passed=$true}
-          Write-Host ('PERFUME-BASELINE-EVIDENCE '+($result|ConvertTo-Json -Compress -Depth 6))
-          New-Item -ItemType Directory -Force -Path test-output/perfume-baseline | Out-Null
-          $result | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 -LiteralPath test-output/perfume-baseline/result.json
       - uses: actions/upload-artifact@v7
         with:
-          name: Perfume-exact-old-embedded-directory
-          path: test-output/perfume-baseline/
+          name: AlKarna-Perfume-Windows-x64-${{ github.run_number }}
+          path: |
+            dist/AlKarna-Perfume-*-Setup-x64.exe
+            dist/AlKarna-Perfume-*-Setup-x64.exe.sha256
           if-no-files-found: error
-          retention-days: 7
+          compression-level: 0
+          retention-days: 14

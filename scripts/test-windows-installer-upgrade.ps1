@@ -57,6 +57,29 @@ function Get-PerfumeRegisteredTarget([object]$entry,[string]$expectedTarget) {
   if(![string]::Equals([IO.Path]::GetDirectoryName($uninstaller),$target,[StringComparison]::OrdinalIgnoreCase) -or ![string]::Equals([IO.Path]::GetFileName($uninstaller),'Uninstall AlKarnaPerfume.exe',[StringComparison]::OrdinalIgnoreCase)){throw 'Perfume registration uninstaller path disagrees with DisplayIcon'}
   return $target
 }
+# Old Perfume CI artifact 17447210205 contained exactly these unused build
+# fallback files. Diagnostic #582 proved their bytes did not change when
+# the actual installed old runtime created and seeded the separate profile DB.
+# This precise exception applies ONLY to that immutable old setup + EXE.
+# Candidate installations must contain no generated fallback path at any depth.
+function Assert-OldPerfumeEmbeddedDevelopmentState([string]$target) {
+  $embedded=Join-Path $target 'resources\alkarna-runtime\.dev-data'
+  if(!(Test-Path -LiteralPath $embedded -PathType Container)){throw 'Exact historical embedded fallback directory missing'}
+  $items=@(Get-ChildItem -LiteralPath $embedded -Recurse -Force)
+  if(@($items|Where-Object {($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0}).Count -ne 0){throw 'Unexpected old development reparse point'}
+  $expected=@('config','config/session-secret','data','data/alkarna.sqlite')
+  $actual=@($items|ForEach-Object {[IO.Path]::GetRelativePath($embedded,$_.FullName).Replace('\','/')} | Sort-Object)
+  if($actual.Count -ne $expected.Count -or @(Compare-Object $expected $actual -CaseSensitive).Count -ne 0){throw 'Exact historical embedded directory membership changed'}
+  foreach($d in @('config','data')){if(!(Test-Path -LiteralPath (Join-Path $embedded $d) -PathType Container)){throw 'Historical embedded directory type changed'}}
+  foreach($item in @(@{path='config/session-secret';size=64;sha='7A8811AEA36285EFF96C62599D97E5D442DEC14C3AA4701C717C860CFD2368D6'},@{path='data/alkarna.sqlite';size=389120;sha='09C9E6F0BA78480831521EC6BED10E8CAB9EF3EFB40F7300669A3EFE970ED932'})){
+    $file=Join-Path $embedded $item.path
+    if(!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -ne $item.size -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $item.sha){throw 'Historical embedded build fallback bytes changed'}
+  }
+}
+function Assert-NoInstalledDevelopmentState([string]$target) {
+  $runtime=Join-Path $target 'resources\alkarna-runtime'
+  if(@(Get-ChildItem -LiteralPath $runtime -Recurse -Force | Where-Object {$_.Name -ieq '.dev-data'}).Count -ne 0){throw 'Development state packaged in candidate installer'}
+}
 function Install-App([string]$file, [string]$version) {
   $job=Start-Process -FilePath $file -ArgumentList '/S','/currentuser' -WindowStyle Hidden -Wait -PassThru
   if($job.ExitCode -ne 0){throw "Installer returned $($job.ExitCode)"}
@@ -78,13 +101,14 @@ function Install-App([string]$file, [string]$version) {
   if($guid -and $entry.PSChildName.Trim([char[]]'{}').ToLowerInvariant() -ne $guid){throw 'Perfume uninstall registration GUID changed'}
   foreach($required in @('resources\app.asar','resources\alkarna-runtime\server.js')){if(!(Test-Path -LiteralPath (Join-Path $target $required) -PathType Leaf)){throw "Missing installed $required"}}
   if(@(Get-ChildItem -LiteralPath $target -File -Filter 'Uninstall*.exe').Count -ne 1){throw 'Missing or duplicate uninstaller'}
-  if(Test-Path -LiteralPath (Join-Path $target 'resources\alkarna-runtime\.dev-data')){throw 'Development state packaged in installer'}
+  if($Edition -eq 'perfume' -and $version -eq $baselineVersion){Assert-OldPerfumeEmbeddedDevelopmentState $target}else{Assert-NoInstalledDevelopmentState $target}
   return [pscustomobject]@{Key=$entry.PSChildName;Target=$target}
 }
 $old=Install-App $previous $baselineVersion
 $businessProof=Join-Path $evidence 'prior-installed-synthetic-business.json'
 node scripts/installer-upgrade-profile.mjs seed $Edition $old.Target $dataRoot $businessProof
 if($LASTEXITCODE -ne 0){throw 'Previous exact installed runtime/SQLite seed failed'}
+if($Edition -eq 'perfume'){Assert-OldPerfumeEmbeddedDevelopmentState $old.Target; Write-Host 'Exact immutable old embedded fallback bytes unchanged after native profile seed'}
 $database=Join-Path $dataRoot "data\$databaseName"
 # Real SQLite above; license/identity/print file bytes below are explicitly synthetic
 # file-preservation markers, not signed licenses or proof of live activation validity.
@@ -100,6 +124,8 @@ foreach($pass in 1,2){
   foreach($relative in $markers){if([IO.File]::ReadAllText((Join-Path $dataRoot $relative)) -ne $markerId){throw "Installer modified $relative"}}
   node scripts/installer-upgrade-profile.mjs verify $Edition $next.Target $dataRoot $businessProof
   if($LASTEXITCODE -ne 0){throw 'Updated installed runtime/SQLite preservation failed'}
+  Assert-NoInstalledDevelopmentState $next.Target
+  Write-Host 'Actual installed candidate runtime contains no .dev-data before or after profile startup'
   foreach($relative in $markers){if([IO.File]::ReadAllText((Join-Path $dataRoot $relative)) -ne $markerId){throw "Runtime modified file marker $relative"}}
   $passes+=@{pass=$pass;passed=$true;installerPreservedExactDatabaseBytes=$true;installedSqliteOpenedAndCompared=$true;stableUninstallIdentity=$true;syntheticProfileMarkersPreserved=$true}
   Write-Host "In-place $baselineVersion to $expectedVersion pass $pass verified: real installed SQLite + matching Windows registration."
