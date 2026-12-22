@@ -1,56 +1,45 @@
-name: Resolve patched plist lock (no installer)
+name: Verify patched plist compatibility (no installer)
 on:
   push:
     branches: ['feat/conta-unified-v7-20261217']
 permissions:
   contents: read
 jobs:
-  resolve-lock:
+  verify-compat:
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: {node-version: 22, cache: npm}
-      - name: Preserve exact prior manifest and lock
-        shell: pwsh
+      - name: Check official upstream package versions and pinned lock
         run: |
-          Copy-Item -LiteralPath package.json -Destination (Join-Path $env:RUNNER_TEMP 'alkarna-before-package.json')
-          Copy-Item -LiteralPath package-lock.json -Destination (Join-Path $env:RUNNER_TEMP 'alkarna-before-lock.json')
-      - name: Resolve only patched plist and necessary transitive dependencies
-        run: |
-          npm pkg set overrides.plist=5.0.1
-          npm install --package-lock-only --ignore-scripts --no-fund --no-audit
-      - name: Verify exact dependency delta and emit immutable manifest evidence
+          npm view electron-builder dist-tags --json
+          npm view app-builder-lib@latest version dependencies.plist --json
+          npm view app-builder-lib@next version dependencies.plist --json
+          npm view @electron/osx-sign@latest version dependencies.plist --json
+          npm view @electron/universal@latest version dependencies.plist --json
+          npm audit --audit-level=moderate
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Identify exact compatibility-only import adaptations and verify
         shell: pwsh
         run: |
           @'
-          const fs=require('node:fs'),assert=require('node:assert/strict'),crypto=require('node:crypto'),p=require('node:path');
-          const before=JSON.parse(fs.readFileSync(p.join(process.env.RUNNER_TEMP,'alkarna-before-package.json'),'utf8'));
-          const prior=JSON.parse(fs.readFileSync(p.join(process.env.RUNNER_TEMP,'alkarna-before-lock.json'),'utf8'));
-          const pkg=JSON.parse(fs.readFileSync('package.json','utf8')),lock=JSON.parse(fs.readFileSync('package-lock.json','utf8'));
-          assert.equal(pkg.overrides.plist,'5.0.1');delete pkg.overrides.plist;assert.deepEqual(pkg,before);
-          const changed=[...new Set([...Object.keys(prior.packages),...Object.keys(lock.packages)])].filter(k=>JSON.stringify(prior.packages[k])!==JSON.stringify(lock.packages[k]));
-          for(const k of changed){console.log('DEPENDENCY-DELTA '+JSON.stringify({path:k,old:prior.packages[k]?.version,new:lock.packages[k]?.version}));assert(/(?:^|\/)node_modules\/(?:plist|@xmldom\/xmldom|base64-js)$/.test(k),'Unexpected non-plist dependency graph change '+k)}
-          assert.equal(lock.packages['node_modules/plist'].version,'5.0.1');
-          for(const file of ['package.json','package-lock.json']){
-            const b=fs.readFileSync(file);const enc=b.toString('base64');const chunks=enc.match(/.{1,12000}/g);
-            console.log('LOCK-EVIDENCE '+JSON.stringify({file,bytes:b.length,sha256:crypto.createHash('sha256').update(b).digest('hex'),gitBlob:crypto.createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex'),chunks:chunks.length}));
-            for(let i=0;i<chunks.length;i++)console.log('LOCK-CHUNK '+file+' '+i+' '+chunks[i]);
+          const fs=require('node:fs'),p=require('node:path'),crypto=require('node:crypto'),assert=require('node:assert/strict');
+          const packages={'app-builder-lib':'27.0.0-alpha.17','@electron/osx-sign':'2.7.2','@electron/universal':'3.0.6'};
+          const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
+          assert.equal(JSON.parse(fs.readFileSync('node_modules/plist/package.json','utf8')).version,'5.0.1');
+          let changes=[];
+          for(const [name,version] of Object.entries(packages)){
+            const root=p.resolve('node_modules',name);assert.equal(JSON.parse(fs.readFileSync(p.join(root,'package.json'),'utf8')).version,version);
+            const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>{const child=p.join(dir,e.name);return e.isDirectory()&&e.name!=='node_modules'?walk(child):e.isFile()&&/\.(?:m?js|cjs)$/.test(e.name)?[child]:[]});
+            for(const file of walk(root)){
+              const before=fs.readFileSync(file,'utf8');const pattern=/\bimport\s+([A-Za-z_$][\w$]*)\s+from\s+(["'])plist\2\s*;/g;let replacements=[];
+              const after=before.replace(pattern,(match,binding,quote)=>{const replace='import * as '+binding+' from '+quote+'plist'+quote+';';replacements.push({before:match,after:replace});return replace});
+              if(after!==before){const entry={name,version,path:p.relative(root,file).split(p.sep).join('/'),beforeSha256:sha(before),afterSha256:sha(after),replacements};changes.push(entry);console.log('PLIST-COMPAT-DELTA '+JSON.stringify(entry));fs.writeFileSync(file,after,'utf8')}
+            }
           }
-          '@ | Set-Content -Encoding utf8 -LiteralPath (Join-Path $env:RUNNER_TEMP 'alkarna-lock-evidence.cjs')
-          node (Join-Path $env:RUNNER_TEMP 'alkarna-lock-evidence.cjs')
-      - name: Audit generated lock
-        run: npm audit --audit-level=moderate
-      - name: Prove Node22 CommonJS and actual packaging library compatibility
-        run: |
-          npm ci --ignore-scripts --no-fund --no-audit
-          node -e "const a=require('node:assert/strict');const plist=require('plist');a.equal(typeof plist.parse,'function');a.equal(typeof plist.build,'function');a.equal(plist.parse(plist.build({probe:'AlKarna'})).probe,'AlKarna');require('app-builder-lib');require('electron-builder');console.log('PASS corrected plist and packaging library entrypoints');"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: alkarna-plist-lock-evidence
-          path: |
-            package.json
-            package-lock.json
-          if-no-files-found: error
-          retention-days: 7
+          assert(changes.some(e=>e.name==='app-builder-lib'&&e.path==='dist/util/mac/macosIconComposer.js'));
+          const plist=require('plist');assert.equal(plist.parse(plist.build({probe:'AlKarna'})).probe,'AlKarna');require('app-builder-lib');require('electron-builder');console.log('PASS audited plist, CommonJS and exact build-tool entrypoints');
+          '@ | Set-Content -Encoding utf8 -LiteralPath '.alkarna-plist-diagnostic.cjs'
+          node .alkarna-plist-diagnostic.cjs
