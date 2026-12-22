@@ -7,7 +7,7 @@ export type Snapshot={shopId:string;shopName:string;revision:number;docs:CloudDa
 type Operation={hash:string;wire:CloudData;result?:string};
 export type CloudSession={
   origin:string; cookie:string; shopId:string; shopName:string; username:string; edition:string;
-  full:boolean; run:string; profile:string; expires:number;
+  full:boolean; backupAvailable?:boolean; run:string; profile:string; expires:number;
   state?:Snapshot; events:CloudData[]; tail:Promise<void>; requests:Map<string,Operation>;
 };
 const registry=globalThis as typeof globalThis & { __contaOnlineSessions?:Map<string,CloudSession> };
@@ -56,7 +56,7 @@ export async function startCloud(origin:string,ticket:string,username:string,edi
     if(!result.ok||!(localTest?/^ct7_pos=[a-zA-Z0-9_-]{20,160}$/:/^__Host-ct7_pos=[a-zA-Z0-9_-]{20,160}$/).test(cookie)||!shopId)
       throw Error();
     const online:CloudSession={origin,cookie,shopId,shopName,username,edition,run:run(),profile:activeProfileId(),
-      expires:Date.now()+lifetime,full:result.desktop===1,tail:Promise.resolve(),events:[],requests:new Map()};
+      expires:Date.now()+lifetime,full:result.desktop===1,backupAvailable:result.desktop===1&&result.backupAvailable===true,tail:Promise.resolve(),events:[],requests:new Map()};
     // One desktop launch, one active shop. Neither the ticket nor the service cookie reaches the renderer.
     for(const [key,old] of sessions){sessions.delete(key);old.expires=0;void cloudFetch(old,"logout",{role:"pos"}).catch(()=>{})}
     const handle="cloud."+randomBytes(32).toString("base64url");

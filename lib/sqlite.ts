@@ -234,6 +234,7 @@ export function openLocalDatabase(file: string, required: boolean) {
     native.pragma("journal_mode = WAL");
     native.pragma("synchronous = FULL");
     native.pragma("busy_timeout = 5000");
+    if(native.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v7_mirror_backup'").get()&&native.prepare("SELECT 1 FROM v7_mirror_backup WHERE phase IN ('frozen','ack')").get())return new SqliteDatabase(native);
     ensureDatabaseSchema(native);
     const ready = new SqliteDatabase(native);
     const cursor = activityAuditCursor(ready);

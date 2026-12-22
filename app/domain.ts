@@ -279,7 +279,7 @@ export interface Movement {
 export interface EmployeeAgreement {id:string;startDate:string;endDate?:string;stopDate?:string;canceledAt?:string;amount:number;intervalMonths:number;entitlement:"beginning"|"end"}
 export interface Employee {id:string;name:string;phone:string;startDate:string;accountStartDate?:string;balance:number;revision:number;isArchived?:boolean;isDeleted?:boolean;deletedAt?:string;deletionDocumentId?:string|null;agreements:EmployeeAgreement[]}
 export interface BootstrapData {
-  cloud?: {shopId:string;shopName:string;revision:number;full:boolean};
+  cloud?: {shopId:string;shopName:string;revision:number;full:boolean;backupAvailable?:boolean};
   dayCutoff?: string;
   /** Audit-only opening entries, kept separate from active operational documents. */
   employeeOpeningHistory?: DocumentRecord[];

@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { MirrorBackupPanel } from "./mirror-backup-panel";
 import { useI18n } from "../i18n/provider";
 import { translateApiError } from "../i18n/api-errors";
 import { isDeviceInfo, request, type DeviceInfo, type Reply } from "./device-request";
@@ -17,6 +18,10 @@ export function useAccess(enabled:boolean,loginScreen=false){
       if(loginScreen&&response.status==="already_cloud"){enterShop("/");return}
       if(isDeviceInfo(response)){
         setInfo(response);setFailed(false);
+        if(loginScreen&&response.mirrorHeld){
+          const result=await request("resumeRestore",{},controller.signal);
+          if(!controller.signal.aborted)timer=window.setTimeout(()=>void check(),result.error||result.busy?6000:500);
+        }
       }else{
         // Only retry the read. Never fall back to local auth or resend passwords.
         setFailed(true);
@@ -119,7 +124,7 @@ export function useRemoteLogin(info?:DeviceInfo){
   function clear(){stop();setReply({});setConfirming(false)}
   function finish(result:Reply){
     current.current=null;
-    if(result.status==="cloud"||result.status==="mirror"){enterShop("/");return}
+    if(result.status==="cloud"||result.status==="mirror"||result.status==="local"){enterShop("/");return}
     setReply(result);
   }
   async function login(username:string,password:string){
@@ -216,6 +221,8 @@ export function OfflinePanel({back}:{back:()=>void}){
   </>;
 }
 export function MirrorSync(){
+  const t=useLabels();
+  const [restore,setRestore]=useState(false);
   useEffect(()=>{
     let closed=false,timer:number|undefined,running=false;
     const pump=async()=>{
@@ -224,13 +231,16 @@ export function MirrorSync(){
       window.clearTimeout(timer);
       const result=await request("sync");
       running=false;
+      if(closed)return;
+      if(result.mirrorRestored){window.location.reload();return}
+      if(result.mirrorHeld||result.mirrorRestore)setRestore(true);else if(!result.error&&!result.busy)setRestore(false);
       if(!closed&&!result.disconnected)timer=window.setTimeout(pump,result.pending||result.busy?1500:result.error?15000:5000);
     };
     window.addEventListener("online",pump);
     void pump();
     return ()=>{closed=true;window.clearTimeout(timer);window.removeEventListener("online",pump)};
   },[]);
-  return null;
+  return restore?<aside className="license-section" role="alert" style={{position:"fixed",insetInlineEnd:18,bottom:18,zIndex:2000,padding:16,background:"white"}}>{t("طلب استعادة نسخة احتياطية. افتح إعدادات ربط المحل لمراجعتها؛ وإذا كانت الاستعادة معلقة فانتظر التحقق.","Une restauration est demandée. Ouvrez les paramètres du magasin pour la vérifier, ou attendez la confirmation si elle est en cours.")}</aside>:null;
 }
 export function ManagerConnection(){
   const {info,failed,retry}=useAccess(windowAvailable()),remote=useRemoteLogin(info),t=useLabels();
@@ -254,6 +264,7 @@ export function ManagerConnection(){
   return <details className="license-section">
     <summary style={{cursor:"pointer"}}>{t("ربط المتجر بحساب المدير","Associer le magasin au responsable")}</summary>
     {linked&&!remote.confirming&&<>
+      <MirrorBackupPanel/>
       <p><bdi>{info.shopName}</bdi> · {t("حركات بانتظار الإرسال","Opérations en attente")} {info.pending}</p>
       <button type="button" className="soft" disabled={busy} onClick={()=>void change("unlink")}>{t("فصل الربط","Dissocier")}</button>
     </>}

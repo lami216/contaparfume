@@ -1,0 +1,40 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createDesktopEngine as makeEngine} from '../lib/desktop-cloud-engine.ts';
+const edition='perfume';
+
+test('perfume'+' native invoice notes preserve all money and inventory, reject invalid notes atomically',async t=>{
+  const engine=makeEngine(mkdtempSync(join(tmpdir(),'native-invoice-note-'))); t.after(()=>engine.close());
+  const ctx={shopId:'synthetic-notes',shopName:'Synthetic invoice note',edition,deviceId:'synthetic-device',deviceRef:'synthetic-device',actor:'Synthetic actor',authorize(){}};
+  const read=()=>engine(ctx,{path:'/api/bootstrap',method:'GET'});
+  const command=async(body,status=200)=>{
+    const before=await read();const response=await engine(ctx,{path:'/api/command',method:'POST',body:JSON.stringify(body),revision:before.revision,key:randomUUID()});
+    assert.equal(response.status,status,JSON.stringify(response.body));return response;
+  };
+  const initial=await read();assert.equal(initial.status,200,JSON.stringify(initial.body));
+  const product=(await command({type:'product.create',name:'Synthetic note product',openingWarehouseId:'wh-boutique',pieceCost:100,piecePrice:175,openingStock:20})).body.id;
+  const ready=await read();const account=ready.body.paymentAccounts.find(x=>x.code==='cash')?.id??ready.body.paymentAccounts[0].id;
+  const common={warehouseId:'wh-boutique',paymentMethod:account};
+  const sale={...common,lines:[{productId:product,quantity:2,piecePrice:175}]};
+  const purchase={...common,lines:[{productId:product,quantity:3,unitPrice:100}]};
+  const saleId=(await command({type:'sale.post',...sale,note:'  synthetic sale note  '})).body.id;
+  const purchaseId=(await command({type:'purchase.post',...purchase,note:'synthetic purchase note'})).body.id;
+  const noteOf=(snapshot,id)=>snapshot.body.documents.find(d=>d.id===id);
+  const snapshot=await read();assert.equal(noteOf(snapshot,saleId).note,'synthetic sale note');assert.equal(noteOf(snapshot,purchaseId).note,'synthetic purchase note');
+  assert.equal(noteOf(snapshot,saleId).total,350);assert.equal(noteOf(snapshot,purchaseId).total,300);
+  assert.equal(snapshot.body.products.find(p=>p.id===product).stocks['wh-boutique'],21);
+  await command({type:'sale.update',documentId:saleId,expectedRevision:noteOf(snapshot,saleId).revision,...sale});
+  const omitted=await read();assert.equal(noteOf(omitted,saleId).note,'synthetic sale note');
+  await command({type:'sale.update',documentId:saleId,expectedRevision:noteOf(omitted,saleId).revision,...sale,note:''});
+  const cleared=await read();assert.equal(noteOf(cleared,saleId).note,null);assert.equal(noteOf(cleared,saleId).total,350);
+  await command({type:'purchase.update',documentId:purchaseId,expectedRevision:noteOf(cleared,purchaseId).revision,...purchase,note:'updated purchase note'});
+  const edited=await read();assert.equal(noteOf(edited,purchaseId).note,'updated purchase note');assert.equal(noteOf(edited,purchaseId).total,300);
+  await command({type:'sale.post',...sale,note:{invalid:true}},400);
+  await command({type:'purchase.update',documentId:purchaseId,expectedRevision:noteOf(edited,purchaseId).revision,...purchase,note:'x'.repeat(4097)},400);
+  const rejected=await read();assert.equal(rejected.revision,edited.revision);assert.deepEqual(rejected.body.documents,edited.body.documents);assert.deepEqual(rejected.body.products,edited.body.products);assert.deepEqual(rejected.body.paymentAccounts,edited.body.paymentAccounts);
+  assert.equal(rejected.body.products.find(p=>p.id===product).stocks['wh-boutique'],21);
+});

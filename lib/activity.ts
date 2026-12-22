@@ -272,7 +272,8 @@ export function activityForRestore(db: SqliteDatabase, incoming: Row[]) {
   const current=(db.native.prepare("SELECT data_json FROM audit_events WHERE json_extract(data_json,'$.action')='activity.operation' AND json_extract(data_json,'$.activityVersion')=1 ORDER BY json_extract(data_json,'$.sequence')").all() as Array<{data_json:string}>).map(row=>JSON.parse(row.data_json) as Row);
   validateActivityRecords(current);validateActivityRecords(incoming);
   const byId=new Map(current.map(row=>[String(row.id),row]));let sequence=current.reduce((max,row)=>Math.max(max,Number(row.sequence)),0);
-  const identity=(row:Row)=>{const selected={...row};delete selected._id;delete selected.sequence;delete selected.origin;return JSON.stringify(selected);};
+  const canonical=(value:unknown):unknown=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([key,item])=>[key,canonical(item)])):value;
+  const identity=(row:Row)=>{const selected={...row};delete selected._id;delete selected.sequence;delete selected.origin;return JSON.stringify(canonical(selected));};
   for(const row of incoming.filter(isActivityRecord).sort((left,right)=>Number(left.sequence)-Number(right.sequence))){const previous=byId.get(String(row.id));if(previous){if(identity(previous)!==identity(row))throw new Error("سجل نشاط يحمل المعرف نفسه ببيانات مختلفة");}else byId.set(String(row.id),{...row,sequence:++sequence,origin:"imported"});}
   return [...incoming.filter(row=>!isActivityRecord(row)),...byId.values()];
 }

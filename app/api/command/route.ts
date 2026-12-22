@@ -206,6 +206,7 @@ async function executeAdmittedPost(request: Request, admission: CommandAdmission
     if (!idempotencyKey || idempotencyKey.length > 200) return Response.json({ error: "مفتاح العملية مطلوب" }, { status: 400 });
     const fingerprint = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(body)))).toString("hex");
     const db = await getDatabase(), receipts = db.collection("commandReceipts"), prior = await receipts.findOne({ _id: idempotencyKey as never });
+    if(db.native.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v7_mirror_backup'").get()&&db.native.prepare("SELECT 1 FROM v7_mirror_backup WHERE phase IN ('frozen','ack')").get())return Response.json({error:"Mirror restore pending"},{status:409});
     if (prior) {
       if (prior.fingerprint !== fingerprint) return Response.json({ error: "مفتاح العملية مستخدم لطلب مختلف" }, { status: 409 });
       if (prior.status === "committed") return Response.json(prior.result);

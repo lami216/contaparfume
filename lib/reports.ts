@@ -58,11 +58,13 @@ export function parseReportFilters(url: URL): ReportFilters {
   if(sortKey&&!REPORT_SORT_KEYS[type].has(sortKey))throw new Error("حقل ترتيب التقرير غير صالح");
   const movementMode = type === "financial" ? pick("movementMode", ["cash", "notes"]) : undefined;
   const notesMode = movementMode === "notes";
+  const warehouseId = text(url.searchParams.get("warehouseId")) || undefined;
+  if (warehouseId && !["sales", "purchases", "stock"].includes(type)) throw new Error("warehouseId is supported only for sales, purchases and stock reports");
   const sourceValues = type === "financial" && !notesMode ? [...new Set(url.searchParams.getAll("movementSource"))] : [];
   const noSources = sourceValues.length === 1 && sourceValues[0] === NO_FINANCIAL_MOVEMENT_SOURCES;
   const movementSources = noSources ? [] : sourceValues as FinancialMovementSource[];
   if (movementSources.some(source => !FINANCIAL_MOVEMENT_SOURCES.includes(source))) throw new Error("مصدر الحركة المالية غير صالح");
-  return { type, from: from || undefined, to: to || undefined, allTime, unpaged, partyId: text(url.searchParams.get("partyId")) || undefined, partyType: pick("partyType", ["employee", "customer", "supplier", "trader"]), productId: text(url.searchParams.get("productId")) || undefined, categoryId: text(url.searchParams.get("categoryId")) || undefined, paymentAccountId: notesMode ? undefined : text(url.searchParams.get("paymentAccountId")) || undefined, movementType: notesMode ? undefined : text(url.searchParams.get("movementType")) || undefined, ...(movementMode ? { movementMode } : {}), ...(sourceValues.length ? { movementSources } : {}), direction: pick("direction", ["in", "out"]), groupBy: pick("groupBy", ["invoice", "product"], "invoice"), sortBy: pick("sortBy", ["quantity", "sales", "name", "profit"], "quantity"), sortKey, sortDirection:sortKey?pick("sortDirection",["asc","desc"],"asc"):undefined, debtSide: pick("debtSide", ["receivable", "payable", "clear"]), expenseCategoryId:type==="expenses"?(text(url.searchParams.get("expenseCategoryId"))||undefined):undefined, expenseCategoryKind:type==="expenses"?pick("expenseCategoryKind",["recurring","nonrecurring"]):undefined, search: text(url.searchParams.get("search")) || undefined, page, pageSize };
+  return { type, from: from || undefined, to: to || undefined, allTime, unpaged, partyId: text(url.searchParams.get("partyId")) || undefined, partyType: pick("partyType", ["employee", "customer", "supplier", "trader"]), productId: text(url.searchParams.get("productId")) || undefined, categoryId: text(url.searchParams.get("categoryId")) || undefined, warehouseId, paymentAccountId: notesMode ? undefined : text(url.searchParams.get("paymentAccountId")) || undefined, movementType: notesMode ? undefined : text(url.searchParams.get("movementType")) || undefined, ...(movementMode ? { movementMode } : {}), ...(sourceValues.length ? { movementSources } : {}), direction: pick("direction", ["in", "out"]), groupBy: pick("groupBy", ["invoice", "product"], "invoice"), sortBy: pick("sortBy", ["quantity", "sales", "name", "profit"], "quantity"), sortKey, sortDirection:sortKey?pick("sortDirection",["asc","desc"],"asc"):undefined, debtSide: pick("debtSide", ["receivable", "payable", "clear"]), expenseCategoryId:type==="expenses"?(text(url.searchParams.get("expenseCategoryId"))||undefined):undefined, expenseCategoryKind:type==="expenses"?pick("expenseCategoryKind",["recurring","nonrecurring"]):undefined, search: text(url.searchParams.get("search")) || undefined, page, pageSize };
 }
 
 /** Stored timestamps are canonical ISO strings, so lexical boundaries are exact and
@@ -233,12 +235,13 @@ function overviewPeriodPerformance(facts: ReportRow[], commercial: Document[], i
 }
 
 /** Current expired stock is a non-cash inventory exposure: reporting never mutates stock or accounts. */
-async function expiredInventoryLoss(db: Db) {
+async function expiredInventoryLoss(db: Db, warehouseId?: string, productScope?: unknown) {
   const today = new Date().toISOString().slice(0, 10);
-  const products = await productsWithCurrentCosts(db, await db.collection("products").find({ expiryDate: { $type: "string", $lt: today }, isArchived: { $ne: true } }).toArray());
+  const products = await productsWithCurrentCosts(db, await db.collection("products").find({ expiryDate: { $type: "string", $lt: today }, isArchived: { $ne: true }, ...(warehouseId && productScope ? { id: productScope } : {}) }).toArray());
   return products.reduce((total, product) => {
     if (!isProductExpired(product, today)) return total;
-    const remaining = Object.values((product.stocks ?? {}) as Record<string, number>).reduce((sum, quantity) => sum + Math.max(0, n(quantity)), 0);
+    const stocks = (product.stocks ?? {}) as Record<string, number>;
+    const remaining = warehouseId ? Math.max(0, n(stocks[warehouseId])) : Object.values(stocks).reduce((sum, quantity) => sum + Math.max(0, n(quantity)), 0);
     const cost = inventoryUnitCost(product);
     return total + remaining * cost;
   }, 0);
@@ -283,6 +286,7 @@ function productInventoryValueInWarehouse(product: Document, warehouseId: string
 async function directDocuments(db: Db, f: ReportFilters, kind: string | readonly string[], categoryScope: ProductScope = null) {
   const dated = (typeof kind === "string" ? [kind] : kind).some(value => isSaleKind(value) || isPurchaseKind(value));
   const query: Document = { kind: Array.isArray(kind) ? { $in: [...kind] } : kind, status: "posted", ...(dated ? {} : matchDate(f)) };
+  if (f.warehouseId) query.warehouseId = f.warehouseId;
   if (f.paymentAccountId) {
     if (dated) {
       const ids=await financialAccountReferences(db,f.paymentAccountId);
@@ -343,6 +347,7 @@ async function buildFinancialNotesReport(db: Db, f: ReportFilters): Promise<Repo
 }
 
 export async function buildReport(db: Db, f: ReportFilters, options: { overviewPerformanceOnly?: boolean } = {}): Promise<ReportResponse> {
+  if (f.warehouseId && !["sales", "purchases", "stock"].includes(f.type)) throw new Error("warehouseId is supported only for sales, purchases and stock reports");
   if (f.type === "financial" && f.movementMode === "notes") return buildFinancialNotesReport(db, f);
   const performanceOnly = f.type === "overview" && options.overviewPerformanceOnly === true;
   const payrollDocuments = ["overview", "expenses"].includes(f.type)
@@ -351,11 +356,11 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
   const salaryExpenses = payrollExpenseDocuments(payrollDocuments, f);
   const categoryScope: ProductScope = f.categoryId ? new Set((await db.collection("products").find({ categoryId: f.categoryId }).project({ id: 1 }).toArray()).map(product => String(product.id))) : null;
   const constraint = productConstraint(f, categoryScope), hasProductFilter = Boolean(f.productId || f.categoryId);
-  const expiryLoss = !performanceOnly && ["stock", "profit", "overview"].includes(f.type) ? await expiredInventoryLoss(db) : 0;
+  const expiryLoss = !performanceOnly && ["stock", "profit", "overview"].includes(f.type) ? await expiredInventoryLoss(db, f.warehouseId, constraint) : 0;
   const inventoryEffects=["profit","overview"].includes(f.type)?await decantInventoryEffects(db,f,categoryScope):{loss:[],gain:[]};
   const inventoryLoss=inventoryEffects.loss.reduce((sum,row)=>sum+row.value,0),inventoryGain=inventoryEffects.gain.reduce((sum,row)=>sum+row.value,0);
   const commerceReport=["sales","purchases","profit","product-sales","overview"].includes(f.type);
-  const legacyReturns:Document[]=commerceReport?await db.collection("documents").find({kind:"return",status:"posted",...matchDate(f),...(constraint?{"lines.productId":constraint}:{}),...(f.paymentAccountId?{paymentMethod:f.paymentAccountId}:{})}).toArray():[];
+  const legacyReturns:Document[]=commerceReport?await db.collection("documents").find({kind:"return",status:"posted",...matchDate(f),...(f.warehouseId?{warehouseId:f.warehouseId}:{}),...(constraint?{"lines.productId":constraint}:{}),...(f.paymentAccountId?{paymentMethod:f.paymentAccountId}:{})}).toArray():[];
   const parentKinds=new Map((legacyReturns.length?await db.collection("documents").find({id:{$in:legacyReturns.map(document=>String(document.parentDocumentId??""))}}).project({id:1,kind:1}).toArray():[]).map(document=>[String(document.id),String(document.kind)]));
   const purchaseReturn=(document:Document)=>document.kind==="return"&&isPurchaseKind(parentKinds.get(String(document.parentDocumentId)));
   const saleDocument=(document:Document)=>isSaleKind(document.kind)||(document.kind==="return"&&!purchaseReturn(document));
@@ -433,7 +438,7 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
   }
   if (f.type === "stock") {
     const datedDocumentIds = f.allTime ? [] : await markedStockDocumentIds(db, f.from, f.to);
-    const stored = await stockMovementCandidates(db, constraint ? { productId: constraint } : {}, matchDate(f), datedDocumentIds);
+    const stored = await stockMovementCandidates(db, { ...(constraint ? { productId: constraint } : {}), ...(f.warehouseId ? { warehouseId: f.warehouseId } : {}) }, matchDate(f), datedDocumentIds);
     const documentIds = [...new Set(stored.map(row => String(row.documentId ?? "")).filter(Boolean))];
     const projectedDocuments = (await Promise.all(stockReferenceBatches(documentIds).map(ids =>
       db.collection("documents").find({id:{$in:ids}}).project({id:1,number:1,kind:1,title:1,openingCorrection:1,openingStockBefore:1,openingStockAfter:1,perfumeStockOperationType:1,perfumeManagementType:1,perfumeConversionType:1,productArchiveStockClearance:1,settlementSequence:1,voucherPrefix:1,voucherSequence:1,sequence:1,operationDateVersion:1,businessDate:1,dayCutoff:1,recordedAt:1}).toArray(),
@@ -458,7 +463,7 @@ export async function buildReport(db: Db, f: ReportFilters, options: { overviewP
     const { candidates: statement, linkedById } = await financialStatementRows(db, f);
     const candidates = statement.filter(row => (!f.direction || row.direction === f.direction) &&
       (!f.movementType || row.type === f.movementType || financialMovementKind(row.type) === f.movementType));
-    const all = f.movementSources?.length ? await filterFinancialSources(db, candidates, f.movementSources, linkedById) : candidates;
+    const all = f.movementSources === undefined ? candidates : f.movementSources.length ? await filterFinancialSources(db, candidates, f.movementSources, linkedById) : [];
     const usesExpenseCategories = all.some(row => financialMovementKind(row.type) === "expense"
       && linkedById.get(String(row.documentId))?.expenseCategoryId != null);
     const expenseCategories = usesExpenseCategories

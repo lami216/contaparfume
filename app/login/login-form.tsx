@@ -60,6 +60,7 @@ export function LoginForm({exitButton,deviceEntry=false}:{exitButton:ReactNode;d
       else if(result.field==="password"){setPassword("");requestAnimationFrame(()=>passwordRef.current?.focus())}
     } catch {setError(t("تعذر الاتصال بالتطبيق"))} finally {active.current=false;setSubmitting(false)}
   }
+  if(access?.mirrorHeld)return <><p role="status">{ar?"استعادة نسخة احتياطية معلقة. ستستأنف تلقائياً عند الاتصال. لن تتغير حسابات الدخول أو الترخيص.":"Restauration de sauvegarde en attente. La vérification reprend automatiquement à la connexion. Les comptes et la licence restent inchangés."}</p>{exitButton}</>;
   if(offline)return <OfflinePanel back={()=>setOffline(false)}/>;
   if(offerStore)return <>
     <p className="login-title">{ar?"تسجيل الدخول بحساب آخر":"Autre compte"}</p>

@@ -12,7 +12,7 @@ type Handler=(r:Request)=>Promise<Response>;
 const denied=()=>Response.json({error:"انتهت جلسة المتجر. سجّل الدخول من جديد."},{status:401});
 const conflict=()=>cloudFailure("تغيّرت بيانات المتجر على جهاز آخر. حدّث البيانات وراجع العملية قبل حفظها.",409);
 const digest=(value:string)=>createHash("sha256").update(value).digest("hex");
-const metadata=(s:CloudSession,revision:number)=>({shopName:s.shopName,shopId:s.shopId,revision,full:s.full});
+const metadata=(s:CloudSession,revision:number)=>({shopName:s.shopName,shopId:s.shopId,revision,full:s.full,...(s.full&&s.backupAvailable===true?{backupAvailable:true}:{})});
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"private, no-store"}});
 const reads=new Set(["/api/bootstrap","/api/reports","/api/owners","/api/activity","/api/history","/api/product-opening","/api/accounting-health","/api/invoice-date-alerts"]);
 const legacyRights=new Set(["pos.view","pos.create","pos.edit","pos.delete","records.view","purchases.view","purchases.create","purchases.edit","purchases.delete",
@@ -26,7 +26,7 @@ async function nativeRequest(s:CloudSession,request:Request,path:string,revision
   const review=request.headers.get("X-Invoice-Date-Review")??undefined;
   const response=await cloudFetch(s,"pos/desktop",{path:path+new URL(request.url).search,method:request.method,body,key,revision,review});
   if(!Number.isInteger(response.status)||response.status<200||response.status>599||!Number.isSafeInteger(response.revision))throw Error();
-  if(response.status===200&&path==="/api/bootstrap")response.body.cloud=metadata(s,response.revision);
+  if(response.status===200&&path==="/api/bootstrap"){s.backupAvailable=response.backupAvailable===true;response.body.cloud=metadata(s,response.revision);}
   return json(response.body,response.status);
 }
 

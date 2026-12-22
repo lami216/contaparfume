@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {startCloud,activeCloud} from '../lib/cloud-session.ts';
+import {cloudRoute} from '../lib/cloud-gateway.ts';
+import {POST} from '../app/api/cloud/backups/route.ts';
+import packageInfo from '../package.json' with {type:'json'};
+const edition=packageInfo.name==='alkarna-desktop'?'standard':'perfume';
+test(edition+': backup bridge is bound to live full canonical primary session, exact CSRF and shop, server-owned identity and explicit confirmation',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'alkarna-backup-ui-'));const env={ALKARNA_USER_DATA:dir,ALKARNA_DESKTOP:'1',ALKARNA_DESKTOP_TOKEN:'test-token'};const before={...process.env};Object.assign(process.env,env);
+ t.after(async()=>{for(const k of Object.keys(env)){if(before[k]===undefined)delete process.env[k];else process.env[k]=before[k]}await rm(dir,{recursive:true,force:true})});
+ let flag=false,backupCalls=0,status=200,last;
+ t.mock.method(globalThis,'fetch',async(url,opts)=>{
+  if(url.endsWith('/v7/pos/start'))return Response.json({ok:true,desktop:1,...(flag?{backupAvailable:true}:{})},{headers:{'set-cookie':'ct7_pos='+('x'.repeat(40))}});
+  if(url.endsWith('/v7/logout'))return Response.json({ok:true});
+  assert.equal(opts.headers.cookie,'ct7_pos='+('x'.repeat(40)));
+  if(url.endsWith('/v7/pos/desktop'))return Response.json({status:200,revision:1,body:{products:[]},...(flag?{backupAvailable:true}:{})});
+  assert.equal(url,'http://127.0.0.1:1234/v7/pos/backups');backupCalls++;last=JSON.parse(opts.body);
+  return Response.json(status===200?{restored:last.action==='confirm',backups:[]}:{error:'Denied'},{status});
+ });
+ const login=async()=>{const res=await startCloud('http://127.0.0.1:1234','synthetic','owner',edition,'shop-a','Shop');assert.equal(res.status,200);return res.headers.get('set-cookie').split(';')[0]};
+ const make=(cookie,body,headers={})=>new Request('http://127.0.0.1/api/cloud/backups',{method:'POST',headers:{'content-type':'application/json','host':'127.0.0.1','origin':'http://127.0.0.1','x-cloud-shop':'shop-a',cookie,...headers},body:JSON.stringify(body)});
+ const list={action:'list',password:'synthetic'};
+ assert.equal((await POST(make('conta_session=local',list))).status,403);
+ let cookie=await login();assert.equal((await POST(make(cookie,list))).status,403);
+ flag=true;
+ const get=()=>new Request('http://127.0.0.1/api/bootstrap',{headers:{cookie}});
+ const live=await cloudRoute(get(),()=>{throw Error('must not touch local')});
+ assert.equal((await live.json()).cloud.backupAvailable,true);
+ assert.equal((await POST(make(cookie,list,{'x-cloud-shop':'wrong'}))).status,403);
+ assert.equal((await POST(make(cookie,list,{origin:'https://evil.invalid'}))).status,403);
+ assert.equal((await POST(make(cookie,{...list,shopId:'wrong'}))).status,400);
+ assert.equal((await POST(make(cookie,{...list,action:'prune'}))).status,400);
+ assert.equal((await POST(make(cookie,{action:'confirm',password:'pw',token:'a'.repeat(64),confirmation:'yes'}))).status,400);
+ assert.equal(backupCalls,0);
+ status=403;assert.equal((await POST(make(cookie,list))).status,403);assert(activeCloud(cookie.split('=')[1])); // wrong password need not terminate POS access
+ status=200;assert.equal((await POST(make(cookie,list))).status,200);assert.deepEqual(last,{...list,shopId:'shop-a'});
+ const restore={action:'confirm',password:'pw',token:'a'.repeat(64),confirmation:'RESTORE:'+'b'.repeat(64)};
+ assert.equal((await POST(make(cookie,restore))).status,200);assert.deepEqual(last,{...restore,shopId:'shop-a'});
+ flag=false;const refreshed=await cloudRoute(get(),()=>{throw Error('must not touch local')});assert.equal((await refreshed.json()).cloud.backupAvailable,undefined);assert.equal((await POST(make(cookie,list))).status,403);
+ assert.equal(backupCalls,3);
+});
+test(edition+': general settings only mounts dedicated cloud component on server capability and explicit restore UI',async()=>{
+ const ui=await readFile(new URL('../app/conta-app.tsx',import.meta.url),'utf8'),panel=await readFile(new URL('../app/cloud-backup-panel.tsx',import.meta.url),'utf8');
+ assert.match(ui,/data\.cloud\?\.full&&data\.cloud\.backupAvailable===true&&<CloudBackupPanel/);
+ assert.match(panel,/confirmation!==preview\.requiredConfirmation/);
+ assert.match(panel,/setPassword\(""\)/);
+ assert.doesNotMatch(panel,/exportNativeBackup/);
+});

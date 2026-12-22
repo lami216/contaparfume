@@ -1,4 +1,5 @@
 export type DeviceInfo={
+  mirrorHeld?:boolean;
   online:boolean;
   setup:boolean;
   manager:boolean;
@@ -13,6 +14,8 @@ export type DeviceInfo={
   pending?:number;
 };
 export type Reply={
+  mirrorRestore?:boolean;
+  mirrorRestored?:boolean;
   busy?:boolean;
   status?:string;
   error?:string;
@@ -24,7 +27,7 @@ export type Reply={
 }&Partial<DeviceInfo>;
 
 // Login can take both a 12-second device check and a 15-second session exchange.
-const deadline={info:6000,login:32000,confirm:55000,original:15000,resume:15000,unlink:15000,sync:15000};
+const deadline={info:6000,login:32000,confirm:55000,original:15000,resume:15000,unlink:15000,sync:300000,resumeRestore:300000};
 
 export function isDeviceInfo(reply:Reply):reply is DeviceInfo {
   return !reply.error&&typeof reply.online==="boolean"&&typeof reply.setup==="boolean"&&typeof reply.manager==="boolean"&&
@@ -47,13 +50,13 @@ export async function request(action:keyof typeof deadline,options:Record<string
     const result:Reply=await response.json();
     if(!result||typeof result!=="object"||Array.isArray(result))return {error:"unavailable"};
     if(!response.ok){
-      return {error:typeof result.error==="string"?result.error:"unavailable"};
+      return {error:typeof result.error==="string"?result.error:"unavailable",mirrorHeld:result.mirrorHeld};
     }
     if(action==="info")return isDeviceInfo(result)?result:{error:"unavailable"};
     // The desktop session is now set by the local server. Never follow a ticket or URL.
     if(action==="login"||action==="confirm"){
       if("url" in result||"ticket" in result)return {error:"unavailable"};
-      if(result.status==="mirror"||result.status==="cloud")return {status:result.status};
+      if(result.status==="mirror"||result.status==="cloud"||(action==="login"&&result.status==="local"))return {status:result.status};
       if(action==="login"&&(result.status==="pending"||
         (result.status==="confirm"&&typeof result.token==="string"&&result.token&&typeof result.shopId==="string"&&result.shopId)))return result;
       return {error:"unavailable"};
