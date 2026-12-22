@@ -26,7 +26,13 @@ $programs = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs'))
 $dataRoot = Join-Path $env:APPDATA $profileName
 $defaultTarget = Join-Path $programs $name
 $displayName = $pkg.build.productName
-function Get-Registrations { @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Get-ItemProperty | Where-Object { $_.DisplayName -like "$displayName*" }) }
+function Get-Registrations {
+  $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+  # A genuinely fresh hosted runner may have no per-user uninstall registry root.
+  # Before install this means zero registrations; after install exact count/version/GUID still required.
+  if (-not (Test-Path -LiteralPath $key)) { return }
+  @(Get-ChildItem -LiteralPath $key | Get-ItemProperty | Where-Object { $_.DisplayName -like "$displayName*" })
+}
 if ((Test-Path -LiteralPath $dataRoot) -or (Test-Path -LiteralPath $defaultTarget) -or @(Get-Registrations).Count -ne 0) { throw 'Expected fresh hosted Windows runner, no existing app/profile' }
 [IO.Directory]::CreateDirectory($EvidencePath) | Out-Null
 $evidence=(Resolve-Path -LiteralPath $EvidencePath).Path
