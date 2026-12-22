@@ -24,7 +24,9 @@ $candidateHash=(Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
 if ($candidateHash -eq $priorHash -or (Get-Item -LiteralPath $setup).Length -le 1MB) { throw 'Candidate is unchanged or truncated' }
 $programs = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs'))
 $dataRoot = Join-Path $env:APPDATA $profileName
-$defaultTarget = Join-Path $programs $name
+# The exact old 0.1.43 installer diagnostic (run 51178141142) observed
+# Programs\AlKarnaPerfume, not package-name Programs\alkarna-perfume-desktop.
+$defaultTarget = if($Edition -eq 'perfume'){Join-Path $programs 'AlKarnaPerfume'}else{Join-Path $programs $name}
 $displayName = $pkg.build.productName
 function Get-Registrations {
   $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
@@ -36,19 +38,43 @@ function Get-Registrations {
 if ((Test-Path -LiteralPath $dataRoot) -or (Test-Path -LiteralPath $defaultTarget) -or @(Get-Registrations).Count -ne 0) { throw 'Expected fresh hosted Windows runner, no existing app/profile' }
 [IO.Directory]::CreateDirectory($EvidencePath) | Out-Null
 $evidence=(Resolve-Path -LiteralPath $EvidencePath).Path
+function Get-PerfumeRegisteredTarget([object]$entry,[string]$expectedTarget) {
+  # Exact observed prior registry identity: InstallLocation can be absent;
+  # DisplayIcon is the installed EXE and UninstallString is the same directory.
+  $icon=[regex]::Match(([string]$entry.DisplayIcon).Trim(),'^(?:"(?<path>[^"]+)"|(?<path>[^",]+)),0$')
+  if(!$icon.Success){throw 'Perfume registration lacks exact executable DisplayIcon'}
+  $registeredExe=[IO.Path]::GetFullPath($icon.Groups['path'].Value)
+  if(![string]::Equals([IO.Path]::GetFileName($registeredExe),'AlKarnaPerfume.exe',[StringComparison]::OrdinalIgnoreCase)){throw 'Perfume registered executable name changed'}
+  $target=[IO.Path]::GetDirectoryName($registeredExe)
+  if(![string]::Equals($target,$expectedTarget,[StringComparison]::OrdinalIgnoreCase)){throw 'Perfume registration is outside exact observed prior default directory'}
+  if($entry.InstallLocation){
+    $declared=[IO.Path]::GetFullPath(([string]$entry.InstallLocation).Trim().Trim('"').TrimEnd('\'))
+    if(![string]::Equals($declared,$target,[StringComparison]::OrdinalIgnoreCase)){throw 'Perfume registered InstallLocation disagrees with DisplayIcon'}
+  }
+  $uninstall=[regex]::Match(([string]$entry.UninstallString).Trim(),'^"(?<path>[^"]+)"\s+/currentuser(?:\s.*)?$',[Text.RegularExpressions.RegexOptions]::IgnoreCase)
+  if(!$uninstall.Success){throw 'Perfume registry lacks per-user UninstallString'}
+  $uninstaller=[IO.Path]::GetFullPath($uninstall.Groups['path'].Value)
+  if(![string]::Equals([IO.Path]::GetDirectoryName($uninstaller),$target,[StringComparison]::OrdinalIgnoreCase) -or ![string]::Equals([IO.Path]::GetFileName($uninstaller),'Uninstall AlKarnaPerfume.exe',[StringComparison]::OrdinalIgnoreCase)){throw 'Perfume registration uninstaller path disagrees with DisplayIcon'}
+  return $target
+}
 function Install-App([string]$file, [string]$version) {
   $job=Start-Process -FilePath $file -ArgumentList '/S','/currentuser' -WindowStyle Hidden -Wait -PassThru
   if($job.ExitCode -ne 0){throw "Installer returned $($job.ExitCode)"}
   $entries=@(Get-Registrations)
   if($entries.Count -ne 1 -or $entries[0].DisplayVersion -ne $version){throw "Expected exactly one uninstall entry for $version"}
   $entry=$entries[0]
-  $installLocation=if($entry.InstallLocation){$entry.InstallLocation}else{$defaultTarget}
-  $target=[IO.Path]::GetFullPath($installLocation.TrimEnd('\'))
+  if($Edition -eq 'perfume'){
+    $target=Get-PerfumeRegisteredTarget $entry $defaultTarget
+  }else{
+    $installLocation=if($entry.InstallLocation){$entry.InstallLocation}else{$defaultTarget}
+    $target=[IO.Path]::GetFullPath($installLocation.TrimEnd('\'))
+  }
   if(!$target.StartsWith($programs.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Installer resolved outside per-user Programs'}
   $exe=Join-Path $target $exeName
   $info=(Get-Item -LiteralPath $exe).VersionInfo
   if($info.ProductVersion -ne $version -and $info.FileVersion -ne $version){throw "Executable version mismatch ($version)"}
   if($info.ProductName -ne $displayName){throw 'Executable product branding changed'}
+  if($Edition -eq 'perfume' -and $version -eq $baselineVersion -and (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne 'D2A98B5FCF45EE62444EA9F5298A4C23720FE368133FAC9E073F48C42877EE84'){throw 'Exact old installed Perfume executable hash changed from baseline diagnostic'}
   if($guid -and $entry.PSChildName.Trim([char[]]'{}').ToLowerInvariant() -ne $guid){throw 'Perfume uninstall registration GUID changed'}
   foreach($required in @('resources\app.asar','resources\alkarna-runtime\server.js')){if(!(Test-Path -LiteralPath (Join-Path $target $required) -PathType Leaf)){throw "Missing installed $required"}}
   if(@(Get-ChildItem -LiteralPath $target -File -Filter 'Uninstall*.exe').Count -ne 1){throw 'Missing or duplicate uninstaller'}
