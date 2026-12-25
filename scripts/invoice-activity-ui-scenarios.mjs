@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { localShopDay } from "../lib/invoice-dates.ts";
 import { displayDocumentNumber } from "../lib/document-sequences.ts";
 import { captureControlLayouts } from "./ui-control-bounds.mjs";
+import { formatFinancialAccountingDay } from "../app/invoice-date-display.ts";
 
 /** This uses the actual mounted perfume workspace, actual API, and a synthetic
  * CI database. It must run after the other report/journal assertions. */
@@ -136,10 +137,11 @@ export async function runPerfumeEditorGuardScenarios({ cdp, origin, command, dat
   await fillPrice(saleWorkspace,3999);
   await command({type:"decant-sale.update",warehouseId,paymentMethod:account.id,documentId:firstId,expectedRevision:first.revision??0,lines:[{...saleLine,unitPrice:3100}]});
   const newer=await getDoc(firstId);assert.equal(newer.revision,1);assert.equal(newer.total,3100);
-  const afterExternal=await countCommands();await evaluate('window.__smokeRefresh()');
-  await until(async()=>await price(saleWorkspace)==="3999","draft survived background data change");
+  const afterExternal=await countCommands();await evaluate('window.__smokeLastError=null;window.__smokeRefresh()');
+  await until(()=>evaluate('Boolean(document.querySelector(".decant-invoice-error"))'),"refreshed invoice revision rejected as stale");
+  assert.equal(await price(saleWorkspace),"3999","draft survived background data change");
   const isDisabled=await evaluate('document.querySelector(".decant-sale-workspace .checkout-footer .primary").disabled');
-  if(!isDisabled){await click(saleWorkspace+" .checkout-footer .primary");await until(()=>evaluate('Boolean(document.querySelector(".decant-invoice-error"))||Boolean(window.__smokeLastError)||!window.__payrollBusy'),"stale save refused");}
+  if(!isDisabled){await click(saleWorkspace+" .checkout-footer .primary");await until(()=>evaluate('!window.__payrollBusy&&(Boolean(document.querySelector(".decant-invoice-error"))||Boolean(window.__smokeLastError))'),"stale save refused");}
   await assertStored(firstId,newer);await assertStored(secondId,second);
   assert((await countCommands())<=afterExternal+1,"stale attempt may be blocked locally or rejected once by the API");
   // Leave the synthetic editor clean for any future scenario.
@@ -272,7 +274,7 @@ export async function runInvoiceActivityScenarios({ cdp, origin, command, databa
   const datePreview=await evaluate(`(()=>{const sheet=document.querySelector('.official-record-sheet');const meta=Object.fromEntries(Array.from(sheet.querySelectorAll('.official-record-meta span')).map(row=>[row.querySelector('small')?.textContent?.trim(),row.querySelector('b')?.textContent?.trim()]));return {header:sheet.querySelector('.official-record-header').textContent,meta,text:sheet.textContent}})()`);
   assert(datePreview.text.includes("التاريخ المحتسب"),"Accounting date is explicitly labeled in the official detail");
   assert(datePreview.meta["وقت التسجيل الفعلي"]?.includes(":"),"The actual recording timestamp is separate and includes the real clock time");
-  assert(!datePreview.meta["التاريخ المحتسب"]?.includes(":"),"The accounting day does not acquire the actual recording hour");
+  assert(datePreview.header.endsWith("التاريخ المحتسب"+": "+formatFinancialAccountingDay({businessDate:dates.sale})),"The official header explicitly renders only the effective accounting day, with no recording hour");
   await click(".official-document-toolbar .back");
   await until(async()=>!await evaluate('Boolean(document.querySelector(".official-document-layout"))'),"close official preview");
   const paymentId = await command({type:"party-cash.post",partyId,partyType:"trader",direction:"receive",amount:5,paymentMethod:"cash",note:"بيان اختبار السجل"});

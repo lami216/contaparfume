@@ -309,16 +309,16 @@ function InvoiceHistory({ title, emptyLabel, documents, openDoc, onEdit, canMana
       <button type="button" className={allTime ? "soft active" : "soft"} aria-pressed={allTime} onClick={() => setAllTime(true)}>{tr("عرض الكل")}</button>
     </div></div>
     <div className="erp-table-wrap quick-invoice-list">
-      <table className="erp-table">
-        <colgroup><col style={{ width: canManage ? "24%" : "30%" }}/><col style={{ width: canManage ? "40%" : "44%" }}/><col style={{ width: canManage ? "24%" : "26%" }}/>{canManage && <col style={{ width: "12%" }}/>}</colgroup>
+      <table className="erp-table" style={{ width: "100%", minWidth: 0, tableLayout: "fixed" }}>
+        <colgroup><col style={{ width: canManage ? "24%" : "30%" }}/><col style={canManage ? undefined : { width: "44%" }}/><col style={{ width: "26%" }}/>{canManage && <col style={{ width: 44 }}/>}</colgroup>
         <thead><tr><SortableTableHeader column="number" label={tr("رقم الفاتورة")} sort={sort} toggle={toggle}/>
           <SortableTableHeader column="party" label={tr("الحالة / العميل")} sort={sort} toggle={toggle}/>
-          <SortableTableHeader column="total" label={tr("المبلغ")} sort={sort} toggle={toggle}/>{canManage && <th>{tr("تعديل")}</th>}</tr></thead>
+          <SortableTableHeader column="total" label={tr("المبلغ")} sort={sort} toggle={toggle}/>{canManage && <th style={{ padding: "1px", textAlign: "center" }}>{tr("تعديل")}</th>}</tr></thead>
         <tbody>{sortedRows.map(document => <tr key={document.id} onClick={() => openDoc(document.id)}>
           <td dir="ltr">{displayDocumentNumber(document)}</td>
           <td>{statusParty(document)}{document.perfumeSaleMode==="remainder"&&<small>{tr("بيع المتبقي")}</small>}</td>
           <td className="num-cell"><span className="financial-amount money-neutral">{money(document.total)}</span></td>
-          {canManage && <td><button type="button" className="soft" title={tr("تعديل الفاتورة")} aria-label={tr("تعديل الفاتورة")} onClick={event=>{event.stopPropagation();onEdit(document);}}><PencilLine aria-hidden="true" size={16}/></button></td>}
+          {canManage && <td className="action-cell" style={{ padding: "1px" }}><button type="button" className="soft" title={tr("تعديل الفاتورة")} aria-label={tr("تعديل الفاتورة")} style={{ width: 34, height: 34, minWidth: 0, maxWidth: "100%", minHeight: 34, padding: 0, boxSizing: "border-box", borderRadius: 5 }} onClick={event=>{event.stopPropagation();onEdit(document);}}><PencilLine aria-hidden="true" size={16}/></button></td>}
         </tr>)}{!sortedRows.length && <tr><td colSpan={canManage ? 4 : 3}>{allTime ? emptyLabel : tr("لا توجد فواتير في هذه الفترة")}</td></tr>}</tbody>
       </table>
     </div>

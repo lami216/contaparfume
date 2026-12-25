@@ -105,7 +105,7 @@ test("special sale and purchase invoices reuse the ordinary quick-browse and new
   // Browsing a posted invoice is deliberately read-only. The edit action
   // still exists, but only for authorized staff and never bubbles to preview.
   assert.match(invoices, /onClick=\{\(\) => openDoc\(document\.id\)\}/);
-  assert.match(invoices, /\{canManage && <td><button[^>]*onClick=\{event=>\{event\.stopPropagation\(\);onEdit\(document\);\}\}/);
+  assert.match(invoices, /\{canManage && <td[^>]*><button[^>]*aria-label=\{tr\("[^"]+"\)\}[^>]*onClick=\{event=>\{event\.stopPropagation\(\);onEdit\(document\);\}\}/);
   assert.doesNotMatch(invoices, /canManage \? onEdit\(document\) : openDoc\(document\.id\)/);
   assert.match(invoices, /printAfterSave && typeof savedId === "string" && savedId\) requestPrint\(savedId\)/);
   assert.match(hub, /requestPrint=\{requestPrint\}/);
