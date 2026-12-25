@@ -76,7 +76,7 @@
     "glob": "14.0.6",
     "cross-spawn": "7.1.1",
     "plist": "5.0.1",
-    "axios": "1.21.0"
+    "axios": "1.22.0"
   },
   "build": {
     "afterPack": "scripts/electron-after-pack.cjs",
