@@ -62,11 +62,21 @@ test("fractional stored values are displayed without silent integer rounding",()
 
 test("edit identities survive reload, navigation is guarded, and barcode capture excludes ordinary form inputs",async()=>{
  const source=await readFile(new URL("../app/conta-app.tsx",import.meta.url),"utf8");
+  const sharedGuard=await readFile(new URL("../app/editor-replacement.ts",import.meta.url),"utf8");
  assert.match(source,/useSessionDraft<string \| null>\("sale-editing-document", null\)/);
  assert.match(source,/useSessionDraft<string \| null>\("purchase-editing-document", null\)/);
  assert.match(source,/useSessionDraft<string\|null>\("expense-editing-document",null\)/);
- assert.match(source,/guard\?\.isEditing\(\)/);
- assert.match(source,/guard\.discard\(\)/);
+  const prepare=source.slice(source.indexOf('const prepareEditorReplacement = async'),source.indexOf('const navigate = async'));
+  assert.match(prepare,/requestEditorReplacement\(\{/);
+  assert.match(prepare,/hasPendingCommands: \(\) => inFlightCommands\.current\.size > 0/);
+  assert.match(prepare,/getGuard: \(\) => activeEditorGuard\.current/);
+  assert.match(prepare,/confirmDiscard: \(\) => confirmAction/);
+  assert.match(source,/if \(replacesEditor && !await prepareEditorReplacement\(\)\) return false;/);
+  assert.match(source,/const requestPageRefresh = async \(\) => \{\s*if \(!await prepareEditorReplacement\(\)\) return;/);
+  assert.match(sharedGuard,/guard\.isEditing\(\)/);
+  assert.match(sharedGuard,/if \(guard\.isDirty\(\) && !await options\.confirmDiscard\(\)\) return false;/);
+  assert.match(sharedGuard,/current\.discard\(\)/);
+  assert.match(sharedGuard,/options\.getGuard\(\)\?\.isBusy\?\.\(\)/);
  assert.match(source,/data-barcode-scanner-input="true"/);
  assert.match(source,/closest\("input, textarea, select, \[contenteditable='true'\]"\)/);
 });

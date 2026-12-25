@@ -124,15 +124,26 @@ test("expense history follows the universal detail-then-source flow",async()=>{
 
 test("source navigation only mutates the destination after permission and dirty-editor guards succeed", async () => {
   const source=normalizePresentationSource(await readFile(new URL("../app/conta-app.tsx",import.meta.url),"utf8"));
-  assert.match(source,/const navigate = async \(id: View, options: \{ replaceEditor\?: boolean \} = \{\}\)/);
-  assert.match(source,/if \(!canView\(id\)\) return false/);
-  assert.match(source,/const prepareEditorReplacement = async \(\) => requestEditorReplacement\(/);
-  assert.match(source,/confirmDiscard: \(\) => confirmAction\(/);
+  const prepareBody=source.match(/const prepareEditorReplacement = async \(\) => \{([\s\S]*?)\n  \};/)?.[1];
+  const navigateBody=source.match(/const navigate = async \(id: View, options: \{ replaceEditor\?: boolean \} = \{\}\) => \{([\s\S]*?)\n  \};/)?.[1];
+  assert.ok(prepareBody);
+  assert.ok(navigateBody);
+  assert.match(prepareBody,/if\s*\(replacementPending\.current\)\s*return false;\s*replacementPending\.current\s*=\s*true;\s*try\s*\{\s*return await requestEditorReplacement\(/);
+  assert.match(prepareBody,/hasPendingCommands:\s*\(\)\s*=>\s*inFlightCommands\.current\.size\s*>\s*0/);
+  assert.match(prepareBody,/getGuard:\s*\(\)\s*=>\s*activeEditorGuard\.current/);
+  assert.match(prepareBody,/confirmDiscard:\s*\(\)\s*=>\s*confirmAction\(/);
+  assert.match(prepareBody,/finally\s*\{\s*replacementPending\.current\s*=\s*false;\s*\}/);
+  const navigationGate=/^\s*if\s*\(!canView\(id\)\)\s*return false;\s*const replacesEditor\s*=\s*id !== view\s*\|\|\s*options\.replaceEditor;\s*if\s*\(replacesEditor\s*&&\s*!await prepareEditorReplacement\(\)\)\s*return false;/;
+  assert.match(navigateBody,navigationGate);
+  assert.match(navigateBody,/cancelDocumentRead\(\);\s*setView\(id\);\s*setDoc\(null\)/);
   const {requestEditorReplacement}=await import("../app/editor-replacement.ts");
   let discarded=false;
   assert.equal(await requestEditorReplacement({hasPendingCommands:()=>false,getGuard:()=>({isEditing:()=>true,isDirty:()=>true,discard:()=>{discarded=true}}),confirmDiscard:async()=>false,onPending:()=>assert.fail("No save is pending")}),false);
   assert.equal(discarded,false);
-  assert.match(source,/return true;/);
+  assert.equal(await requestEditorReplacement({hasPendingCommands:()=>false,getGuard:()=>({isEditing:()=>true,isDirty:()=>true,isBusy:()=>true,discard:()=>assert.fail("Busy editor discarded")}),confirmDiscard:async()=>assert.fail("Busy editor must not prompt"),onPending:()=>{}}),false);
+  assert.equal(await requestEditorReplacement({hasPendingCommands:()=>false,getGuard:()=>({isEditing:()=>true,isDirty:()=>true,discard:()=>{discarded=true}}),confirmDiscard:async()=>true,onPending:()=>assert.fail("No save is pending")}),true);
+  assert.equal(discarded,true);
+  assert.match(navigateBody,/return true;\s*$/);
   assert.match(source,/if\(!await navigate\("reports"\)\)return;setReportType/);
   assert.match(source,/if\(await navigate\(targetView\)\)setPartyDetail\(party\)/);
   assert.match(source,/navigate\("pos",\{replaceEditor:edit\}\)/);
@@ -175,8 +186,10 @@ test("party, stock, and bank transaction drafts register with the shared unsaved
 
 test("local edit actions and same-view bank tab changes cannot replace a dirty editor without confirmation", async () => {
   const source=normalizePresentationSource(await readFile(new URL("../app/conta-app.tsx",import.meta.url),"utf8"));
-  assert.match(source,/const prepareEditorReplacement = async \(\) =>/);
-  assert.match(source,/if \(\(id !== view \|\| options\.replaceEditor\) && !await prepareEditorReplacement\(\)\) return false/);
+  assert.match(source,/const prepareEditorReplacement = async \(\) => \{/);
+  const navigateBody=source.match(/const navigate = async \(id: View, options: \{ replaceEditor\?: boolean \} = \{\}\) => \{([\s\S]*?)\n  \};/)?.[1];
+  assert.ok(navigateBody);
+  assert.match(navigateBody,/const replacesEditor\s*=\s*id !== view\s*\|\|\s*options\.replaceEditor;\s*if\s*\(replacesEditor\s*&&\s*!await prepareEditorReplacement\(\)\)\s*return false;\s*if\s*\(replacesEditor\)\s*\{\s*setSaleEditRequest\(null\);\s*setPurchaseEditRequest\(null\);\s*setDecantEditRequest\(null\);/);
   assert.match(source,/const startEdit=async\(document:DocumentRecord\)=>\{if\(await p\.prepareEditorReplacement\(\)\)setEditing\(document\)\}/);
   assert.match(source,/const startTransferEdit=async\([^\n]+prepareEditorReplacement\(\)\)loadTransfer/);
   assert.match(source,/const startAdjustmentEdit=async\([^\n]+prepareEditorReplacement\(\)\)loadAdjustment/);
@@ -187,7 +200,11 @@ test("menu destination state changes only after guarded navigation succeeds", as
   const source=normalizePresentationSource(await readFile(new URL("../app/conta-app.tsx",import.meta.url),"utf8"));
   assert.match(source,/if\(await navigate\("reports"\)\)setReportType\(id\)/);
   assert.match(source,/if\(await navigate\("settings"\)\)setSettingsTab\(item\.id\)/);
-  assert.match(source,/if\(!await prepareEditorReplacement\(\)\)return;setSettingsTab\(item\.id\);setView\("settings"\)/);
+  const directSettings=source.match(/if\(item\.id==="license"\|\|item\.id==="contact"\)\{([\s\S]*?)return\}/)?.[1];
+  assert.ok(directSettings);
+  assert.match(directSettings,/^\s*if\(!await prepareEditorReplacement\(\)\)return;/);
+  assert.match(directSettings,/setSettingsTab\(item\.id\);/);
+  assert.match(directSettings,/cancelDocumentRead\(\);[\s\S]*?setView\("settings"\);setSettingsMenu\(false\);setDoc\(null\);/);
 });
 
 

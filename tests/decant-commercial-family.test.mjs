@@ -102,7 +102,11 @@ test("special sale and purchase invoices reuse the ordinary quick-browse and new
   assert.match(invoices, /SortableTableHeader column="party"/);
   assert.match(invoices, /SortableTableHeader column="total"/);
   assert.match(invoices, /displayDocumentNumber\(document\)/);
-  assert.match(invoices, /canManage \? onEdit\(document\) : openDoc\(document\.id\)/);
+  // Browsing a posted invoice is deliberately read-only. The edit action
+  // still exists, but only for authorized staff and never bubbles to preview.
+  assert.match(invoices, /onClick=\{\(\) => openDoc\(document\.id\)\}/);
+  assert.match(invoices, /\{canManage && <td><button[^>]*onClick=\{event=>\{event\.stopPropagation\(\);onEdit\(document\);\}\}/);
+  assert.doesNotMatch(invoices, /canManage \? onEdit\(document\) : openDoc\(document\.id\)/);
   assert.match(invoices, /printAfterSave && typeof savedId === "string" && savedId\) requestPrint\(savedId\)/);
   assert.match(hub, /requestPrint=\{requestPrint\}/);
   assert.match(app, /<DecantInvoicesPage[^>]*requestPrint=\{setAutoPrintId\}/);
@@ -113,8 +117,10 @@ test("special sale and purchase invoices reuse the ordinary quick-browse and new
 
 test("special invoice lifecycle uses atomic in-place amendments, not a new unrelated invoice", async () => {
   const invoices = await source("app/perfume-invoices.tsx");
-  assert.match(invoices, /type: editingDocument \? "decant-sale.update" : "decant-sale.post"/);
-  assert.match(invoices, /type: editingDocument \? "decant-purchase.update" : "decant-purchase.post"/);
+  assert.match(invoices, /type: editingDocumentId \? "decant-sale.update" : "decant-sale.post"/);
+  assert.match(invoices, /type: editingDocumentId \? "decant-purchase.update" : "decant-purchase.post"/);
+  assert.equal([...invoices.matchAll(/\.\.\.\(editingDocumentId \? \{ documentId: editingDocumentId, expectedRevision: editorVersion!\.revision \} : \{\}\)/g)].length,2,"both updates retain the original invoice identity and opened revision");
+  assert.equal([...invoices.matchAll(/if \(!decantEditorIsCurrent\(editingDocumentId, editorVersion, editingDocument\)\) \{[^}]+return; \}/g)].length,2,"neither editor can turn a missing/stale target into a new invoice");
   assert.match(invoices, /type: "decant-sale.void"/);
   assert.match(invoices, /type: "decant-purchase.void"/);
   assert.doesNotMatch(invoices, /type: "sale.post"/);
@@ -131,6 +137,20 @@ test("regular and specialized invoices keep separate session drafts", async () =
   assert.match(specialized, /useDecantSessionDraft<DraftLine\[\]>\("sale-lines", \[\]\)/);
   assert.match(specialized, /useDecantSessionDraft<DraftLine\[\]>\("purchase-lines", \[\]\)/);
   assert.match(specialized, /const storageKey = `conta:decant-\$\{key\}`/);
-  assert.match(specialized, /sessionStorage\.setItem\(storageKey, JSON\.stringify\(value\)\)/);
+  assert.match(specialized, /sessionStorage\.getItem\(storageKey\)/);
+  assert.match(specialized, /sessionStorage\.setItem\(storageKey, JSON\.stringify\(next\)\)/);
+  const draftHook=specialized.slice(specialized.indexOf('function useDecantSessionDraft'),specialized.indexOf('type DecantEditorVersion'));
+  assert(draftHook.indexOf('sessionStorage.setItem(storageKey, JSON.stringify(next))')<draftHook.indexOf('setValue(next)'),"draft persistence must finish synchronously before navigation/unmount");
+  // A recovered old edit identity must be reopened explicitly before posting:
+  // retain the target, but never trust a revision token recovered from storage.
+  assert.match(specialized, /useDecantSessionDraft<string \| null>\("sale-editing", null\)/);
+  assert.match(specialized, /useDecantSessionDraft<string \| null>\("purchase-editing", null\)/);
+  assert.match(specialized, /useDecantSessionDraft<DecantEditorVersion \| null>\("sale-editor-version", null, false\)/);
+  assert.match(specialized, /useDecantSessionDraft<DecantEditorVersion \| null>\("purchase-editor-version", null, false\)/);
+  assert.match(draftHook,/if \(!restore \|\| typeof window === "undefined"\) return initial;/);
+  assert.match(specialized, /sessionStorage\.removeItem\(`conta:decant-\$\{mode\}-\$\{suffix\}`\)/);
+  assert.match(specialized, /\["editing", "editor-version", "lines", "party", "parts", "payment", "business-date"\]/);
+  assert.match(specialized, /setEditingDocumentId\(null\); setEditorVersion\(null\);[^\n]+clearDecantDraft\("sale"\)/);
+  assert.match(specialized, /setEditingDocumentId\(null\); setEditorVersion\(null\);[^\n]+clearDecantDraft\("purchase"\)/);
   assert.doesNotMatch(specialized, /const \[lines, setLines\] = useState<DraftLine\[\]>\(\[\]\)/);
 });
