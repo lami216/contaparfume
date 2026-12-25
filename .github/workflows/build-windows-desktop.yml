@@ -69,15 +69,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $run = gh api 'repos/lami216/contaparfume/actions/runs/50819594274' | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $run.head_sha -ne '7b4170d84e9ca396dde83262a8af43661421fab1' -or $run.head_branch -ne 'feat/conta-unified-v7-20261217' -or $run.conclusion -ne 'success') { throw 'Verified prior workflow identity changed' }
-          $artifact = gh api 'repos/lami216/contaparfume/actions/artifacts/17447210205' | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $artifact.id -ne 17447210205 -or $artifact.name -ne 'AlKarna-Perfume-Windows-x64-571' -or $artifact.expired -or $artifact.workflow_run.id -ne 50819594274 -or $artifact.workflow_run.head_sha -ne '7b4170d84e9ca396dde83262a8af43661421fab1' -or $artifact.digest -ne 'sha256:88c511136b27b5b848d012c46d63e6b927d69e7aa82d07fc9d71f279c8961515') { throw 'Original previous installer artifact unavailable or not the exact verified archive' }
+          $run = gh api 'repos/lami216/contaparfume/actions/runs/51183004380' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.head_sha -ne 'ac647aefcba77c2b87a3c9797f99e7878cea399e' -or $run.head_branch -ne 'feat/conta-unified-v7-20261217' -or $run.conclusion -ne 'success') { throw 'Verified prior workflow identity changed' }
+          $artifact = gh api 'repos/lami216/contaparfume/actions/artifacts/17601780396' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $artifact.id -ne 17601780396 -or $artifact.name -ne 'AlKarna-Perfume-Windows-x64-583' -or $artifact.expired -or $artifact.workflow_run.id -ne 51183004380 -or $artifact.workflow_run.head_sha -ne 'ac647aefcba77c2b87a3c9797f99e7878cea399e' -or $artifact.digest -ne 'sha256:393b9dfd21e628f334c3715b5c6cd639d21f3c844ee4b26f975d0b56da481c56') { throw 'Original previous installer artifact unavailable or not the exact verified archive' }
       - name: Download original previous installer by immutable artifact identity
         uses: actions/download-artifact@v7
         with:
-          artifact-ids: 17447210205
-          run-id: 50819594274
+          artifact-ids: 17601780396
+          run-id: 51183004380
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/previous-alkarna
           merge-multiple: true
@@ -85,7 +85,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 12
         run: |
-          & scripts/test-windows-installer-upgrade.ps1 -Edition perfume -PreviousSetupPath (Join-Path $env:RUNNER_TEMP 'previous-alkarna/AlKarna-Perfume-0.1.43-Setup-x64.exe') -CandidateSetupPath 'dist/AlKarna-Perfume-0.1.44-Setup-x64.exe' -EvidencePath 'test-output/installer-upgrade'
+          & scripts/test-windows-installer-upgrade.ps1 -Edition perfume -PreviousSetupPath (Join-Path $env:RUNNER_TEMP 'previous-alkarna/AlKarna-Perfume-0.1.44-Setup-x64.exe') -CandidateSetupPath 'dist/AlKarna-Perfume-0.1.45-Setup-x64.exe' -EvidencePath 'test-output/installer-upgrade'
       - name: Upload installer upgrade evidence
         if: always()
         uses: actions/upload-artifact@v7

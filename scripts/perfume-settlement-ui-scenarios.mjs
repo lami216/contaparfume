@@ -54,7 +54,7 @@ export async function runPerfumeSettlementScenarios({ cdp, origin, command, data
   const invoiceNumber = displayDocumentNumber(sale);
   const openInvoice = async () => {
     await until(() => evaluate(`[...document.querySelectorAll('.decant-sale-workspace .quick-invoice-list tbody tr')].some(row=>row.children[0]?.textContent.trim()===${JSON.stringify(invoiceNumber)})`), 'sale in real decant invoice history');
-    await evaluate(`(()=>{const row=[...document.querySelectorAll('.decant-sale-workspace .quick-invoice-list tbody tr')].find(row=>row.children[0]?.textContent.trim()===${JSON.stringify(invoiceNumber)});row.click()})()`);
+    await evaluate(`(()=>{const row=[...document.querySelectorAll('.decant-sale-workspace .quick-invoice-list tbody tr')].find(row=>row.children[0]?.textContent.trim()===${JSON.stringify(invoiceNumber)});const edit=row?.querySelector('button[aria-label]');if(!edit)throw Error('Missing explicit invoice edit action');edit.click()})()`);
     await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(quantitySelector)}))&&document.querySelector('.decant-sale-workspace .invoice-number-status b')?.textContent===${JSON.stringify(invoiceNumber)}`), 'historical settled sale loaded');
   };
   const submit = () => click(scope + ' .checkout-footer button.primary.wide');

@@ -46,3 +46,25 @@ test('the parent edit request and subsequent editor loading do not prompt twice 
 test('cancelled or failed confirmation never clears the editor',async()=>{
  const draft=editor({dirty:true}),flow=replacement(draft.guard);flow.options.confirmDiscard=async()=>{throw new Error('synthetic cancelled dialog');};await assert.rejects(requestEditorReplacement(flow.options),/synthetic cancelled dialog/);assert.equal(draft.state.discarded,0);assert.equal(draft.state.dirty,true);
 });
+
+test('perfume editors with a local busy state block navigation before any confirmation or discard',async()=>{
+ for(const kind of ['decant-sale','decant-purchase','remainder','split','opening','bottle','stock-management']){
+  const current=editor({documentId:kind,dirty:true});current.guard.isBusy=()=>true;
+  const flow=replacement(current.guard);
+  assert.equal(await requestEditorReplacement(flow.options),false,kind);assert.equal(flow.calls.pending,1,kind);assert.equal(flow.calls.confirmed,0,kind);assert.equal(current.state.discarded,0,kind);
+ }
+});
+
+test('a local save beginning during a perfume discard confirmation prevents acceptance from discarding the invoice',async()=>{
+ const current=editor({documentId:'decant-sale-1',dirty:true}),flow=replacement(current.guard);let busy=false,accept;
+ current.guard.isBusy=()=>busy;flow.options.confirmDiscard=()=>new Promise(resolve=>{accept=resolve});
+ const attempt=requestEditorReplacement(flow.options);busy=true;accept(true);
+ assert.equal(await attempt,false);assert.equal(flow.calls.pending,1);assert.equal(current.state.discarded,0);assert.equal(current.state.documentId,'decant-sale-1');
+});
+
+test('a clean posted perfume invoice is discarded on departure even with no changed fields',async()=>{
+ for(const kind of ['decant-sale','decant-purchase','remainder','management']){
+  const current=editor({documentId:kind,dirty:false}),flow=replacement(current.guard);
+  assert.equal(await requestEditorReplacement(flow.options),true);assert.equal(flow.calls.confirmed,0);assert.equal(current.state.documentId,null);assert.equal(current.state.discarded,1);
+ }
+});

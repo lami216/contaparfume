@@ -1,6 +1,152 @@
 import assert from "node:assert/strict";
 import { localShopDay } from "../lib/invoice-dates.ts";
+import { displayDocumentNumber } from "../lib/document-sequences.ts";
 import { captureControlLayouts } from "./ui-control-bounds.mjs";
+
+/** This uses the actual mounted perfume workspace, actual API, and a synthetic
+ * CI database. It must run after the other report/journal assertions. */
+export async function runPerfumeEditorGuardScenarios({ cdp, origin, command, database, screenshot }) {
+  const evaluate = code => cdp.evaluate(code);
+  const until = async (check, label) => {
+    const end = Date.now() + 20000;
+    while (Date.now() < end) {
+      if (await check()) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw Error("Timed out waiting for " + label);
+  };
+  const click = selector => evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e||e.disabled)throw Error('Unavailable '+${JSON.stringify(selector)});e.click()})()`);
+  const fill = (selector, value) => evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(String(value))});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  const getDoc = id => database.collection("documents").findOne({id});
+  const getProduct = id => database.collection("products").findOne({id});
+  const countCommands = () => evaluate('window.__smokeCommandCount||0');
+  const saleWorkspace = ".decant-sale-workspace", purchaseWorkspace = ".decant-purchase-workspace";
+  const linePrice = scope => scope+" .invoice-table tbody tr input[type=number]:nth-of-type(1)";
+  const price = scope => evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(linePrice(scope))})).at(-1)?.value`);
+  const fillPrice = async (scope, value) => evaluate(`(()=>{const e=Array.from(document.querySelectorAll(${JSON.stringify(linePrice(scope))})).at(-1);if(!e)throw Error('Missing invoice price');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(String(value))});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  const number = scope => evaluate(`document.querySelector(${JSON.stringify(scope+" .invoice-number-status b")})?.textContent`);
+  const empty = scope => evaluate(`Boolean(document.querySelector(${JSON.stringify(scope+" .invoice-empty-row")}))`);
+  const tab = i => click(`.decant-invoice-mode-tabs [role=tab]:nth-child(${i+1})`);
+  const hasDialog = () => evaluate('Boolean(document.querySelector(".app-confirm-dialog"))');
+  const confirm = async yes => { await until(hasDialog,"discard confirmation");await click(yes?".app-confirm-actions button.primary":".app-confirm-actions button.soft");await until(async()=>!await hasDialog(),"confirmation closed"); };
+  const navigate = async next => {
+    await evaluate(`(()=>{window.__perfumeGuardNavigation=null;void window.__smokeSetView(${JSON.stringify(next)}).then(value=>window.__perfumeGuardNavigation=value);return true})()`);
+  };
+  const navigationDone = value => until(()=>evaluate(`window.__perfumeGuardNavigation===${JSON.stringify(value)}`),"navigation result "+value);
+  const editHistory = async (scope, stored) => {
+    await click(scope+" .quick-invoice-head button");
+    const target=displayDocumentNumber(stored);
+    await until(()=>evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(scope+" .quick-invoice-list tbody tr")})).some(row=>row.cells[0]?.textContent?.trim()===${JSON.stringify(target)})`),"history invoice "+target);
+    await evaluate(`(()=>{const row=Array.from(document.querySelectorAll(${JSON.stringify(scope+" .quick-invoice-list tbody tr")})).find(r=>r.cells[0]?.textContent?.trim()===${JSON.stringify(target)});const button=row?.querySelector('button[aria-label]');if(!button)throw Error('Missing explicit history Edit');button.click()})()`);
+  };
+  const assertStored = async (id, original) => assert.deepEqual(await getDoc(id),original,"navigation did not change the posted document");
+  const cleaned = mode => evaluate(`(()=>{const prefix=${JSON.stringify("conta:decant-") }+${JSON.stringify(mode)}+'-';const raw=key=>sessionStorage.getItem(prefix+key);const decoded=key=>{try{return JSON.parse(raw(key))}catch{return raw(key)}};return !decoded('editing')&&!decoded('editor-version')&&(!decoded('lines')||decoded('lines').length===0)&&!decoded('party')})()`);
+
+  const warehouse=await database.collection("warehouses").findOne({isSalesDefault:true,isArchived:{$ne:true}}), account=await database.collection("paymentAccounts").findOne({code:"cash",isActive:true});
+  assert(warehouse&&account,"CI cashier fixture");const warehouseId=String(warehouse.id??warehouse._id);
+  const sourceId=await command({type:"product.create",name:"Franklin Black Ink guard fixture",pieceCost:1000,piecePrice:3000,openingStock:1,openingWarehouseId:warehouseId});
+  const bottleId=await command({type:"perfume-bottle.create",name:"Guard test bottle 10ml",sizeMl:10,cost:5});
+  const purchaseId=await command({type:"decant-purchase.post",warehouseId,paymentMethod:account.id,lines:[{productId:bottleId,quantity:30,unitPrice:5}]});
+  const conversionId=await command({type:"perfume-split.post",sourceProductId:sourceId,warehouseId,volumeMl:100,priceBasisMl:10,salePrice:3000});
+  const conversion=await getDoc(conversionId),productId=conversion.decantProductId,lotId=conversion.perfumeLotId;
+  const saleLine={productId,bottleProductId:bottleId,quantity:1,fillMl:10,unitPrice:3000};
+  const firstId=await command({type:"decant-sale.post",warehouseId,paymentMethod:account.id,lines:[saleLine]});
+  const first=await getDoc(firstId),purchase=await getDoc(purchaseId),product=await getProduct(productId);
+  const remainderId=await command({type:"perfume-remainder-sale.post",warehouseId,paymentMethod:account.id,productId,lotId,quantityMl:5,totalPrice:500});
+  const remainder=await getDoc(remainderId);
+
+  await evaluate('window.__smokeNotesReadMode=false;window.__smokeSetLocale("ar")');
+  assert.equal(await evaluate('window.__smokeSetView("perfume")'),true);
+  await until(()=>evaluate('Boolean(document.querySelector(".decant-sale-workspace"))'),"perfume sales editor");
+  const originalCount=await countCommands();
+  // A normal history row is read-only, not an implicit edit request.
+  await click(saleWorkspace+" .quick-invoice-head button");
+  const firstNumber=displayDocumentNumber(first);
+  await until(()=>evaluate(`Array.from(document.querySelectorAll('.decant-sale-workspace .quick-invoice-list tbody tr')).some(row=>row.cells[0]?.textContent?.trim()===${JSON.stringify(firstNumber)})`),"saved Franklin sale");
+  await evaluate(`Array.from(document.querySelectorAll('.decant-sale-workspace .quick-invoice-list tbody tr')).find(row=>row.cells[0]?.textContent?.trim()===${JSON.stringify(firstNumber)}).click()`);
+  await until(()=>evaluate(`window.__openedPerfumeDocument===${JSON.stringify(firstId)}`),"view-only history selection");
+  assert.equal(await empty(saleWorkspace),true,"history view must not load an edit draft");
+  // An explicit edit followed by abandoning the page is the reported failure.
+  await editHistory(saleWorkspace,first);
+  await until(async()=>await number(saleWorkspace)===firstNumber&&await price(saleWorkspace)==="3000","explicit sale edit");
+  await fillPrice(saleWorkspace,3333);
+  await until(async()=>await price(saleWorkspace)==="3333","dirty edit price");
+  await navigate("records");await confirm(false);await navigationDone(false);
+  assert.equal(await number(saleWorkspace),firstNumber);assert.equal(await price(saleWorkspace),"3333");
+  assert.equal(await countCommands(),originalCount);await assertStored(firstId,first);
+  await navigate("records");await confirm(true);await navigationDone(true);
+  assert.equal(await cleaned("sale"),true,"confirmed departure clears the stored target, revision and draft");
+  assert.equal(await countCommands(),originalCount);await assertStored(firstId,first);
+  await navigate("perfume");await navigationDone(true);
+  await until(()=>empty(saleWorkspace),"return is an empty new invoice");
+  assert.notEqual(await number(saleWorkspace),firstNumber);
+
+  // Also verify switching between sale/purchase tabs, including a new dirty draft.
+  await editHistory(saleWorkspace,first);await until(async()=>await number(saleWorkspace)===firstNumber&&await price(saleWorkspace)==="3000","reopen history edit");
+  await fillPrice(saleWorkspace,3444);await tab(1);await confirm(false);
+  assert.equal(await price(saleWorkspace),"3444");await tab(1);await confirm(true);
+  await until(()=>empty(purchaseWorkspace),"purchase tab opens without a retained sales edit");
+  assert.equal(await cleaned("sale"),true);
+  await editHistory(purchaseWorkspace,purchase);await until(async()=>await number(purchaseWorkspace)===displayDocumentNumber(purchase)&&await price(purchaseWorkspace)==="5","purchase history edit");
+  await fillPrice(purchaseWorkspace,6);await tab(0);await confirm(false);assert.equal(await price(purchaseWorkspace),"6");
+  await tab(0);await confirm(true);await until(()=>empty(saleWorkspace),"sales tab restored empty");
+  assert.equal(await cleaned("purchase"),true);await assertStored(purchaseId,purchase);
+
+  // The remainder editor is separate management state; cancel/accept must work
+  // through the same hub, and no unsaved management edit may survive.
+  await editHistory(saleWorkspace,remainder);
+  await until(()=>evaluate('Boolean(document.querySelector(".pm-remainder-payment"))'),"remainder edit opened from history");
+  await evaluate(`(()=>{const e=Array.from(document.querySelectorAll('.pm-editor input[type=number]')).find(e=>e.value==='500');if(!e)throw Error('Missing remainder total');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'550');e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  await tab(0);await confirm(false);assert.equal(await evaluate('Boolean(document.querySelector(".pm-remainder-payment"))'),true);
+  await tab(0);await confirm(true);await until(()=>empty(saleWorkspace),"remainder discarded to new sale");await assertStored(remainderId,remainder);
+  assert.equal(await countCommands(),originalCount,"view, edit and discard issued no save/void commands");await assertStored(firstId,first);
+
+  const addProduct = async () => {
+    await fill(saleWorkspace+' .decant-invoice-product-search input[data-barcode-scanner-input=true]',product.name);
+    await until(()=>evaluate(`Boolean(document.getElementById(${JSON.stringify("decant-product-result-"+productId)}))`),"synthetic Franklin product selected");
+    await evaluate(`document.getElementById(${JSON.stringify("decant-product-result-"+productId)}).querySelector('button').click()`);
+    await until(async()=>!await empty(saleWorkspace),"new product line");
+    await click(saleWorkspace+" .decant-fill-trigger");await until(()=>evaluate('Boolean(document.querySelector(".decant-fill-popover select"))'),"bottle pick");
+    await fill(".decant-fill-popover select",bottleId);await click(".decant-fill-popover button");
+    await fillPrice(saleWorkspace,3000);
+    await fill(saleWorkspace+" .payment-account-select",account.id);
+  };
+  await addProduct();await tab(1);await confirm(false);assert.equal(await price(saleWorkspace),"3000");
+  // Pending save guard: hold the real API command at the CI transport seam.
+  // No UI/API invocation is faked and the delayed command is released below.
+  const docsBefore=await database.collection("documents").countDocuments({kind:"decant-sale"});
+  await until(()=>evaluate('!document.querySelector(".decant-sale-workspace .checkout-footer .primary").disabled'),"new invoice submit enabled");
+  await evaluate('window.__smokePauseNextCommand=true');await click(saleWorkspace+" .checkout-footer .primary");
+  await until(()=>evaluate('typeof window.__smokeReleaseCommand==="function"'),"real save pending");
+  assert.equal(await database.collection("documents").countDocuments({kind:"decant-sale"}),docsBefore);
+  await navigate("records");await navigationDone(false);assert.equal(await hasDialog(),false);
+  await evaluate('document.querySelectorAll(".decant-invoice-mode-tabs [role=tab]")[1].click()');
+  assert.equal(await evaluate('Boolean(document.querySelector(".decant-sale-workspace"))'),true,"pending transaction blocks tab departure");
+  assert.equal(await hasDialog(),false);
+  await evaluate('window.__smokeReleaseCommand()');
+  await until(async()=>await database.collection("documents").countDocuments({kind:"decant-sale"})===docsBefore+1&&await evaluate('!window.__payrollBusy'),"actual new sale record committed");
+  const secondId=await evaluate('window.__lastPayrollResult.id'),second=await getDoc(secondId);
+  assert.notEqual(secondId,firstId);assert.notEqual(second.number,first.number);assert.notEqual(second.sequence,first.sequence);
+  assert.equal(second.lines[0].productId,productId);assert.equal(second.lines[0].bottleProductId,bottleId);assert.equal(second.total,3000);assert.equal(second.revision,0);await assertStored(firstId,first);
+  await until(()=>empty(saleWorkspace),"successful new invoice resets editor");
+
+  // A revision received after an editor was opened must never silently
+  // authorize replacing a more recent invoice with old on-screen inputs.
+  await editHistory(saleWorkspace,first);await until(async()=>await number(saleWorkspace)===firstNumber&&await price(saleWorkspace)==="3000","open first sale to observe stale revision");
+  await fillPrice(saleWorkspace,3999);
+  await command({type:"decant-sale.update",warehouseId,paymentMethod:account.id,documentId:firstId,expectedRevision:first.revision??0,lines:[{...saleLine,unitPrice:3100}]});
+  const newer=await getDoc(firstId);assert.equal(newer.revision,1);assert.equal(newer.total,3100);
+  const afterExternal=await countCommands();await evaluate('window.__smokeRefresh()');
+  await until(async()=>await price(saleWorkspace)==="3999","draft survived background data change");
+  const isDisabled=await evaluate('document.querySelector(".decant-sale-workspace .checkout-footer .primary").disabled');
+  if(!isDisabled){await click(saleWorkspace+" .checkout-footer .primary");await until(()=>evaluate('Boolean(document.querySelector(".decant-invoice-error"))||Boolean(window.__smokeLastError)||!window.__payrollBusy'),"stale save refused");}
+  await assertStored(firstId,newer);await assertStored(secondId,second);
+  assert((await countCommands())<=afterExternal+1,"stale attempt may be blocked locally or rejected once by the API");
+  // Leave the synthetic editor clean for any future scenario.
+  await navigate("records");await confirm(true);await navigationDone(true);
+  await screenshot("perfume-editor-guard-verified",1280);
+  return {first: firstId,second:secondId,remainder:remainderId,checkpoints:["History preview is read-only; explicit Edit is separate","Dirty sales and purchases cancel or discard without DB writes, without retained invoice identity","Remainder edit shares the navigation guard","Pending save prevents navigation","Same-product new sale creates distinct invoice and preserves old sale","Stale revision cannot overwrite a newer posted invoice"]};
+}
 
 export async function runInvoiceActivityScenarios({ cdp, origin, command, database, screenshot, perfumeSettlements }) {
   assert.equal(process.env.CI, "true");
@@ -121,6 +267,14 @@ export async function runInvoiceActivityScenarios({ cdp, origin, command, databa
   }
   assert.equal(stored.sale.lines[0].costAtSale, 10);
   assert.equal((await database.collection("products").findOne({ id: productId })).stocks[warehouse.id], 1);
+  assert.equal(await evaluate(`window.__smokeOpenNoteDocument(${JSON.stringify(stored.sale.id)})`),true);
+  await until(()=>evaluate('Boolean(document.querySelector(".official-document-layout .official-record-sheet"))'),"backdated invoice official preview");
+  const datePreview=await evaluate(`(()=>{const sheet=document.querySelector('.official-record-sheet');const meta=Object.fromEntries(Array.from(sheet.querySelectorAll('.official-record-meta span')).map(row=>[row.querySelector('small')?.textContent?.trim(),row.querySelector('b')?.textContent?.trim()]));return {header:sheet.querySelector('.official-record-header').textContent,meta,text:sheet.textContent}})()`);
+  assert(datePreview.text.includes("التاريخ المحتسب"),"Accounting date is explicitly labeled in the official detail");
+  assert(datePreview.meta["وقت التسجيل الفعلي"]?.includes(":"),"The actual recording timestamp is separate and includes the real clock time");
+  assert(!datePreview.meta["التاريخ المحتسب"]?.includes(":"),"The accounting day does not acquire the actual recording hour");
+  await click(".official-document-toolbar .back");
+  await until(async()=>!await evaluate('Boolean(document.querySelector(".official-document-layout"))'),"close official preview");
   const paymentId = await command({type:"party-cash.post",partyId,partyType:"trader",direction:"receive",amount:5,paymentMethod:"cash",note:"بيان اختبار السجل"});
   const payment = await database.collection("documents").findOne({ id: paymentId });
   assert.equal(payment.voucherPrefix, "PT");

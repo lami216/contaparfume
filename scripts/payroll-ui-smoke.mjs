@@ -131,15 +131,17 @@ async function main() {
       useEffect(()=>{
         window.__smokeSetView=async next=>{if(!await prepare())return false;await refresh();setStatementPreviewId(null);setView(next);document.getElementById("root").className="app-shell section-"+(next.startsWith("bank-")?"banks":next==="perfume"||next==="perfume-note"?"decantInvoices":["party-ledger","expense-report","overview","stock-report","financial-report","sales-report","activity-report"].includes(next)?"reports":next==="party-detail"?"customers":next==="sale"?"pos":next==="purchase"?"purchases":next);return true};
         window.__smokeSetLocale=setLocale;
+        window.__smokeRefresh=refresh;
         window.__smokeOpenNoteDocument=async id=>{if(!await prepare())return false;await refresh();setStatementPreviewId(id);return true};
         window.__smokeEditPerfumeNote=async id=>{if(!await prepare())return false;await refresh();window.__smokePerfumeNoteReady=false;setNotePerfumeEditId(id);setView("perfume-note");document.getElementById("root").className="app-shell section-decantInvoices";return true};
         window.__smokeEditExpense=async id=>{if(!await prepare())return false;await refresh();setView("expenses");setExpenseEditId(id);document.getElementById("root").className="app-shell section-expenses";return true};
-        return()=>{delete window.__smokeSetView;delete window.__smokeSetLocale;delete window.__smokeEditExpense;delete window.__smokeOpenNoteDocument;delete window.__smokeEditPerfumeNote};
+        return()=>{delete window.__smokeSetView;delete window.__smokeSetLocale;delete window.__smokeRefresh;delete window.__smokeEditExpense;delete window.__smokeOpenNoteDocument;delete window.__smokeEditPerfumeNote};
       },[setLocale]);
       const run=async(body,_message,afterSuccess,reviewDate)=>{
         window.__smokeCommandCount=(window.__smokeCommandCount||0)+1;
         window.__payrollBusy=true;pending.current=true;
         try{
+          if(window.__smokePauseNextCommand){window.__smokePauseNextCommand=false;await new Promise(resolve=>{window.__smokeReleaseCommand=()=>{delete window.__smokeReleaseCommand;resolve()}})}
           const response=await sendAccountingCommand(JSON.stringify(body),reviewDate);
           if(!response)return "";
           const value=await response.json();if(!response.ok){window.__smokeLastError=value;throw Object.assign(new Error(value.error),{payload:value,status:response.status})}
@@ -166,7 +168,7 @@ async function main() {
       if(view==="expense-report"||view==="overview")return <Reports key={view} data={data} openDoc={openDoc} openSource={target=>{window.__openedReportSource=target}} type={view==="overview"?"overview":"expenses"} sourceRequest={null} clearSourceRequest={()=>{}}/>;
       if(view==="sale")return <Pos data={data} run={run} openDoc={openDoc} editRequest={null} clearEditRequest={()=>{}} requestPrint={id=>{window.__printedInvoice=id}} openStockAdjustment={()=>{throw new Error("Unexpected inventory editor in invoice smoke")}} registerEditorGuard={register} prepareEditorReplacement={prepare}/>;
       if(view==="purchase")return <Purchases data={data} run={run} openDoc={openDoc} editRequest={null} clearEditRequest={()=>{}} requestPrint={id=>{window.__printedInvoice=id}} registerEditorGuard={register} prepareEditorReplacement={prepare}/>;
-      return view==="perfume"||view==="perfume-note"?<DecantInvoicesPage data={data} run={run} openDoc={id=>{window.__openedPerfumeDocument=id;if(window.__smokeNotesReadMode)setStatementPreviewId(id)}} requestPrint={id=>{window.__printedPerfumeDocument=id}} editRequest={view==="perfume-note"?notePerfumeEditId:null} clearEditRequest={()=>setNotePerfumeEditId(null)}/>:<EmployeesPage data={data} run={run} openDoc={id=>{window.__openedPayrollDocument=id}} sourceId={sourceId} clearSource={()=>setSourceId(null)} registerEditorGuard={register}/>;
+      return view==="perfume"||view==="perfume-note"?<DecantInvoicesPage data={data} run={run} openDoc={id=>{window.__openedPerfumeDocument=id;if(window.__smokeNotesReadMode)setStatementPreviewId(id)}} requestPrint={id=>{window.__printedPerfumeDocument=id}} editRequest={view==="perfume-note"?notePerfumeEditId:null} clearEditRequest={()=>setNotePerfumeEditId(null)} registerEditorGuard={register} prepareEditorReplacement={prepare}/>:<EmployeesPage data={data} run={run} openDoc={id=>{window.__openedPayrollDocument=id}} sourceId={sourceId} clearSource={()=>setSourceId(null)} registerEditorGuard={register}/>;
     }
     createRoot(document.getElementById("root")).render(<LocaleProvider initialLocale="ar"><ConfirmationProvider><Shell/></ConfirmationProvider></LocaleProvider>);
   `;
@@ -424,8 +426,10 @@ async function main() {
   const {runTraderScenarios}=await import("./trader-ui-scenarios.mjs");
   result.traders=await runTraderScenarios({cdp,origin:base,command,database,screenshot});
 
-  const {runInvoiceActivityScenarios}=await import("./invoice-activity-ui-scenarios.mjs");
+  const {runInvoiceActivityScenarios,runPerfumeEditorGuardScenarios}=await import("./invoice-activity-ui-scenarios.mjs");
   result.invoiceActivity=await runInvoiceActivityScenarios({cdp,origin:base,command,database,screenshot,perfumeSettlements:result.perfumeSettlements});
+  result.perfumeEditorGuard=await runPerfumeEditorGuardScenarios({cdp,origin:base,command,database,screenshot});
+  result.checkpoints.push(...result.perfumeEditorGuard.checkpoints);
   result.checkpoints.push(...result.traders.checkpoints);
   assert.deepEqual(cdp.errors, []);
   result.status = "passed";

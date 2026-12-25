@@ -48,6 +48,21 @@ export function formatOperationDay(source: OperationDates) {
   return day ? formatCalendarDay(day) : formatDate(source.occurredAt);
 }
 
+/** The financial register is grouped by its effective accounting day, not
+ * when the operator happened to enter the transaction. No secondary label or
+ * time is included in its compact date column. */
+export function formatFinancialAccountingDay(source: { occurredAt?: unknown; businessDate?: unknown }) {
+  const day = validInvoiceDay(source.businessDate) ?? validInvoiceDay(typeof source.occurredAt === "string" ? source.occurredAt.slice(0, 10) : null);
+  return day ? formatCalendarDay(day) : "—";
+}
+
+/** Separate actual record timestamps from the effective calendar day. A
+ * date-only legacy value (or explicitly unknown recording clock) is not an
+ * actual recording timestamp. */
+export function formatKnownRecordingTime(value: unknown): string | null {
+  return typeof value === "string" && value.includes("T") && Number.isFinite(Date.parse(value)) ? formatDateTime(value) : null;
+}
+
 export function formatOperationDateTime(source: OperationDates) {
   const day = validInvoiceDay(source.businessDate);
   const recordedAt = source.recordedAt === undefined && source.operationDateVersion === 1 ? source.occurredAt : source.recordedAt;

@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { Fragment, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { Archive, ArchiveRestore, List, PencilLine, Search, SlidersHorizontal, X, type LucideIcon } from "lucide-react";
 import { activePaymentAccounts, activeProducts, activeWarehouses, formatDateTime, inventoryUnitCost, money, quantity, stockInWarehouse, supportsPartyRole, type BootstrapData, type DocumentRecord } from "./domain";
 import { divisionLiquidCost, lotRemainingTotal } from "./perfume-logic";
@@ -23,11 +23,12 @@ import { useCurrentShopDay } from "./use-current-shop-day";
 import { invoiceHistoryDisplayDay } from "./invoice-date-display";
 import { defaultWarehouse as preferredWarehouse, warehouseSelectionId } from "./warehouse-selection";
 import { DEFAULT_ORIGINAL_VOLUME_ML, openingLiquidValue, resolveOpeningBottleCost } from "./perfume-opening-valuation";
+import type { EditorReplacementGuard } from "./editor-replacement";
 
 type RunCommand = (body: Record<string, unknown>, message: string, afterSuccess?: () => void) => Promise<unknown>;
-type Props = { data: BootstrapData; run: RunCommand; openDoc?: (id: string) => void; onSource?: (document:DocumentRecord) => void; editRequest?: string | null; clearEditRequest?: () => void; section?: Tab; onSectionChange?: (tab:Tab)=>void; navigationRef?:Ref<PerfumeManagementNavigation> };
+type Props = { data: BootstrapData; run: RunCommand; openDoc?: (id: string) => void; onSource?: (document:DocumentRecord) => void; editRequest?: string | null; clearEditRequest?: () => void; section?: Tab; onSectionChange?: (tab:Tab)=>void; navigationRef?:Ref<PerfumeManagementNavigation>; registerEditorGuard?: (guard:EditorReplacementGuard|null)=>void };
 type Tab = PerfumeManagementTab;
-export type PerfumeManagementNavigation = {navigate:(next:Tab)=>Promise<boolean>;canLeave:()=>Promise<boolean>};
+export type PerfumeManagementNavigation = {navigate:(next:Tab,prepared?:boolean)=>Promise<boolean>;canLeave:()=>Promise<boolean>};
 type Values = Record<string, string | boolean>;
 const tabFor = managementTabForKind;
 
@@ -40,7 +41,7 @@ function RowAction({label, icon: Icon, text, disabled, danger, onClick}: {label:
   return <button type="button" className={`soft pm-row-action${danger?" danger":""}${text?"":" pm-icon-action"}`} title={label} aria-label={label} disabled={disabled} onClick={onClick}><Icon aria-hidden="true"/>{text&&<span>{text}</span>}</button>;
 }
 
-export default function PerfumeDivisions({ data, run, openDoc, onSource, editRequest, clearEditRequest, section="convert", onSectionChange, navigationRef }: Props) {
+export default function PerfumeDivisions({ data, run, openDoc, onSource, editRequest, clearEditRequest, section="convert", onSectionChange, navigationRef, registerEditorGuard }: Props) {
   const {locale}=useI18n(), confirm=useAppConfirm();
   const today = useCurrentShopDay();
   const defaultWarehouse=preferredWarehouse(activeWarehouses(data.warehouses))?.id??"";
@@ -61,9 +62,16 @@ export default function PerfumeDivisions({ data, run, openDoc, onSource, editReq
     if(managementKind(document)==="bottle"){const bottle=data.products.find(product=>product.id===document.managementProductId);if(bottle)input.note=bottle.note??"";}
     return input;
   }
-  const [dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const [busy,setBusy]=useState(false),[error,setError]=useState("");
   const [dependencies,setDependencies]=useState<PerfumeDependency[]>([]);
-  const locked=useRef(false);
+  const locked=useRef(false),preflight=useRef(false),mounted=useRef(true);
+  const editorState=useRef({editing:Boolean(initialEditing||initialBottle),dirty:false});
+  const defaultsGuard=useRef<EditorReplacementGuard|null>(null);
+  const registerDefaultsGuard=useCallback((guard:EditorReplacementGuard|null)=>{defaultsGuard.current=guard},[]);
+  const setDirty=(dirty:boolean)=>{editorState.current.dirty=dirty};
+  const isDirty=useCallback(()=>editorState.current.dirty||Boolean(defaultsGuard.current?.isDirty()),[]);
+  const isBusy=useCallback(()=>locked.current||preflight.current||Boolean(defaultsGuard.current?.isBusy?.()),[]);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   const [search,setSearch]=useState(""),[archived,setArchived]=useState(false),[showClosed,setShowClosed]=useState(false);
   const [expandedSources,setExpandedSources]=useState<Record<string,boolean>>({});
   const [context,setContext]=useState<PerfumeContext|null>(null),[lastSaved,setLastSaved]=useState("");
@@ -120,21 +128,42 @@ export default function PerfumeDivisions({ data, run, openDoc, onSource, editReq
   const legacyFinancialCorrection=kind==="yield-correction"&&Boolean(editing)&&editing?.perfumeStockTreatment!=="quantity-correction";
   const batchItems=selectableBatches.map(b=>({id:`${b.product.id}::${b.lot.id}`,name:b.lot.sourceProductName,meta:`${formatDateTime(b.lot.createdAt)} · ${tr("pm.remaining")}: ${quantity(remainderMode?remainderSaleAvailable(b.product.id,b.lot,warehouseId,editing):lotRemainingTotal(b.lot))} ${b.lot.quantityUnit==="ml"?tr("مل"):tr("تقسيمة")} · ${b.lot.id.slice(-6)}`}));
 
-  async function mayDiscard(){return !dirty||await confirm({message:tr("pm.discard"),tone:"warning"})}
-  function reset(){setDependencies([]);setEditing(undefined);setBottleEdit("");setBottleExpected(undefined);setValues(blank(defaultWarehouse));setDirty(false);setError("");clearEditRequest?.()}
-  async function choose(next:ManagementKind,seed:Record<string,unknown>={},document?:DocumentRecord,productId=""){
-    if(busy||!await mayDiscard())return;
+  async function mayDiscard(){return !isDirty()||await confirm({message:tr("pm.discard"),tone:"warning"})}
+  function reset(){editorState.current={editing:false,dirty:false};setDependencies([]);setEditing(undefined);setBottleEdit("");setBottleExpected(undefined);setValues(blank(defaultWarehouse));setError("")}
+  function discardAll(){reset();defaultsGuard.current?.discard()}
+  const discardRef=useRef(discardAll);discardRef.current=discardAll;
+  useEffect(()=>{
+    registerEditorGuard?.({isEditing:()=>editorState.current.editing||editorState.current.dirty||Boolean(defaultsGuard.current?.isEditing()),isDirty,isBusy,discard:()=>discardRef.current()});
+    return()=>registerEditorGuard?.(null);
+  },[registerEditorGuard,isDirty,isBusy]);
+  async function choose(next:ManagementKind,seed:Record<string,unknown>={},document?:DocumentRecord,productId="",shouldApply=()=>true){
+    if(isBusy())return false;
+    preflight.current=true;
+    try{
+    if(!await mayDiscard()||!mounted.current||!shouldApply())return false;
+    defaultsGuard.current?.discard();
     setDependencies([]);
     const selected=batches.find(batch=>batch.product.id===seed.decantProductId&&batch.lot.id===seed.lotId);
     const wh=String(seed.warehouseId??defaultWarehouse);
     const selectedBottle=bottles.find(p=>p.id===productId);setBottleExpected(selectedBottle?bottleSnapshot(selectedBottle):undefined);
-    setKind(next);setTab(tabFor(next));onSectionChange?.(tabFor(next));setValues({...blank(defaultWarehouse),...(selected?{actualQuantity:String(next==="recombine"?remainderSaleAvailable(selected.product.id,selected.lot,wh,document):selected.lot.stocks[wh]??0)}:{}),...normalize(seed),...(selectedBottle?{note:selectedBottle.note??""}:{})});setEditing(document);setBottleEdit(productId);setDirty(false);setError("");setSearch("");
+    setKind(next);setTab(tabFor(next));onSectionChange?.(tabFor(next));setValues({...blank(defaultWarehouse),...(selected?{actualQuantity:String(next==="recombine"?remainderSaleAvailable(selected.product.id,selected.lot,wh,document):selected.lot.stocks[wh]??0)}:{}),...normalize(seed),...(selectedBottle?{note:selectedBottle.note??""}:{})});setEditing(document);setBottleEdit(productId);editorState.current={editing:Boolean(document||productId),dirty:!document&&!productId&&Object.keys(seed).length>0};setError("");setSearch("");
     editorRef.current?.scrollIntoView({block:"start",behavior:"smooth"});
+    return true;
+    }finally{preflight.current=false}
   }
-  async function switchTab(next:Tab){if(busy||!await mayDiscard())return false;reset();setContext(null);setLastSaved("");setTab(next);setKind(next==="bottles"?"bottle":next==="stock"?"opening":"split");setSearch("");return true}
-  useImperativeHandle(navigationRef,()=>({navigate:switchTab,canLeave:async()=>!busy&&await mayDiscard()}));
+  async function canLeave(){
+    if(isBusy())return false;
+    preflight.current=true;
+    try{if(!await mayDiscard()||!mounted.current)return false;discardAll();return true}
+    finally{preflight.current=false}
+  }
+  async function switchTab(next:Tab,prepared=false){
+    if(isBusy()||!prepared&&!await canLeave())return false;
+    discardAll();setContext(null);setLastSaved("");setTab(next);setKind(next==="bottles"?"bottle":next==="stock"?"opening":"split");setSearch("");return true
+  }
+  useImperativeHandle(navigationRef,()=>({navigate:switchTab,canLeave}));
   const process=async(body:Record<string,unknown>,after?:(result:unknown)=>void)=>{
-    if(locked.current||!canManage)return;locked.current=true;setBusy(true);setError("");setDependencies([]);
+    if(locked.current||!canManage||!mounted.current)return;locked.current=true;setBusy(true);setError("");setDependencies([]);
     try{const result=await run(body,tr("pm.saved"));setDirty(false);after?.(result)}catch(e){const payload=(e as {payload?:{dependencies?:PerfumeDependency[]}}).payload;setDependencies(payload?.dependencies??[]);setError(translateApiError(locale,e instanceof Error?e.message:tr("pm.failed")))}finally{locked.current=false;setBusy(false)}
   };
   function validate():boolean{
@@ -150,6 +179,9 @@ export default function PerfumeDivisions({ data, run, openDoc, onSource, editReq
     if(!valid)setError(tr("pm.invalid"));return valid;
   }
   async function save(){
+    if(isBusy()||!canManage)return;
+    preflight.current=true;
+    try{
     if(kind==="split"&&pendingSourceLots.length){setError(tr("pm.pendingDecantNotice"));return;}
     if(!validate())return;
     const chosenDay = text("businessDate") || undefined;
@@ -168,30 +200,46 @@ export default function PerfumeDivisions({ data, run, openDoc, onSource, editReq
       payload.type="perfume-volume.migrate";
     }
     const bottle=bottles.find(p=>p.id===bottleEdit);
+    if(bottleEdit&&!bottle){setError(tr("pm.failed"));return}
     if(bottle){payload.type="perfume-bottle.update";payload.id=bottle.id;payload.expectedProduct=bottleExpected}
     if(editing&&!await confirm({message:tr("pm.editConfirm"),tone:"warning"}))return;
     const currentTab=tab,currentWarehouse=warehouseId;
     await process(payload,result=>{reset();setValues(blank(currentWarehouse));setTab(currentTab);setLastSaved(kind==="bottle"?"":String(result??""))});
+    }finally{preflight.current=false}
   }
-  async function edit(document:DocumentRecord){
+  async function edit(document:DocumentRecord,shouldApply=()=>true){
     const k=isRemainderSale(document)?"recombine":managementKind(document)!;const p=k==="bottle"?bottles.find(b=>b.id===document.managementProductId):undefined;
-    await choose(k,inputFor(document),document,p?.id??"");
+    if(!await choose(k,inputFor(document),document,p?.id??"",shouldApply))return;
     const productId=document.decantProductId??document.managementProductId;
     if(productId&&tabFor(k)!=="stock")setContext({productId,lotId:document.perfumeLotId??undefined,conversionId:document.perfumeLotId?undefined:document.id,name:data.products.find(p=>p.id===productId)?.name});
     editorRef.current?.scrollIntoView({block:"start",behavior:"smooth"});
   }
   async function voidDocument(document:DocumentRecord){
-    if(busy||!await mayDiscard())return;
+    if(isBusy()||!canManage)return;
+    preflight.current=true;
+    try{
+    if(!await mayDiscard()||!mounted.current)return;
     const split=managementKind(document)==="split";
     if(!await confirm({message:tr(split?"pm.cancelSplitConfirm":"pm.voidConfirm"),confirmLabel:tr(split?"pm.cancelSplit":"pm.void"),tone:"danger"}))return;
     const command=managementKind(document)?"perfume-management.void":`${document.kind}.void`;
-    await process({type:command,documentId:document.id,expectedRevision:document.revision??0},()=>reset());
+    await process({type:command,documentId:document.id,expectedRevision:document.revision??0},()=>discardAll());
+    }finally{preflight.current=false}
+  }
+  async function changeBottleStatus(bottle:BootstrapData["products"][number],archive:boolean){
+    if(isBusy()||!canManage)return;
+    preflight.current=true;
+    try{
+      if(!await mayDiscard()||!mounted.current)return;
+      if(archive&&!await confirm({message:tr("pm.archiveConfirm"),tone:"danger"}))return;
+      await process(archive?{type:"perfume-bottle.archive",id:bottle.id,expectedProduct:bottleSnapshot(bottle)}:{type:"perfume-bottle.restore",id:bottle.id},()=>discardAll());
+    }finally{preflight.current=false}
   }
   useEffect(()=>{
     if(!editRequest||consumedRequest.current===editRequest)return;
     const requested=data.documents.find(d=>d.id===editRequest&&(managementKind(d)||isRemainderSale(d)));if(!requested)return;
     consumedRequest.current=editRequest;
-    const timer=window.setTimeout(()=>{void(async()=>{if(requested.status==="posted")await edit(requested);clearEditRequest?.()})()},0);
+    const stillCurrent=()=>mounted.current&&consumedRequest.current===editRequest;
+    const timer=window.setTimeout(()=>{void(async()=>{if(stillCurrent()&&requested.status==="posted")await edit(requested,stillCurrent);if(stillCurrent())clearEditRequest?.()})()},0);
     return()=>{window.clearTimeout(timer);consumedRequest.current=null};
     // A source request is consumed once; later data refreshes must not overwrite unsaved input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -256,22 +304,22 @@ export default function PerfumeDivisions({ data, run, openDoc, onSource, editReq
         <footer className="pm-form-actions"><button type="submit" className="primary" disabled={busy||!canManage}>{busy?tr("جاري الحفظ…"):editing||bottleEdit?tr("pm.saveEdit"):remainderMode?tr("إتمام البيع"):tr("pm.post")}</button>{(editing||bottleEdit)&&<button type="button" className="soft" disabled={busy} onClick={()=>void choose(kind)}>{tr("إلغاء")}</button>}{editing&&<><button type="button" className="soft danger" disabled={busy} onClick={()=>void voidDocument(editing)}>{tr("إلغاء العملية")}</button><button type="button" className="soft" onClick={()=>open(editing.id)}>{tr("pm.view")}</button></>}</footer>
       </form></fieldset>
       {tab==="stock"?<PerfumeStockRegister key={kind} kind={kind as "opening"|"consumption"|"yield-correction"} data={data} busy={busy} onEdit={d=>void edit(d)} onVoid={d=>void voidDocument(d)} openDoc={open}/>:<fieldset className="erp-fieldset pm-register"><legend>{tr(tab==="bottles"?"زجاج التقسيمات":"pm.batches")}</legend>
-        {tab==="bottles"&&<PerfumeDefaultsEditor key={`${defaults.fillMl}:${defaults.bottleProductId}`} defaults={defaults} bottles={activeBottles} run={run} disabled={busy||!canManage}/>}
+        {tab==="bottles"&&<PerfumeDefaultsEditor key={`${defaults.fillMl}:${defaults.bottleProductId}`} defaults={defaults} bottles={activeBottles} run={run} disabled={busy||!canManage} registerEditorGuard={registerDefaultsGuard}/>}
         <div className="pm-section-head"><label className="search compact-search"><Search aria-hidden="true"/><input aria-label={tr("بحث")} placeholder={tr("بحث")} value={search} onChange={e=>setSearch(e.target.value)} /></label>{tab!=="bottles"&&!remainderMode&&<label className="pm-check"><input type="checkbox" checked={showClosed} onChange={e=>setShowClosed(e.target.checked)}/>{tr("pc.showEnded")}</label>}{tab==="bottles"&&<label className="pm-check"><input type="checkbox" checked={archived} onChange={e=>setArchived(e.target.checked)}/>{tr("pm.showArchived")}</label>}</div>
         <div className="erp-table-wrap pm-table-scroll"><table className="erp-table"><thead>{tab==="bottles"?<tr><th>{tr("الزجاجة")}</th><th>{tr("الحجم")}</th><th>{tr("المخزون")}</th><th>{tr("إجراء")}</th></tr>:<tr><th>{tr("pm.batch")}</th><th>{tr("pm.remaining")}</th><th>{tr("تكلفة السائل")}</th><th>{tr("الحالة")}</th><th>{tr("إجراء")}</th></tr>}</thead>
           <tbody>{tab==="bottles"?bottles.filter(b=>(archived||!b.isArchived)&&b.name.toLocaleLowerCase().includes(needle)).map(b=><tr key={b.id}>
             <td title={b.name}><span className="pm-cell-text">{b.name}</span>{b.isArchived&&<small>{tr("pm.archived")}</small>}</td>
             <td className="num-cell">{quantity(Number(b.decantSizeMl??0))} ml</td><td className="num-cell">{quantity(stockInWarehouse(b,warehouseId))}</td>
             <td><div className="pm-row-actions"><RowAction label={tr("حركات الزجاجة")} icon={List} onClick={()=>showContext({productId:b.id,name:b.name})}/>{b.isArchived
-              ?<RowAction label={tr("pm.restore")} icon={ArchiveRestore} disabled={busy||!canManage} onClick={()=>void process({type:"perfume-bottle.restore",id:b.id})}/>
+              ?<RowAction label={tr("pm.restore")} icon={ArchiveRestore} disabled={busy||!canManage} onClick={()=>void changeBottleStatus(b,false)}/>
               :<><RowAction label={tr("تعديل")} icon={PencilLine} disabled={busy||!canManage} onClick={()=>void choose("bottle",{name:b.name,sizeMl:b.decantSizeMl,cost:b.pieceCost},undefined,b.id)}/>
                 <RowAction label={tr("تصحيح الكمية")} icon={SlidersHorizontal} disabled={busy||!canManage} onClick={()=>void choose("bottle-stock",{bottleProductId:b.id,warehouseId,actualQuantity:stockInWarehouse(b,warehouseId),cost:b.lastPurchaseCost??b.pieceCost})}/>
-                <RowAction label={tr("pm.archive")} icon={Archive} danger disabled={busy||!canManage} onClick={()=>void (async()=>{if(await confirm({message:tr("pm.archiveConfirm"),tone:"danger"}))await process({type:"perfume-bottle.archive",id:b.id,expectedProduct:bottleSnapshot(b)})})()}/></>}
+                <RowAction label={tr("pm.archive")} icon={Archive} danger disabled={busy||!canManage} onClick={()=>void changeBottleStatus(b,true)}/></>}
             </div></td></tr>)
             :visibleBatchGroups.map(group=>{const key=group.sourceProductId||`lot:${group.batches[0].lot.id}`,expanded=Boolean(expandedSources[key]),units=new Set(group.batches.map(b=>b.lot.quantityUnit==="ml"?"ml":"portion")),total=group.batches.reduce((sum,b)=>sum+perfumeBatchQuantity(b.lot),0);return group.batches.length===1?renderBatch(group.batches[0]):<Fragment key={key}><tr className="pm-batch-group"><td><strong className="pm-cell-text">{group.sourceProductName}</strong><small>{tr("pc.batchCount",{count:group.batches.length})}</small></td><td className="num-cell">{units.size===1?<>{quantity(roundMl(total))} {tr(units.has("ml")?"مل":"تقسيمة")}</>:tr("pc.byBatch")}</td><td>{tr("pc.byBatch")}</td><td>{tr(total>0?"نشطة":"pc.exhausted")}</td><td><button type="button" className="soft pm-group-toggle" aria-label={`${tr("pc.batchDetails")}: ${group.sourceProductName}`} aria-expanded={expanded} onClick={()=>setExpandedSources(state=>({...state,[key]:!state[key]}))}>{tr(expanded?"pc.collapseBatches":"pc.batchDetails")}</button></td></tr>{expanded&&group.batches.map(renderBatch)}</Fragment>})}{tab!=="bottles"&&visibleBatchGroups.length===0&&<tr><td colSpan={5}>{tr(remainderMode?"لا توجد دفعات بمتبقي قابل للبيع":showClosed?"pc.noClosedBatches":"pc.noActiveBatches")}</td></tr>}</tbody></table></div>
         <p className="pm-hint">{tr(tab==="bottles"?"pm.bottleRegisterHelp":"pm.batchRegisterHelp")}</p>
       </fieldset>}
     </div>
-    {context&&<div ref={contextRef}><PerfumeActivityPanel key={context.productId+":"+(context.lotId??"")} context={context} data={data} busy={busy} onEdit={d=>void edit(d)} onVoid={d=>void voidDocument(d)} openDoc={open} onSource={onSource?d=>{void(async()=>{if(await mayDiscard()){reset();onSource(d)}})()}:undefined} close={()=>setContext(null)}/></div>}
+    {context&&<div ref={contextRef}><PerfumeActivityPanel key={context.productId+":"+(context.lotId??"")} context={context} data={data} busy={busy} onEdit={d=>void edit(d)} onVoid={d=>void voidDocument(d)} openDoc={open} onSource={onSource?d=>{void(async()=>{if(await canLeave())onSource(d)})()}:undefined} close={()=>setContext(null)}/></div>}
   </section>;
 }
