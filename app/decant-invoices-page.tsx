@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Boxes, FlaskConical, PackagePlus, ShoppingCart, SlidersHorizontal } from "lucide-react";
 import type { BootstrapData, DocumentRecord } from "./domain";
 import { tr } from "./i18n/messages";
@@ -27,7 +27,7 @@ export default function DecantInvoicesPage({ data, run, openDoc, onSource, reque
   const managementRef = useRef<PerfumeManagementNavigation>(null);
   const localGuard = useRef<EditorReplacementGuard|null>(null), transition=useRef(false), mounted=useRef(true);
   const guardOptions=useRef({registerEditorGuard,prepareEditorReplacement,confirm});
-  guardOptions.current={registerEditorGuard,prepareEditorReplacement,confirm};
+  useLayoutEffect(()=>{guardOptions.current={registerEditorGuard,prepareEditorReplacement,confirm}},[registerEditorGuard,prepareEditorReplacement,confirm]);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   const registerGuard=useCallback((guard:EditorReplacementGuard|null)=>{
     localGuard.current=guard;
@@ -42,7 +42,8 @@ export default function DecantInvoicesPage({ data, run, openDoc, onSource, reque
   const requestedMode: DecantInvoiceMode | null = requestedDocument?.perfumeSaleMode==="remainder"?"convert":requestedDocument?.kind === "decant-sale" ? "sale"
     : requestedDocument?.kind === "decant-purchase" ? "purchase" : kind ? managementTabForKind(kind) : null;
   const activeMode = requestedMode ?? mode, management = isManagement(activeMode);
-  const latestRequest=useRef(activeEditRequest);latestRequest.current=activeEditRequest;
+  const latestRequest=useRef(activeEditRequest);
+  useLayoutEffect(()=>{latestRequest.current=activeEditRequest},[activeEditRequest]);
   const finishEditRequest = () => {
     if(latestRequest.current!==activeEditRequest)return;
     latestRequest.current=null;
@@ -51,7 +52,9 @@ export default function DecantInvoicesPage({ data, run, openDoc, onSource, reque
     if(editRequest===activeEditRequest)clearEditRequest?.();
   };
   useEffect(()=>{
-    if(activeEditRequest&&!requestedMode)finishEditRequest();
+    if(!activeEditRequest||requestedMode)return;
+    const timer=window.setTimeout(finishEditRequest,0);
+    return()=>window.clearTimeout(timer);
     // Invalid/obsolete source requests must never leave an editor request pending.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[activeEditRequest,requestedMode]);
