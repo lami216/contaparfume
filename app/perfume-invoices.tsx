@@ -318,7 +318,7 @@ function InvoiceHistory({ title, emptyLabel, documents, openDoc, onEdit, canMana
           <td dir="ltr">{displayDocumentNumber(document)}</td>
           <td>{statusParty(document)}{document.perfumeSaleMode==="remainder"&&<small>{tr("بيع المتبقي")}</small>}</td>
           <td className="num-cell"><span className="financial-amount money-neutral">{money(document.total)}</span></td>
-          {canManage && <td className="action-cell" style={{ padding: "1px" }}><button type="button" className="soft" title={tr("تعديل الفاتورة")} aria-label={tr("تعديل الفاتورة")} style={{ width: 34, height: 34, minWidth: 0, maxWidth: "100%", minHeight: 34, padding: 0, boxSizing: "border-box", borderRadius: 5 }} onClick={event=>{event.stopPropagation();onEdit(document);}}><PencilLine aria-hidden="true" size={16}/></button></td>}
+          {canManage && <td style={{ padding: "1px", textAlign: "center", height: 32, overflow: "visible" }}><button type="button" className="soft" title={tr("تعديل الفاتورة")} aria-label={tr("تعديل الفاتورة")} style={{ display: "flex", margin: "0 auto", width: 34, height: 26, minWidth: 0, maxWidth: "100%", minHeight: 26, padding: 0, lineHeight: 1, boxSizing: "border-box", borderRadius: 5 }} onClick={event=>{event.stopPropagation();onEdit(document);}}><PencilLine aria-hidden="true" size={16}/></button></td>}
         </tr>)}{!sortedRows.length && <tr><td colSpan={canManage ? 4 : 3}>{allTime ? emptyLabel : tr("لا توجد فواتير في هذه الفترة")}</td></tr>}</tbody>
       </table>
     </div>
